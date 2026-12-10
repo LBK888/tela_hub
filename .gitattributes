@@ -1,0 +1,7 @@
+* text=auto eol=lf
+*.ttf binary
+*.png binary
+*.jpg binary
+*.webp binary
+
+tools/tela_hub/static/Inter-LICENSE.txt whitespace=-blank-at-eol

@@ -1,0 +1,638 @@
+"""Detached, idempotent job agent. This file also runs standalone over SSH.
+
+Only the child executables load models. RPC reads never import torch or llama_cpp.
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+import ctypes
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import socket
+import quiet_process as subprocess
+import sys
+import time
+import uuid
+
+TERMINAL = {'succeeded', 'failed', 'cancelled'}
+
+
+def atomic(path, data):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_name(path.name + '.' + uuid.uuid4().hex + '.tmp')
+    temp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
+    os.replace(temp, path)
+
+
+def read(path, default=None):
+    try:
+        return json.loads(Path(path).read_text(encoding='utf-8'))
+    except FileNotFoundError:
+        return default
+
+
+def digest(path):
+    with open(path, 'rb') as stream:
+        return hashlib.file_digest(stream, 'sha256').hexdigest()
+
+
+def alive(pid):
+    if not pid:
+        return False
+    if os.name == 'nt':
+        kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+        kernel.OpenProcess.restype = ctypes.c_void_p
+        handle = kernel.OpenProcess(0x1000, False, int(pid))
+        if not handle:
+            return ctypes.get_last_error() == 5  # Access denied is not evidence of death.
+        code = ctypes.c_ulong()
+        okay = kernel.GetExitCodeProcess(ctypes.c_void_p(handle), ctypes.byref(code))
+        kernel.CloseHandle(ctypes.c_void_p(handle))
+        return bool(okay and code.value == 259)
+    try:
+        os.kill(int(pid), 0)
+        # A dead child can remain a zombie until its parent reaps it.
+        stat = Path(f'/proc/{pid}/stat')
+        return not (stat.exists() and stat.read_text().split(') ', 1)[1].startswith('Z'))
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+def process_stamp(pid):
+    if not alive(pid):
+        return None
+    if os.name != 'nt':
+        try:
+            return Path('/proc/sys/kernel/random/boot_id').read_text().strip() + ':' + Path(f'/proc/{pid}/stat').read_text().split(') ', 1)[1].split()[19]
+        except OSError:
+            return None
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel.OpenProcess.restype = ctypes.c_void_p
+    handle = kernel.OpenProcess(0x1000, False, int(pid))
+    times = [ctypes.c_ulonglong() for _ in range(4)]
+    okay = kernel.GetProcessTimes(ctypes.c_void_p(handle), *(ctypes.byref(x) for x in times))
+    kernel.CloseHandle(ctypes.c_void_p(handle))
+    return str(times[0].value) if okay else None
+
+
+def owns_process(state, key='pid'):
+    pid = state.get(key)
+    expected = state.get(key + '_stamp')
+    return alive(pid) and (expected is None or expected == process_stamp(pid))
+
+
+def safe_id(value):
+    if not re.fullmatch(r'[a-zA-Z0-9_-]{1,80}', value):
+        raise ValueError('Invalid identifier')
+    return value
+
+
+def blob_name(value):
+    if not re.fullmatch(r'[a-f0-9]{64}\.[a-zA-Z0-9]{1,8}', value):
+        raise ValueError('Invalid content address')
+    return value
+
+
+def root_path(root):
+    return Path(root).expanduser().resolve() / '.hub'
+
+
+def clean_dead_lock(path, known=None):
+    """Reclaim only an unchanged, same-host lock whose owner has exited."""
+    path = Path(path)
+    try:
+        raw = path.read_bytes()
+        owner = json.loads(raw)
+        if known and owner.get('pid') == known.get('child_pid') and known.get('child_pid_stamp'):
+            owner['pid_stamp'] = known['child_pid_stamp']
+        if owner.get('host') != socket.gethostname() or owns_process(owner):
+            return False
+        if path.read_bytes() != raw:
+            return False
+        path.unlink()
+        return True
+    except (FileNotFoundError, ValueError, KeyError):
+        return False
+
+
+def detached(command, log):
+    options = {'start_new_session': True} if os.name != 'nt' else {
+        'creationflags': subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP,
+    }
+    with open(log, 'ab', buffering=0) as stream:
+        return subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=stream,
+                                stderr=stream, close_fds=True, **options)
+
+
+class ProcessTree:
+    """Windows Job Object terminates only this agent's descendants on agent death."""
+    def __init__(self):
+        self.handle = None
+        self.groups = []
+        if os.name == 'nt':
+            from ctypes import wintypes as w
+            class BASIC(ctypes.Structure):
+                _fields_ = [('UserTime', ctypes.c_longlong), ('JobTime', ctypes.c_longlong),
+                            ('Flags', w.DWORD), ('Min', ctypes.c_size_t), ('Max', ctypes.c_size_t),
+                            ('Active', w.DWORD), ('Affinity', ctypes.c_size_t),
+                            ('Priority', w.DWORD), ('Scheduling', w.DWORD)]
+            class IO(ctypes.Structure):
+                _fields_ = [(n, ctypes.c_ulonglong) for n in ('r', 'w', 'o', 'rb', 'wb', 'ob')]
+            class EXTENDED(ctypes.Structure):
+                _fields_ = [('Basic', BASIC), ('Io', IO), ('ProcessMemory', ctypes.c_size_t),
+                            ('JobMemory', ctypes.c_size_t), ('PeakProcess', ctypes.c_size_t),
+                            ('PeakJob', ctypes.c_size_t)]
+            self.kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+            self.kernel.CreateJobObjectW.restype = ctypes.c_void_p
+            self.handle = self.kernel.CreateJobObjectW(None, None)
+            info = EXTENDED()
+            info.Basic.Flags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            if not self.kernel.SetInformationJobObject(ctypes.c_void_p(self.handle), 9,
+                                                       ctypes.byref(info), ctypes.sizeof(info)):
+                raise OSError(ctypes.get_last_error(), 'SetInformationJobObject failed')
+
+    def attach(self, process):
+        if os.name != 'nt':
+            process._hub_stamp = process_stamp(process.pid)
+            self.groups.append(process)
+        if self.handle and not self.kernel.AssignProcessToJobObject(
+                ctypes.c_void_p(self.handle), ctypes.c_void_p(int(process._handle))):
+            process.kill()
+            raise OSError(ctypes.get_last_error(), 'AssignProcessToJobObject failed')
+
+    def stop(self, process):
+        if os.name == 'nt':
+            self.kernel.TerminateJobObject(ctypes.c_void_p(self.handle), 1)
+        else:
+            if alive(process.pid) and getattr(process, '_hub_stamp', None) != process_stamp(process.pid):
+                return  # The group ID was reused after our child was reaped.
+            try:
+                os.killpg(process.pid, signal.SIGTERM)
+                process.wait(timeout=8)
+            except subprocess.TimeoutExpired:
+                pass
+            except ProcessLookupError:
+                pass
+            # A group leader can exit before a grandchild. Always terminate the
+            # remaining members of this owned group, then reap the leader.
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            process.wait(timeout=8)
+
+    def close(self):
+        if os.name != 'nt':
+            for process in self.groups:
+                self.stop(process)
+            self.groups.clear()
+        if self.handle:
+            self.kernel.CloseHandle(ctypes.c_void_p(self.handle))
+            self.handle = None
+
+
+def progress(folder):
+    state = read(folder / 'output.work' / 'state.json', {})
+    total = len(state.get('identity', {}).get('schedule', []))
+    done = len(state.get('segments', {}))
+    # Native progress is in the per-segment log, separate from long_render stdout.
+    logs = sorted((folder / 'output.work').glob('segment_*/attempt_*/render.log'))
+    tail = ''
+    if logs:
+        with logs[-1].open('rb') as stream:
+            stream.seek(max(0, logs[-1].stat().st_size - 12000))
+            tail = stream.read().decode('utf-8', 'replace')
+    return {'done': done, 'total': total, 'native_tail': tail[-8000:]}
+
+
+def mirror_native(folder, log, cursors, drain=False):
+    """Persist full native logs as well as the small live tail shown in the UI."""
+    with open(log, 'ab', buffering=0) as destination:
+        sources = [folder / 'runner.log'] + sorted((folder / 'output.work').glob('segment_*/attempt_*/render.log'))
+        for path in sources:
+            if not path.exists():
+                continue
+            key = str(path.relative_to(folder))
+            offset = cursors.get(key, 0)
+            with path.open('rb') as stream:
+                stream.seek(offset)
+                while raw := stream.read(1 << 20):
+                    if offset == 0:
+                        destination.write(('\n--- ' + key + ' ---\n').encode())
+                    destination.write(raw)
+                    cursors[key] = stream.tell()
+                    offset = stream.tell()
+                    if not drain:
+                        break
+
+
+def preserve_uncommitted(folder, log):
+    """Preserve a published MP4, then let long_render verify and reassemble cores."""
+    output = folder / 'output.mp4'
+    state = read(folder / 'output.work/state.json', {})
+    if not output.exists() or state.get('status') == 'complete':
+        return
+    schedule = state.get('identity', {}).get('schedule', [])
+    segments = state.get('segments', {})
+    if not schedule or any(str(i) not in segments for i in range(len(schedule))):
+        raise RuntimeError('Uncommitted output with incomplete segment manifest; preserving files for inspection')
+    preserved = folder / ('output.uncommitted.' + uuid.uuid4().hex + '.mp4')
+    os.replace(output, preserved)
+    with open(log, 'a', encoding='utf-8') as stream:
+        stream.write(f'\nPreserved uncommitted output: {preserved}\n'
+                     'Resuming with the existing renderer to validate inputs/cores and reassemble.\n')
+
+
+def comparison(source, output, destination, log, cancel=None, tree=None):
+    info = json.loads(subprocess.check_output(['ffprobe', '-v', 'error', '-show_streams',
+                                               '-of', 'json', str(output)]))
+    video = next(s for s in info['streams'] if s['codec_type'] == 'video')
+    w, h = max(2, (video['width'] // 4) * 2), max(2, (video['height'] // 4) * 2)
+    panel = f'scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=24,setpts=PTS-STARTPTS'
+    command = ['ffmpeg', '-nostdin', '-v', 'error', '-y', '-threads', '1', '-i', str(source),
+               '-threads', '1', '-i', str(output), '-filter_complex_threads', '1',
+               '-filter_complex', f'[0:v]{panel}[a];[1:v]{panel}[b];[a][b]hstack=inputs=2:shortest=1[v]',
+               '-map', '[v]', '-map', '1:a?', '-c:v', 'libx264', '-threads', '1',
+               '-preset', 'veryfast', '-crf', '26', '-c:a', 'aac', '-b:a', '128k',
+               '-pix_fmt', 'yuv420p', '-shortest', '-movflags', '+faststart', str(destination)]
+    with open(log, 'ab') as stream:
+        if tree is None:
+            subprocess.run(command, stdout=stream, stderr=stream, check=True)
+        else:
+            child = subprocess.Popen(command, stdout=stream, stderr=stream, stdin=subprocess.DEVNULL,
+                                     start_new_session=os.name != 'nt')
+            tree.attach(child)
+            while child.poll() is None:
+                if cancel and cancel.exists():
+                    tree.stop(child)
+                    child.wait()
+                    raise InterruptedError('Cancelled while building comparison')
+                time.sleep(.3)
+            if child.returncode:
+                raise RuntimeError(f'Comparison failed with code {child.returncode}')
+
+
+def wait_gpu_idle(folder, state):
+    """Respect generators launched outside Hub, which may not use its lease."""
+    while True:
+        if (folder / 'cancel').exists():
+            raise InterruptedError('Cancelled while waiting for GPU')
+        try:
+            text = subprocess.check_output(['nvidia-smi', '--id=0', '--query-gpu=utilization.gpu',
+                                            '--format=csv,noheader,nounits'], timeout=10, text=True).strip()
+            busy = int(text.splitlines()[0]) > 20
+        except (OSError, ValueError, subprocess.SubprocessError):
+            busy = False  # Native/VLM hardware checks report unsupported devices.
+        if not busy:
+            return
+        state.update(status='waiting', phase='Waiting for an existing GPU workload', updated=time.time())
+        atomic(folder / 'status.json', state)
+        time.sleep(3)
+
+
+def worker(base, job):
+    folder = base / 'jobs' / safe_id(job)
+    # The parent commits our process identity before the worker owns status.json.
+    while (folder / 'launch.lock').exists():
+        clean_dead_lock(folder / 'launch.lock')
+        time.sleep(.05)
+    config = read(folder / 'config.json')
+    state = read(folder / 'status.json', {})
+    state.update(status='waiting', pid=os.getpid(), pid_stamp=process_stamp(os.getpid()), updated=time.time(), error=None)
+    atomic(folder / 'status.json', state)
+    log = folder / 'run.log'
+    gpu_lock = Path.home() / '.cache' / 'tela' / 'batch-gpu0.lock'
+    descriptor = None
+    tree = ProcessTree()
+    try:
+        machine = config['machine']
+        # Own GPU lease for render. VLM writer owns that same lease itself.
+        if config['kind'] in ('motion', 'swap', 'lip') or config.get('adapter') in ('native','maintenance'):
+            gpu_lock.parent.mkdir(parents=True, exist_ok=True)
+            while descriptor is None:
+                if (folder / 'cancel').exists():
+                    raise InterruptedError('Cancelled while waiting for GPU')
+                try:
+                    descriptor = os.open(gpu_lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+                    os.write(descriptor, json.dumps({'host': socket.gethostname(), 'pid': os.getpid(),
+                                                    'pid_stamp': process_stamp(os.getpid())}).encode())
+                    os.close(descriptor)
+                except FileExistsError:
+                    clean_dead_lock(gpu_lock)
+                    time.sleep(2)
+            if machine.get('wait_for_gpu', True):
+                wait_gpu_idle(folder, state)
+        env = os.environ.copy()
+        env.update(machine.get('env', {}))
+        env['PYTHONUTF8'] = '1'
+        env['PYTHONUNBUFFERED'] = '1'
+        scripts = Path(__file__).resolve().parent
+        if config.get('adapter') == 'maintenance':
+            command=[machine['python'],str(scripts/'maintenance.py'),str(folder/'config.json'),str(folder)]
+        elif config.get('adapter') == 'native':
+            import native_job
+            (folder/'prompt.txt').write_text(config.get('prompt',''),encoding='utf-8')
+            output=folder/('output.'+config['output_ext'])
+            committed=read(folder/'native-state.json',{})
+            if committed.get('sha256') and output.exists() and digest(output)==committed['sha256']:
+                command=[machine['python'],'-c','print("Reusing committed native artifact")']
+                native_pending=None
+            else:
+                command,native_pending=native_job.command(config,base,folder)
+                if native_pending.exists():
+                    os.replace(native_pending,folder/('uncommitted.'+uuid.uuid4().hex+'.'+config['output_ext']))
+        elif config['kind'].endswith('_prompt'):
+            mode = 'swap' if config['kind'] == 'character_prompt' else 'motion'
+            stage = folder / 'vlm'
+            image_dir = stage / ('ref_char' if mode == 'swap' else 'ref_pics')
+            image_dir.mkdir(parents=True, exist_ok=True)
+            for item in config['images']:
+                path = image_dir / item['name']
+                if not path.exists():
+                    shutil.copy2(base / 'blobs' / item['blob'], path)
+                if config.get('missing_only'):
+                    for field, suffix in (('description', '.description.txt'), ('scene', '.scene.txt')):
+                        sidecar = path.with_name(path.name + suffix)
+                        if item.get(field, '').strip() and not sidecar.exists():
+                            sidecar.write_text(item[field], encoding='utf-8')
+            for lock in stage.rglob('*.lock'):
+                clean_dead_lock(lock, state)
+            # Do not acquire the lease here: the VLM writer owns it itself.
+            while not config.get('cpu') and gpu_lock.exists():
+                if (folder / 'cancel').exists():
+                    raise InterruptedError('Cancelled while waiting for GPU')
+                clean_dead_lock(gpu_lock)
+                time.sleep(2)
+            if not config.get('cpu') and machine.get('wait_for_gpu', True):
+                wait_gpu_idle(folder, state)
+            command = [machine['vlm_python'], str(scripts / 'vlm_prompts.py'), mode,
+                       '--root', str(stage), '--comfy-root', machine['comfy_root']]
+            if config.get('cpu'):
+                command += ['--cpu']
+        else:
+            work = folder / 'output.work'
+            for lock in (work / '.lock', folder / 'output.mp4.tela.lock'):
+                if lock.exists() and not clean_dead_lock(lock, state):
+                    raise RuntimeError(f'Previous runner still owns {lock}')
+            preserve_uncommitted(folder, log)
+            prompt = folder / 'prompt.txt'
+            prompt.write_text(config['prompt'], encoding='utf-8')
+            command = [machine['python'], str(scripts / 'long_render.py'), config['kind'],
+                       '--tela', machine['tela'], '--preset', machine['preset'],
+                       '--ref', str(base / 'blobs' / config['images'][0]['blob']),
+                       '--input', str(base / 'blobs' / config['source']['blob']),
+                       '--output', str(folder / 'output.mp4'), '--size', config['size'],
+                       '--ref-size', config['ref_size'], '--guide-size', config['guide_size'],
+                       '--chunk-seconds', str(config['chunk_seconds']),
+                       '--context-seconds', str(config['context_seconds']), '--seed', str(config['seed']),
+                       '--prompt', str(prompt)]
+            if config.get('final_size') and config['final_size'] != config['size']:
+                command += ['--final-size', config['final_size']]
+            if (work / 'state.json').exists():
+                command += ['--resume']
+        with open(log, 'ab', buffering=0) as stream:
+            stream.write(('\n' + json.dumps(command, ensure_ascii=False) + '\n').encode('utf-8'))
+        # Keep child stdout separate. Multiple Windows append handles must not
+        # race while mirroring the native log into the durable aggregate.
+        with open(folder / 'runner.log', 'ab', buffering=0) as stream:
+            child = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=stream, stderr=stream,
+                                     env=env, start_new_session=os.name != 'nt')
+            tree.attach(child)
+            state.update(status='running', child_pid=child.pid, child_pid_stamp=process_stamp(child.pid))
+            while child.poll() is None:
+                if (folder / 'cancel').exists():
+                    tree.stop(child)
+                    child.wait()
+                    raise InterruptedError('Cancelled by user')
+                mirror_native(folder, log, state.setdefault('native_cursors', {}))
+                state.update(updated=time.time(), progress=progress(folder))
+                atomic(folder / 'status.json', state)
+                time.sleep(2)
+            if child.returncode:
+                raise RuntimeError(f'Process exited with code {child.returncode}; see run.log')
+        mirror_native(folder, log, state.setdefault('native_cursors', {}))
+        if config.get('adapter') == 'native':
+            if native_pending is not None:
+                output=native_job.finish(config,folder,native_pending)
+                atomic(folder/'native-state.json',{'sha256':digest(output),'bytes':output.stat().st_size})
+        elif config.get('adapter') != 'maintenance' and not config['kind'].endswith('_prompt'):
+            rendered = read(folder / 'output.work/state.json', {})
+            if rendered.get('status') != 'complete' or not (folder / 'output.mp4').is_file():
+                raise RuntimeError('Renderer exited without a committed complete output; resume required')
+        if config['kind'].endswith('_prompt'):
+            results = []
+            for item in config['images']:
+                image = image_dir / item['name']
+                desc = image.with_name(image.name + '.description.txt')
+                scene = image.with_name(image.name + '.scene.txt')
+                results.append({'id': item['id'], 'revision': item['revision'],
+                                'description': desc.read_text(encoding='utf-8-sig'),
+                                'scene': scene.read_text(encoding='utf-8-sig') if scene.exists() else '',
+                                'missing_fields': item.get('missing_fields', [])})
+            atomic(folder / 'prompts.json', results)
+        elif config['kind'] in ('motion', 'swap') or (config.get('adapter')=='native' and config.get('source') and config['output_ext']=='mp4'):
+            state.update(status='comparing', updated=time.time())
+            atomic(folder / 'status.json', state)
+            comparison(base / 'blobs' / config['source']['blob'], folder / 'output.mp4',
+                       folder / 'comparison.mp4', log, folder / 'cancel', tree)
+        if (folder / 'cancel').exists():
+            raise InterruptedError('Cancelled by user')
+        files = {name: {'bytes': (folder / name).stat().st_size, 'sha256': digest(folder / name)}
+                 for name in ('output.mp4','output.png','output.safetensors','output.wav','comparison.mp4') if (folder / name).is_file()}
+        state.update(status='succeeded', files=files, updated=time.time(), progress=progress(folder))
+    except InterruptedError as exc:
+        state.update(status='cancelled', error=str(exc), updated=time.time())
+    except BaseException as exc:
+        import traceback
+        with open(log, 'a', encoding='utf-8') as stream:
+            traceback.print_exc(file=stream)
+        state.update(status='failed', error=str(exc), updated=time.time())
+    finally:
+        tree.close()
+        mirror_native(folder, log, state.setdefault('native_cursors', {}), drain=True)
+        if descriptor is not None:
+            owner = read(gpu_lock, {})
+            if owner.get('pid') == os.getpid():
+                gpu_lock.unlink(missing_ok=True)
+        atomic(folder / 'status.json', state)
+
+
+def rpc(base, request):
+    action = request['action']
+    if action == 'doctor':
+        machine = request['machine']
+        checks = {}
+        commands = {'tela': [machine['tela'], '--version'], 'ffmpeg': ['ffmpeg', '-version'],
+                    'ffprobe': ['ffprobe', '-version'], 'python': [machine['python'], '--version'],
+                    'vlm_python': [machine['vlm_python'], '-c',
+                        'import llama_cpp; from llama_cpp.llama_chat_format import Qwen35ChatHandler; print(llama_cpp.__version__)']}
+        for name, command in commands.items():
+            try:
+                result = subprocess.run(command, capture_output=True, timeout=25, text=True,
+                                        encoding='utf-8', errors='replace', env=dict(os.environ, **machine.get('env', {})))
+                checks[name] = {'ok': result.returncode == 0, 'detail': (result.stdout + result.stderr)[:1500]}
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                checks[name] = {'ok': False, 'detail': str(exc)}
+        checks['preset'] = {'ok': Path(machine['preset']).is_file(), 'detail': machine['preset']}
+        checks['comfy_root'] = {'ok': Path(machine['comfy_root']).is_dir(), 'detail': machine['comfy_root']}
+        try:
+            gpu = subprocess.check_output(['nvidia-smi', '--query-gpu=name,memory.free,utilization.gpu',
+                                          '--format=csv,noheader'], timeout=10, text=True).strip()
+        except (OSError, subprocess.SubprocessError):
+            gpu = 'unavailable'
+        return {'ok': all(v['ok'] for v in checks.values()), 'checks': checks,
+                'host': socket.gethostname(), 'gpu': gpu, 'agent': 1}
+    if action == 'have':
+        result = {}
+        for name in request['blobs']:
+            path = base / 'blobs' / blob_name(name)
+            result[name] = path.is_file() and digest(path) == name.split('.')[0]
+        return result
+    folder = base / 'jobs' / safe_id(request['id'])
+    status_path = folder / 'status.json'
+    status = read(status_path)
+    if action == 'launch':
+        folder.mkdir(parents=True, exist_ok=True)
+        config = request['config']
+        key = hashlib.sha256(json.dumps(config, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+        launch_lock = folder / 'launch.lock'
+        try:
+            fd = os.open(launch_lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            os.write(fd, json.dumps({'pid': os.getpid(), 'pid_stamp': process_stamp(os.getpid()),
+                                     'host': socket.gethostname()}).encode())
+            os.close(fd)
+        except FileExistsError:
+            clean_dead_lock(launch_lock)
+            return {'status': 'starting', 'key': key}
+        try:
+            # Re-read under the lock: two RPCs may have observed the same stale
+            # snapshot before either acquired it.
+            existing = read(folder / 'config.json')
+            status = read(status_path)
+            if existing is not None and existing != config:
+                raise ValueError('Job configuration is immutable after dispatch')
+            if status and status.get('key') != key:
+                raise ValueError('Job key mismatch')
+            if status and not owns_process(status) and owns_process(status, 'child_pid'):
+                status.update(status='orphaned', error='Agent exited while child is alive; retaining machine slot')
+                atomic(status_path, status)
+                return status
+            if status and (status['status'] in TERMINAL or owns_process(status) or
+                           (status['status'] == 'starting' and time.time() - status.get('updated', 0) < 15)):
+                return status
+            atomic(folder / 'config.json', config)
+            (folder / 'cancel').unlink(missing_ok=True)
+            status = {'status': 'starting', 'key': key, 'updated': time.time()}
+            atomic(status_path, status)
+            child = detached([sys.executable, str(Path(__file__).resolve()), '--base', str(base),
+                              '--worker', request['id']], folder / 'agent.log')
+            initial = read(status_path, {})
+            if initial.get('status') == 'starting':
+                initial.update(pid=child.pid, pid_stamp=process_stamp(child.pid))
+                atomic(status_path, initial)
+            return dict(status, pid=child.pid)
+        finally:
+            launch_lock.unlink(missing_ok=True)
+    if action == 'snapshot':
+        if not status:
+            return {'status': 'missing'}
+        if status['status'] not in TERMINAL and not owns_process(status):
+            # Do not restart under an orphan native process after an agent-only crash.
+            if owns_process(status, 'child_pid'):
+                status = dict(status, status='orphaned', error='Agent exited while child is alive; retaining machine slot')
+            elif time.time() - status.get('updated', 0) > 15:
+                status = dict(status, status='interrupted')
+        log = folder / 'run.log'
+        offset = max(0, int(request.get('offset', 0)))
+        payload = b''
+        if log.exists():
+            with log.open('rb') as stream:
+                stream.seek(offset)
+                payload = stream.read(min(1 << 20, max(1, int(request.get('log_limit', 65536)))))
+        status = dict(status, log=base64.b64encode(payload).decode(), offset=offset + len(payload),
+                      log_bytes=log.stat().st_size if log.exists() else 0)
+        if (folder / 'prompts.json').exists():
+            status['prompts'] = read(folder / 'prompts.json')
+        if (folder / 'activation.json').exists():
+            status['activation'] = read(folder / 'activation.json')
+        status['files'] = status.get('files', {}) if status['status'] == 'succeeded' else {}
+        return status
+    if action == 'cancel':
+        if not status:
+            return {'status': 'cancelled'}
+        (folder / 'cancel').touch()
+        if not owns_process(status) and owns_process(status, 'child_pid') and os.name != 'nt':
+            # A verified child from our own attempt can survive an agent-only
+            # Linux crash. It was launched as the process-group leader.
+            os.killpg(status['child_pid'], signal.SIGTERM)
+            for _ in range(40):
+                if not owns_process(status, 'child_pid'):
+                    break
+                time.sleep(.1)
+            if owns_process(status, 'child_pid'):
+                os.killpg(status['child_pid'], signal.SIGKILL)
+        if not owns_process(status) and not owns_process(status, 'child_pid'):
+            status.update(status='cancelled', updated=time.time())
+            atomic(status_path, status)
+        return {'status': 'cancelling'}
+    if action == 'retry':
+        if status and status['status'] in ('failed', 'cancelled'):
+            status.update(status='interrupted', pid=None, child_pid=None)
+            atomic(status_path, status)
+        return status
+    raise ValueError(f'Unknown action: {action}')
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--root')
+    parser.add_argument('--base')
+    parser.add_argument('--worker')
+    parser.add_argument('--put')
+    parser.add_argument('--get', nargs=2)
+    args = parser.parse_args()
+    base = Path(args.base) if args.base else root_path(args.root)
+    base.mkdir(parents=True, exist_ok=True)
+    if args.worker:
+        worker(base, args.worker)
+        return
+    if args.put:
+        target = base / 'blobs' / blob_name(args.put)
+        target.parent.mkdir(exist_ok=True)
+        temporary = target.with_name(target.name + '.' + uuid.uuid4().hex + '.upload')
+        try:
+            with temporary.open('wb') as stream:
+                shutil.copyfileobj(sys.stdin.buffer, stream, 1 << 20)
+            if digest(temporary) != args.put.split('.')[0]:
+                raise ValueError('Upload checksum mismatch')
+            os.replace(temporary, target)
+        finally:
+            temporary.unlink(missing_ok=True)
+        print('{}')
+        return
+    if args.get:
+        job, name = args.get
+        if name not in ('output.mp4','output.png','output.safetensors','output.wav','comparison.mp4'):
+            raise ValueError('Invalid result filename')
+        with (base / 'jobs' / safe_id(job) / name).open('rb') as stream:
+            shutil.copyfileobj(stream, sys.stdout.buffer, 1 << 20)
+        return
+    try:
+        result = rpc(base, json.load(sys.stdin))
+        print(json.dumps({'result': result}, ensure_ascii=False))
+    except Exception as exc:
+        print(json.dumps({'error': str(exc)}, ensure_ascii=False))
+        sys.exit(1)
+
+
+if __name__ == '__main__':
+    main()

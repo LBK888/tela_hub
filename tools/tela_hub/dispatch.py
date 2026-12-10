@@ -1,0 +1,144 @@
+"""One reconciler per configured host; SQLite claims precede all external work."""
+from __future__ import annotations
+
+import base64
+import json
+import logging
+from pathlib import Path
+import threading
+import time
+
+from .core import Hub, END
+from .transport import Transport
+
+
+class Dispatcher:
+    def __init__(self, hub):
+        self.hub = hub
+        self.stop = threading.Event()
+        self.threads = {}
+
+    def start(self):
+        threading.Thread(target=self.loop, name='hub-dispatch', daemon=True).start()
+
+    def loop(self):
+        while not self.stop.is_set():
+            for machine in self.hub.machines():
+                key = machine['id']
+                if key not in self.threads or not self.threads[key].is_alive():
+                    thread = threading.Thread(target=self.host, args=(key,), daemon=True, name='hub-' + key)
+                    self.threads[key] = thread
+                    thread.start()
+            self.stop.wait(3)
+
+    def host(self, key):
+        while not self.stop.is_set():
+            job = None
+            try:
+                job = self.hub.claim(key)
+                if job:
+                    self.tick(job)
+            except Exception as exc:
+                logging.exception('Host %s reconciliation failed', key)
+                if job:
+                    # Keep the slot reserved. A timeout does not prove the job failed.
+                    self.hub.update_job(job['id'], job['status'], error=str(exc))
+                self.stop.wait(7)
+            self.stop.wait(3)
+
+    def tick(self, job):
+        config = job['config']
+        transport = Transport(config['machine'], self.hub.data)
+        log = self.hub.data / 'logs' / (job['id'] + '.log')
+        offset = log.stat().st_size if log.exists() else 0
+        if job['status'] == 'cancelling' and job.get('remote') is None:
+            # The user can cancel during the first upload/deploy, before any
+            # agent exists. Install the frozen RPC entry before reconciling it.
+            transport.deploy()
+        if job['status'] == 'starting':
+            # Idempotent deploy/upload/launch can be repeated after any lost reply.
+            transport.deploy()
+            names = [a['blob'] for a in config['images']]
+            names += [a['blob'] for a in config.get('asset_map',{}).values()]
+            if config.get('source'):
+                names += [config['source']['blob']]
+            transport.upload(list(dict.fromkeys(names)))
+            transport.rpc({'action': 'launch', 'id': job['id'], 'config': self.agent_config(config)})
+        snapshot = transport.rpc({'action': 'snapshot', 'id': job['id'], 'offset': offset, 'log_limit': 1 << 20})
+        if job['status'] == 'cancelling':
+            if snapshot['status'] == 'missing':
+                self.hub.update_job(job['id'], 'cancelled', snapshot)
+                return
+            if snapshot['status'] not in END:
+                transport.rpc({'action': 'cancel', 'id': job['id']})
+        if snapshot['status']=='missing' and job.get('remote',{}):
+            previous=job['remote'] or {}
+            if previous.get('status') in END:
+                # Deleting remote artifacts must never silently rerender a known
+                # completed task. Validate recovered copies or report the loss.
+                from .agent import digest
+                valid=all((self.hub.data/'results'/job['id']/name).is_file() and
+                          digest(self.hub.data/'results'/job['id']/name)==meta['sha256']
+                          for name,meta in previous.get('files',{}).items())
+                if valid:
+                    snapshot=dict(previous,log='',offset=offset,log_bytes=offset,remote_removed=True)
+                else:
+                    self.hub.update_job(job['id'],'failed',previous,'Remote artifacts were removed before collection; restore them or explicitly retry to regenerate.')
+                    return
+            elif previous.get('status') not in (None,'missing'):
+                self.hub.update_job(job['id'],'failed',previous,'Remote job state was removed. Restore it or explicitly retry; automatic regeneration is disabled.')
+                return
+        if snapshot['status'] in ('missing', 'interrupted') and job['status'] != 'cancelling':
+            # A restarted OS has no agent/child. Same job identity resumes its segments.
+            transport.rpc({'action': 'launch', 'id': job['id'], 'config': self.agent_config(config)})
+            return
+        raw = base64.b64decode(snapshot.pop('log', ''))
+        if raw:
+            with log.open('ab') as stream:
+                stream.write(raw)
+        status = snapshot['status']
+        if status in END and snapshot.get('offset', offset + len(raw)) < snapshot.get('log_bytes', 0):
+            # A terminal agent can still have more log than fits in one reply.
+            # Drain it before releasing this job, including failure/cancel logs.
+            self.hub.update_job(job['id'], 'collecting', snapshot, snapshot.get('error'))
+            return
+        if status == 'succeeded':
+            self.hub.update_job(job['id'], 'collecting', snapshot)
+            for name, metadata in snapshot.get('files', {}).items():
+                transport.download(job['id'], name, metadata)
+            if snapshot.get('activation'):
+                with self.hub.db(True) as db:
+                    receipt='activation:'+job['id']
+                    if not db.execute('SELECT 1 FROM settings WHERE key=?',(receipt,)).fetchone():
+                        activation=snapshot['activation']
+                        if activation.get('tela'):
+                            row=db.execute('SELECT config FROM machines WHERE id=?',(config['machine']['id'],)).fetchone()
+                            machine=json.loads(row['config']);machine.update(activation)
+                            db.execute('UPDATE machines SET config=?,health=NULL,checked=NULL WHERE id=?',(json.dumps(machine),machine['id']))
+                        if activation.get('restart_hub'):
+                            db.execute('INSERT OR REPLACE INTO settings VALUES(?,?)',('restart_requested','1'))
+                        db.execute('INSERT INTO settings VALUES(?,?)',(receipt,json.dumps(activation)))
+            if snapshot.get('prompts'):
+                # A committed receipt prevents reapplying a successful VLM result
+                # after a crash between applying descriptions and job completion.
+                with self.hub.db(True) as db:
+                    receipt = 'prompts:' + job['id']
+                    if not db.execute('SELECT 1 FROM settings WHERE key=?', (receipt,)).fetchone():
+                        conflicts = []
+                        for item in snapshot['prompts']:
+                            if not self.hub.merge_prompt(db, item, config.get('missing_only', False)):
+                                conflicts.append(item)
+                        db.execute('INSERT INTO settings VALUES(?,?)', (receipt, json.dumps(conflicts)))
+                    else:
+                        conflicts = json.loads(db.execute('SELECT value FROM settings WHERE key=?', (receipt,)).fetchone()[0])
+                    snapshot['prompt_conflicts'] = conflicts
+        if status == 'missing':
+            status = 'starting'
+        self.hub.update_job(job['id'], status, snapshot, snapshot.get('error'))
+
+    @staticmethod
+    def agent_config(config):
+        # VLM filenames are immutable safe IDs; user names never become paths.
+        config = dict(config)
+        config['images'] = [dict(item, name=item['id'] + Path(item['blob']).suffix) for item in config['images']]
+        return config

@@ -1,0 +1,593 @@
+"""Durable catalog, drafts and queue; shared by HTTP, CLI and dispatcher."""
+from __future__ import annotations
+
+from contextlib import contextmanager
+from fractions import Fraction
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import secrets
+import shutil
+import sqlite3
+import quiet_process as subprocess
+import sys
+import time
+import uuid
+
+TOOLS = Path(__file__).resolve().parents[1]
+from .paths import app_home, engine_home
+REPO = app_home()
+if str(TOOLS) not in sys.path:
+    sys.path.insert(0, str(TOOLS))
+import batch_render as batch
+from .catalog import TASKS
+
+KINDS = tuple(TASKS)
+CATEGORIES = {'ref_char': batch.IMAGES, 'ref_pics': batch.IMAGES,
+              'ref_vids': batch.VIDEOS, 'ref_voice': batch.AUDIOS,
+              'ref_masks': batch.IMAGES | batch.VIDEOS, 'ref_mods': {'.safetensors'}}
+ACTIVE = ('starting', 'running', 'waiting', 'comparing', 'collecting', 'cancelling', 'orphaned')
+END = ('succeeded', 'failed', 'cancelled')
+POSE_RULE = ('Performance and starting-pose priority: at the very first frame and throughout the clip, '
+             'match the selected performer in <Video 1>: body pose, limb configuration, head direction, '
+             'gaze, facial performance, movement timing and camera viewpoint. Adapt the character from '
+             '<Picture 1> to that video pose; do not retain or animate the still image\'s pose. '
+             '<Picture 1> supplies identity, outfit, species, visual style and environment only. ')
+
+
+def identifier():
+    return uuid.uuid4().hex
+
+
+def encode(value):
+    return json.dumps(value, ensure_ascii=False)
+
+
+def media_info(path):
+    result = subprocess.run(['ffprobe', '-v', 'error', '-show_streams', '-show_format',
+                             '-of', 'json', str(path)], capture_output=True, timeout=40, check=True)
+    info = json.loads(result.stdout)
+    # Keep the stream metadata needed by the existing geometry adapter.
+    info.pop('programs', None)
+    info.get('format', {}).pop('filename', None)
+    return info
+
+
+class Hub:
+    def __init__(self, data):
+        self.data = Path(data).resolve()
+        self.data.mkdir(parents=True, exist_ok=True)
+        for name in ('blobs', 'logs', 'results', 'thumbs'):
+            (self.data / name).mkdir(exist_ok=True)
+        with self.db() as db:
+            db.executescript('''
+                CREATE TABLE IF NOT EXISTS machines (
+                    id TEXT PRIMARY KEY, config TEXT NOT NULL, health TEXT, checked REAL, paused INTEGER DEFAULT 0);
+                CREATE TABLE IF NOT EXISTS assets (
+                    id TEXT PRIMARY KEY, category TEXT NOT NULL, name TEXT NOT NULL, blob TEXT NOT NULL,
+                    original TEXT, info TEXT NOT NULL, description TEXT DEFAULT '', scene TEXT DEFAULT '',
+                    revision INTEGER DEFAULT 1, created REAL NOT NULL, UNIQUE(category, blob));
+                CREATE TABLE IF NOT EXISTS batches (
+                    id TEXT PRIMARY KEY, name TEXT NOT NULL, machine TEXT NOT NULL, kind TEXT NOT NULL,
+                    status TEXT NOT NULL, position INTEGER NOT NULL, created REAL NOT NULL, deleted INTEGER DEFAULT 0);
+                CREATE TABLE IF NOT EXISTS jobs (
+                    id TEXT PRIMARY KEY, batch TEXT NOT NULL, position INTEGER NOT NULL, status TEXT NOT NULL,
+                    config TEXT NOT NULL, revision INTEGER DEFAULT 1, remote TEXT, error TEXT,
+                    created REAL NOT NULL, updated REAL NOT NULL);
+                CREATE INDEX IF NOT EXISTS job_batch ON jobs(batch, position);
+                CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            ''')
+            if 'dispatched' not in {r['name'] for r in db.execute('PRAGMA table_info(jobs)')}:
+                db.execute('ALTER TABLE jobs ADD COLUMN dispatched INTEGER DEFAULT 0')
+                db.execute('UPDATE jobs SET dispatched=1 WHERE status NOT IN ("draft","queued")')
+            if not db.execute('SELECT 1 FROM settings WHERE key="token"').fetchone():
+                db.execute('INSERT INTO settings VALUES (?,?)', ('token', secrets.token_urlsafe(32)))
+
+    @contextmanager
+    def db(self, immediate=False):
+        db = sqlite3.connect(self.data / 'hub.sqlite3', timeout=15)
+        db.row_factory = sqlite3.Row
+        db.execute('PRAGMA journal_mode=WAL')
+        db.execute('PRAGMA foreign_keys=ON')
+        try:
+            db.execute('BEGIN IMMEDIATE' if immediate else 'BEGIN')
+            yield db
+            db.commit()
+        except BaseException:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
+    def token(self):
+        with self.db() as db:
+            return db.execute('SELECT value FROM settings WHERE key="token"').fetchone()[0]
+
+    def bootstrap(self):
+        if self.machines():
+            return
+        engine = engine_home()
+        comfy = Path(os.environ.get('COMFYUI_ROOT', Path.home() / 'ComfyUI'))
+        executable = engine / '.local/runtime/bin' / ('tela.exe' if os.name == 'nt' else 'tela')
+        preset=REPO/'local_config/default.txt';preset.parent.mkdir(parents=True,exist_ok=True)
+        if not preset.exists():
+            preset.write_text('checkpoint=minimax_h3_ref2va_pruned_int8_convrot.safetensors\ntext-encoder=qwen3vl_32b_minimax_h3_int8_convrot.safetensors\nvideo-vae=minimax_h3_video_vae_int8_convrot.safetensors\naudio-vae=minimax_h3_audio_vae_fp32.safetensors\nsampler=euler\nsteps=8\ncfg=1\nspark=on\n',encoding='utf-8')
+        self.machine_save(dict(id='local', name='本機', transport='local', root=str(REPO / 'tela-windows-works'),
+                               python=sys.executable, vlm_python=sys.executable,
+                               comfy_root=str(comfy), tela=str(executable), preset=str(preset),
+                               engine_home=str(engine), env={'TELA_MODELS':str(engine / '.local/models')}))
+
+    def machines(self):
+        with self.db() as db:
+            return [dict(json.loads(r['config']), health=json.loads(r['health']) if r['health'] else None,
+                         checked=r['checked'], paused=bool(r['paused'])) for r in db.execute('SELECT * FROM machines ORDER BY id')]
+
+    def machine(self, key):
+        return next((m for m in self.machines() if m['id'] == key), None) or self._missing('machine')
+
+    @staticmethod
+    def _missing(what):
+        raise ValueError(f'Unknown {what}')
+
+    def machine_save(self, config):
+        from .agent import safe_id
+        config = dict(config)
+        for name in ('health', 'checked', 'paused'):
+            config.pop(name, None)
+        config['id'] = safe_id(config.get('id') or identifier())
+        for key in ('name', 'root', 'python', 'vlm_python', 'comfy_root', 'tela', 'preset'):
+            if not isinstance(config.get(key), str) or not config[key].strip():
+                raise ValueError(f'Missing machine field: {key}')
+        if config.get('transport') not in ('local', 'ssh'):
+            raise ValueError('Machine transport must be local or ssh (Linux)')
+        if config['transport'] == 'ssh':
+            import re
+            if not re.fullmatch(r'[a-zA-Z0-9_.@:-]+', config.get('address', '')) or config['address'].startswith('-'):
+                raise ValueError('Invalid SSH address')
+            config['port'] = int(config.get('port', 22))
+            if not 1 <= config['port'] <= 65535:
+                raise ValueError('Invalid SSH port')
+        if not isinstance(config.get('env', {}), dict) or any(not isinstance(v, str) for v in config.get('env', {}).values()):
+            raise ValueError('env must be a string-to-string object')
+        with self.db(True) as db:
+            if db.execute('SELECT 1 FROM batches WHERE machine=? AND status IN ("running","queued")', (config['id'],)).fetchone():
+                raise ValueError('Pause and finish/cancel this machine queue before changing its configuration')
+            db.execute('INSERT INTO machines(id,config) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET config=excluded.config,health=NULL,checked=NULL',
+                       (config['id'], encode(config)))
+        return config
+
+    def asset_import(self, path, category, name=None, original=None):
+        if category not in CATEGORIES:
+            raise ValueError('Unknown asset category')
+        path = Path(path).resolve(strict=True)
+        name = Path(name or path.name).name
+        suffix = Path(name).suffix.lower()
+        if suffix not in CATEGORIES[category]:
+            raise ValueError(f'Unsupported file type for {category}: {suffix}')
+        from .agent import digest
+        sha = digest(path)
+        blob = sha + suffix
+        target = self.data / 'blobs' / blob
+        if not target.exists():
+            temporary = target.with_name(blob + '.' + identifier() + '.tmp')
+            shutil.copy2(path, temporary)
+            if digest(temporary) != sha:
+                temporary.unlink()
+                raise ValueError('Asset changed during import; retry after writing it')
+            os.replace(temporary, target)
+        info = media_info(target) if category != 'ref_mods' else {'streams':[], 'format':{}}
+        streams = info['streams']
+        required = 'audio' if category == 'ref_voice' else 'video'
+        if category != 'ref_mods' and not any(s['codec_type'] == required for s in streams):
+            raise ValueError('Asset does not contain the required media stream')
+        def sidecar(kind):
+            side = path.with_name(path.name + '.' + kind + '.txt')
+            return side.read_text(encoding='utf-8-sig').strip() if side.is_file() else ''
+        key = identifier()
+        with self.db(True) as db:
+            old = db.execute('SELECT id FROM assets WHERE category=? AND blob=?', (category, blob)).fetchone()
+            if old:
+                return self.asset(old['id'])
+            db.execute('INSERT INTO assets(id,category,name,blob,original,info,description,scene,created) VALUES(?,?,?,?,?,?,?,?,?)',
+                       (key, category, name, blob, original or str(path), encode(info), sidecar('description'), sidecar('scene'), time.time()))
+        return self.asset(key)
+
+    def import_folder(self, root):
+        result = []
+        for category, extensions in CATEGORIES.items():
+            folder = Path(root) / category
+            if folder.is_dir():
+                for path in sorted(folder.iterdir()):
+                    if path.is_file() and path.suffix.lower() in extensions and not path.name.startswith('.'):
+                        result.append(self.asset_import(path, category)['id'])
+        return {'imported': len(result), 'ids': result}
+
+    @staticmethod
+    def asset_row(row):
+        item = dict(row)
+        item['info'] = json.loads(item['info'])
+        return item
+
+    def assets(self, category=None):
+        with self.db() as db:
+            return [self.asset_row(r) for r in db.execute('SELECT * FROM assets WHERE (? IS NULL OR category=?) ORDER BY category,name', (category, category))]
+
+    def asset_counts(self):
+        with self.db() as db:
+            return dict.fromkeys(CATEGORIES, 0) | {r['category']: r['n'] for r in db.execute('SELECT category,COUNT(*) n FROM assets GROUP BY category')}
+
+    def asset(self, key):
+        with self.db() as db:
+            row = db.execute('SELECT * FROM assets WHERE id=?', (key,)).fetchone()
+            return self.asset_row(row) if row else self._missing('asset')
+
+    def asset_edit(self, key, revision, description, scene):
+        with self.db(True) as db:
+            updated = db.execute('UPDATE assets SET description=?,scene=?,revision=revision+1 WHERE id=? AND revision=?',
+                                 (description, scene, key, int(revision))).rowcount
+            if not updated:
+                raise ValueError('Asset was modified; reload before saving')
+        return self.asset(key)
+
+    def plan(self, request):
+        kind = request['kind']
+        if kind not in KINDS:
+            raise ValueError('Unsupported job kind')
+        if TASKS[kind].get('adapter') not in ('segments','vlm'):
+            return self.plan_native(request)
+        machine = self.machine(request['machine'])
+        from .transport import freeze_bundle
+        machine['bundle'] = freeze_bundle(self.data)
+        images = [self.asset(i) for i in dict.fromkeys(request.get('images', []))]
+        category = 'ref_char' if kind in ('swap', 'character_prompt') else 'ref_pics'
+        if not images or any(a['category'] != category for a in images):
+            raise ValueError(f'Select images from {category}')
+        if kind.endswith('_prompt'):
+            missing_only = bool(request.get('missing_only'))
+            if missing_only:
+                images = [a for a in images if self.missing_prompt_fields(a)]
+            if not images:
+                raise ValueError('These images already have all required prompts')
+            snapshots = [dict(self.snapshot(a), missing_fields=self.missing_prompt_fields(a),
+                              description=a['description'], scene=a['scene']) for a in images]
+            configs = [dict(kind=kind, machine=machine, images=snapshots,
+                            cpu=bool(request.get('cpu')), missing_only=missing_only)]
+        else:
+            sources = [self.asset(i) for i in dict.fromkeys(request.get('sources', []))]
+            source_category = 'ref_voice' if kind == 'lip' else 'ref_vids'
+            if not sources or any(s['category'] != source_category for s in sources):
+                raise ValueError(f'Select sources from {source_category}')
+            if len(sources) * len(images) > 10000:
+                raise ValueError('A batch supports at most 10,000 pairs')
+            chunk = float(request.get('chunk_seconds', 10))
+            if 'overlap_seconds' in request and 'context_seconds' in request:
+                raise ValueError('Specify overlap_seconds or context_seconds, not both')
+            context = float(request['context_seconds']) if 'context_seconds' in request else float(request.get('overlap_seconds', 3)) / 2
+            if not math.isfinite(chunk) or not math.isfinite(context) or not 0 < chunk <= 60 or not 0 <= context <= 5:
+                raise ValueError('Invalid chunk/context length')
+            size = request.get('size')
+            if size and ('megapixels' in request or 'aspect_ratio' in request):
+                raise ValueError('Specify size or megapixels/aspect_ratio, not both')
+            if size and size != 'auto':
+                batch.size(size)
+            elif size == 'auto' and kind != 'swap':
+                raise ValueError('Auto aspect is only supported for swap')
+            megapixels = Fraction(str(request.get('megapixels', 1.2)))
+            if not Fraction(1, 10) <= megapixels <= 16:
+                raise ValueError('megapixels must be between 0.1 and 16')
+            cap = math.floor(megapixels * 1_000_000)
+            aspect = str(request.get('aspect_ratio', '9:16'))
+            ratio = None if aspect == 'original' else Fraction(aspect.replace(':', '/'))
+            if ratio is not None and not Fraction(1, 8) <= ratio <= 8:
+                raise ValueError('Invalid aspect_ratio')
+            seed = request.get('seed')
+            if seed is not None and not 0 <= int(seed) < 2**32:
+                raise ValueError('Seed must be 0..4294967295 or null for random')
+            configs = []
+            for source in sources:
+                has_audio = any(s['codec_type'] == 'audio' for s in source['info']['streams'])
+                for image in images:
+                    if size:
+                        geo = batch.geometry(batch.display_ratio(source['info'])) if size == 'auto' else {'native': batch.size(size), 'final': batch.size(size)}
+                    else:
+                        resolved_ratio = ratio or batch.display_ratio(image['info'] if kind == 'lip' else source['info'])
+                        geo = batch.geometry(resolved_ratio, cap)
+                    detail = image['description'].strip()
+                    if not detail and not request.get('prompt'):
+                        raise ValueError(f'{image["name"]}: generate or enter its character description first')
+                    text = request.get('prompt') or batch.template_prompt(kind, detail, request.get('performer') or 'the main performer in <Video 1>',
+                                                                         has_audio, image['scene'] or None if kind == 'motion' else None)
+                    if kind == 'motion' and request.get('pose_priority', True):
+                        text = text.replace('retention_analysis:\n', 'retention_analysis:\n' + POSE_RULE + '\n', 1)
+                    batch.validate_prompt(text, 'Hub draft', kind, has_audio)
+                    configs.append(dict(kind=kind, machine=machine, images=[self.snapshot(image)], source=self.snapshot(source),
+                                        prompt=text, seed=secrets.randbits(32) if seed is None else int(seed),
+                                        size='x'.join(map(str, geo['native'])), final_size='x'.join(map(str, geo['final'])),
+                                        megapixels=float(megapixels) if not size else None, aspect_ratio=aspect if not size else None,
+                                        chunk_seconds=chunk, context_seconds=context, overlap_seconds=context*2,
+                                        ref_size='0.92mp', guide_size='0.28mp',
+                                        has_audio=has_audio))
+        key = identifier()
+        now = time.time()
+        with self.db(True) as db:
+            position = db.execute('SELECT COALESCE(MAX(position),0)+1 FROM batches').fetchone()[0]
+            db.execute('INSERT INTO batches(id,name,machine,kind,status,position,created) VALUES(?,?,?,?,?,?,?)',
+                       (key, request.get('name') or f'{kind} · {len(configs)}', machine['id'], kind, 'draft', position, now))
+            for index, config in enumerate(configs):
+                config['machine'] = {k: v for k, v in config['machine'].items() if k not in ('health', 'checked', 'paused')}
+                db.execute('INSERT INTO jobs(id,batch,position,status,config,created,updated) VALUES(?,?,?,?,?,?,?)',
+                           (identifier(), key, index, 'draft', encode(config), now, now))
+        return self.batch(key)
+
+    def plan_native(self, request):
+        from . import native_job
+        from .transport import freeze_bundle
+        from long_render import native_frames
+        kind=request['kind'];definition=TASKS[kind];machine=self.machine(request['machine'])
+        machine={k:v for k,v in machine.items() if k not in ('checked','paused')}
+        machine['bundle']=freeze_bundle(self.data)
+        maintenance=definition.get('adapter')=='maintenance'
+        options=dict(definition['defaults']);options.update(request.get('options',{}))
+        if maintenance:
+            if kind=='update_hub' and machine['transport']!='local':raise ValueError('Hub runs on the local machine')
+            config=dict(kind=kind,machine=machine,images=[],adapter='maintenance',options=options,
+                        hub_home=str(REPO),hub_data=str(self.data))
+            return self.save_native_batch(request,[config])
+        images=[self.asset(x) for x in dict.fromkeys(request.get('images',[]))]
+        sources=[self.asset(x) for x in dict.fromkeys(request.get('sources',[]))]
+        voices=[self.asset(x) for x in dict.fromkeys(request.get('voices',[]))]
+        if any(x['category'] not in ('ref_char','ref_pics') for x in images):raise ValueError('Image references must be character/scene images')
+        if any(x['category']!='ref_vids' for x in sources) or any(x['category']!='ref_voice' for x in voices):raise ValueError('Invalid reference category')
+        extra_ids=[]
+        for field in ('first_frame_id','last_frame_id','canvas_id','mask_id'):
+            if options.get(field):extra_ids.append(options[field])
+        extra_ids+=options.get('refmods',[])
+        if str(options.get('audio','')).startswith('asset:'):extra_ids.append(options['audio'][6:])
+        def shot_ids(value):
+            if isinstance(value,str) and value.startswith('asset:'):extra_ids.append(value[6:].partition(':')[0])
+            elif isinstance(value,list):
+                for x in value:shot_ids(x)
+            elif isinstance(value,dict):
+                for x in value.values():shot_ids(x)
+        shot_ids(options.get('shots',[]))
+        extras=[self.asset(x) for x in dict.fromkeys(extra_ids)]
+        for field in ('first_frame_id','last_frame_id'):
+            if options.get(field) and self.asset(options[field])['category'] not in ('ref_char','ref_pics'):raise ValueError('Keyframes must be images')
+        if options.get('mask_id') and self.asset(options['mask_id'])['category']!='ref_masks':raise ValueError('Import masks under ref_masks')
+        for refmod in options.get('refmods',[]):
+            if self.asset(refmod)['category']!='ref_mods':raise ValueError('RefMod must be imported as ref_mods')
+        output=definition['output']
+        canvas=self.asset(options['canvas_id']) if options.get('canvas_id') else None
+        if kind in ('inpaint','facefix') and canvas and canvas['category'] in ('ref_pics','ref_char'):output='png'
+        if kind=='upscale':output='mp4' if sources else 'png'
+        frames=1 if output in ('png','safetensors') else int(request.get('frames') or native_frames(math.ceil(float(request.get('seconds',20 if kind=='native_long_video' else 5))*24)))
+        native_job.validate(kind,options,images,sources,voices,extras,frames)
+        native_job.requirements(kind,options,machine)
+        mp=Fraction(str(request.get('megapixels',1.2)))
+        if not Fraction(1,10)<=mp<=32:raise ValueError('MP must be 0.1..32')
+        aspect=str(request.get('aspect_ratio','9:16'))
+        ratio=batch.display_ratio((canvas or (sources+images)[0])['info']) if aspect=='original' and (canvas or sources+images) else Fraction(aspect.replace(':','/'))
+        geo=batch.geometry(ratio,math.floor(mp*1_000_000))
+        text=request.get('prompt','').strip()
+        if not text and kind not in ('upscale','refmod_build','storyboard'):
+            prompt_images=images or [a for a in extras if a['category'] in ('ref_char','ref_pics')]
+            if not prompt_images or not prompt_images[0]['description'].strip():raise ValueError('Provide a complete six-section prompt')
+            subject=prompt_images[0]['description'];scene=prompt_images[0]['scene'] or 'Preserve the visible setting and visual style.'
+            text=f'subject_definitions:\n<Subject 1>: {subject}\nsummary:\nAnimate <Subject 1> consistently with the supplied references.\nretention_analysis:\nPreserve identity, appearance and rendering style.\ndetailed_description:\n{scene}\noverall_soundscape:\nNatural ambience only. Do not invent dialogue.\nnon_diegetic_music:\nN/A\n'
+        if kind not in ('upscale','refmod_build','storyboard') and any(s+':' not in text for s in batch.SECTIONS):raise ValueError('Prompt requires all six H3 sections')
+        seed=int(request['seed']) if request.get('seed') is not None else secrets.randbits(32)
+        if not 0<=seed<2**32:raise ValueError('Invalid seed')
+        if options.get('shots'):
+            shots=options['shots'].get('shots') if isinstance(options['shots'],dict) else options['shots']
+            for index,shot in enumerate(shots):shot.setdefault('seed',(seed+index)%(2**32))
+        asset_map={x['id']:dict(self.snapshot(x),category=x['category']) for x in images+sources+voices+extras}
+        refs=[dict(self.snapshot(x),size='0.92mp' if x in images else '0.28mp' if x in sources else None) for x in images+sources+voices]
+        base=dict(kind=kind,adapter='native',machine=machine,images=[self.snapshot(x) for x in images],
+                  refs=refs,asset_map=asset_map,options=options,prompt=text,seed=seed,frames=frames,
+                  output_ext=output,size='x'.join(map(str,geo['native'])),final_size='x'.join(map(str,geo['final'])),
+                  megapixels=float(mp),aspect_ratio=aspect)
+        if sources:base['source']=self.snapshot(sources[0])
+        elif canvas and canvas['category']=='ref_vids':base['source']=self.snapshot(canvas)
+        configs=[]
+        for sampler in options.get('samplers') or [options.get('sampler')]:
+            config=dict(base,options=dict(options))
+            if sampler:config['options']['sampler']=sampler
+            configs.append(config)
+        return self.save_native_batch(request,configs)
+
+    def save_native_batch(self,request,configs):
+        key=identifier();now=time.time()
+        with self.db(True) as db:
+            position=db.execute('SELECT COALESCE(MAX(position),0)+1 FROM batches').fetchone()[0]
+            db.execute('INSERT INTO batches(id,name,machine,kind,status,position,created) VALUES(?,?,?,?,?,?,?)',
+                       (key,request.get('name') or TASKS[request['kind']]['label'],request['machine'],request['kind'],'draft',position,now))
+            for index,config in enumerate(configs):
+                db.execute('INSERT INTO jobs(id,batch,position,status,config,created,updated) VALUES(?,?,?,?,?,?,?)',
+                           (identifier(),key,index,'draft',encode(config),now,now))
+        return self.batch(key)
+
+    @staticmethod
+    def snapshot(asset):
+        return {k: asset[k] for k in ('id', 'name', 'blob', 'revision')}
+
+    @staticmethod
+    def missing_prompt_fields(asset):
+        fields = ['description'] + (['scene'] if asset['category'] == 'ref_pics' else [])
+        return [field for field in fields if not asset.get(field, '').strip()]
+
+    def plan_missing_prompts(self, request):
+        # One VLM load for each input category. Prompt jobs remain drafts so the
+        # user can inspect the affected images before enqueuing them.
+        batches = []
+        for category, kind in (('ref_char', 'character_prompt'), ('ref_pics', 'motion_prompt')):
+            images = [a['id'] for a in self.assets(category) if self.missing_prompt_fields(a)]
+            if images:
+                batches.append(self.plan(dict(request, kind=kind, images=images, missing_only=True,
+                                               name=f'補上缺少提示詞 · {category} · {len(images)} 張')))
+        return {'batches': batches, 'images': sum(len(j['config']['images']) for b in batches for j in b['jobs'])}
+
+    @staticmethod
+    def job_row(row):
+        item = dict(row)
+        item['config'] = json.loads(item['config'])
+        item['remote'] = json.loads(item['remote']) if item['remote'] else None
+        return item
+
+    def job(self, key):
+        with self.db() as db:
+            row = db.execute('SELECT * FROM jobs WHERE id=?', (key,)).fetchone()
+            return self.job_row(row) if row else self._missing('job')
+
+    def batches(self):
+        with self.db() as db:
+            return [dict(r, counts={s['status']: s['n'] for s in db.execute('SELECT status,COUNT(*) n FROM jobs WHERE batch=? GROUP BY status', (r['id'],))})
+                    for r in db.execute('SELECT * FROM batches WHERE deleted=0 ORDER BY position,created')]
+
+    def batch(self, key):
+        with self.db() as db:
+            row = db.execute('SELECT * FROM batches WHERE id=?', (key,)).fetchone()
+            if not row:
+                self._missing('batch')
+            return dict(row, jobs=[self.job_row(j) for j in db.execute('SELECT * FROM jobs WHERE batch=? ORDER BY position', (key,))])
+
+    def job_edit(self, key, revision, prompt=None, seed=None):
+        with self.db(True) as db:
+            row = db.execute('SELECT * FROM jobs WHERE id=?', (key,)).fetchone()
+            if not row or row['dispatched'] or row['status'] not in ('draft', 'queued') or row['revision'] != int(revision):
+                raise ValueError('Job changed or already dispatched; reload before editing')
+            config = json.loads(row['config'])
+            if config['kind'].endswith('_prompt'):
+                raise ValueError('VLM jobs produce asset descriptions; edit those in the asset catalog')
+            if prompt is not None:
+                if config.get('adapter')=='native':
+                    if any(s+':' not in prompt for s in batch.SECTIONS):raise ValueError('Prompt requires all six H3 sections')
+                else:batch.validate_prompt(prompt, 'Hub final prompt', config['kind'], config['has_audio'])
+                config['prompt'] = prompt
+            if seed is not None:
+                if not 0 <= int(seed) < 2**32:
+                    raise ValueError('Invalid seed')
+                config['seed'] = int(seed)
+            db.execute('UPDATE jobs SET config=?,revision=revision+1,updated=? WHERE id=?', (encode(config), time.time(), key))
+        return self.job(key)
+
+    def enqueue(self, key):
+        with self.db(True) as db:
+            if not db.execute('UPDATE batches SET status="queued" WHERE id=? AND status="draft" AND deleted=0', (key,)).rowcount:
+                raise ValueError('Only drafts can be enqueued')
+            db.execute('UPDATE jobs SET status="queued",updated=? WHERE batch=? AND status="draft"', (time.time(), key))
+        return self.batch(key)
+
+    def reorder(self, ids):
+        if len(ids) != len(set(ids)):
+            raise ValueError('Duplicate batch IDs')
+        with self.db(True) as db:
+            allowed = {r[0] for r in db.execute('SELECT id FROM batches WHERE deleted=0')}
+            if set(ids) != allowed:
+                raise ValueError('Order must include each visible batch exactly once')
+            for position, key in enumerate(ids):
+                db.execute('UPDATE batches SET position=? WHERE id=?', (position, key))
+        return self.batches()
+
+    def cancel(self, key, delete=False):
+        with self.db(True) as db:
+            if not db.execute('SELECT 1 FROM batches WHERE id=?', (key,)).fetchone():
+                self._missing('batch')
+            db.execute('UPDATE jobs SET status="cancelled",updated=? WHERE batch=? AND status IN ("draft","queued")', (time.time(), key))
+            db.execute('UPDATE jobs SET status="cancelling",updated=? WHERE batch=? AND status IN ("starting","running","waiting","comparing","orphaned")', (time.time(), key))
+            db.execute('UPDATE batches SET status="cancelling",deleted=MAX(deleted,?) WHERE id=?', (int(delete), key))
+        return self.batch(key)
+
+    def pause(self, key, paused):
+        with self.db(True) as db:
+            if not db.execute('UPDATE machines SET paused=? WHERE id=?', (int(paused), key)).rowcount:
+                self._missing('machine')
+        return self.machine(key)
+
+    def claim(self, machine):
+        with self.db(True) as db:
+            # Active group is sticky; queue reordering never interleaves its pairs.
+            row = db.execute('SELECT * FROM batches WHERE machine=? AND status IN ("running","cancelling") ORDER BY created LIMIT 1', (machine,)).fetchone()
+            paused = db.execute('SELECT paused FROM machines WHERE id=?', (machine,)).fetchone()[0]
+            if not row:
+                if paused:
+                    return None
+                row = db.execute('SELECT * FROM batches WHERE machine=? AND status="queued" AND deleted=0 ORDER BY position,created LIMIT 1', (machine,)).fetchone()
+                if not row:
+                    return None
+                db.execute('UPDATE batches SET status="running" WHERE id=?', (row['id'],))
+            active = db.execute('SELECT * FROM jobs WHERE batch=? AND status NOT IN ("draft","queued","succeeded","failed","cancelled") ORDER BY position LIMIT 1', (row['id'],)).fetchone()
+            if active:
+                return self.job_row(active)
+            queued = db.execute('SELECT * FROM jobs WHERE batch=? AND status="queued" ORDER BY position LIMIT 1', (row['id'],)).fetchone()
+            if queued and not paused:
+                db.execute('UPDATE jobs SET status="starting",dispatched=1,updated=? WHERE id=?', (time.time(), queued['id']))
+                return dict(self.job_row(queued), status='starting', dispatched=1)
+            if not queued:
+                statuses = {r[0] for r in db.execute('SELECT status FROM jobs WHERE batch=?', (row['id'],))}
+                final = 'failed' if 'failed' in statuses else 'cancelled' if 'cancelled' in statuses else 'succeeded'
+                db.execute('UPDATE batches SET status=? WHERE id=?', (final, row['id']))
+        return None
+
+    def update_job(self, key, status, remote=None, error=None):
+        with self.db(True) as db:
+            current = db.execute('SELECT status FROM jobs WHERE id=?', (key,)).fetchone()[0]
+            if current == 'cancelling' and status not in END:
+                status = 'cancelling'
+            db.execute('UPDATE jobs SET status=?,remote=COALESCE(?,remote),error=?,updated=? WHERE id=?',
+                       (status, encode(remote) if remote is not None else None, error, time.time(), key))
+
+    def apply_prompts(self, results):
+        conflicts = []
+        with self.db(True) as db:
+            for item in results:
+                if not self.merge_prompt(db, item):
+                    conflicts.append(item)
+        return conflicts
+
+    @staticmethod
+    def merge_prompt(db, item, missing_only=False):
+        row = db.execute('SELECT * FROM assets WHERE id=?', (item['id'],)).fetchone()
+        if not row:
+            return False
+        required = ['description'] + (['scene'] if row['category'] == 'ref_pics' else [])
+        if missing_only:
+            # The transaction protects a field-level compare-and-set. Editing a
+            # different field while the VLM runs does not block a safe fill.
+            fields = [f for f in item.get('missing_fields', []) if f in required and not row[f].strip()]
+        else:
+            if row['revision'] != item['revision']:
+                return False
+            fields = required
+        if not fields:
+            return True
+        if any(not item.get(f, '').strip() for f in fields):
+            raise ValueError('VLM result is missing a required prompt field')
+        values = {field: item[field] if field in fields else row[field] for field in ('description', 'scene')}
+        db.execute('UPDATE assets SET description=?,scene=?,revision=revision+1 WHERE id=?',
+                   (values['description'], values['scene'], item['id']))
+        return True
+
+    def retry(self, key):
+        job = self.job(key)
+        if job['status'] not in ('failed', 'cancelled'):
+            raise ValueError('Only failed/cancelled jobs can be retried')
+        from .transport import Transport
+        transport = Transport(job['config']['machine'], self.data)
+        transport.deploy()
+        transport.rpc({'action': 'retry', 'id': key})
+        with self.db(True) as db:
+            db.execute('UPDATE jobs SET status="queued",error=NULL WHERE id=?', (key,))
+            db.execute('UPDATE batches SET status="queued",deleted=0 WHERE id=?', (job['batch'],))
+        return self.job(key)
+
+    def logs(self, key, offset=0):
+        self.job(key)
+        path = self.data / 'logs' / (key + '.log')
+        if not path.exists():
+            return {'text': '', 'offset': 0}
+        with path.open('rb') as stream:
+            stream.seek(max(0, int(offset)))
+            raw = stream.read(65536)
+            return {'text': raw.decode('utf-8', 'replace'), 'offset': stream.tell()}

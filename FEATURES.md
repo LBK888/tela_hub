@@ -1,0 +1,91 @@
+# Official generation features
+
+The catalog tracks the twelve numbered sections in the [upstream showcase](https://github.com/sfumato-ai/tela#visual-showcase).
+Those sections include generation modes and reusable settings; Hub exposes recipes
+for both. Every recipe uses the same queue, frozen seed/prompt, logs and result collection.
+
+| # | Hub entries | Inputs / dedicated weights |
+|---|---|---|
+| 1 | Motion control, Character Swap | Character/scene image × guide video; existing Ref2VA preset |
+| 2 | Multi-Reference | Ordered images, up to 16 videos and 16 voice refs, combined into one output |
+| 3 | Native Long Video | Duration, window frames/overlap, average/pin/warmup blend; separate from segmented legacy jobs |
+| 4 | H3 Image, I2V + Audio | H3-Image checkpoint for stills; Ref2VA for reference video |
+| 5 | Talking Head, pi-H3 DWD, Lip Sync | Exact dialogue or recorded speech; pi requires compatible FL2VA base + DWD adapter |
+| 6 | FL2VA keyframes | First/last image IDs and FL2VA checkpoint |
+| 7 | Reference Cache | `ref_cache: auto/off/dna`; not compatible with native windowing |
+| 8 | Viggle Swap, Viggle Edit | Matching dedicated swap/edit checkpoint; pins/knots optional |
+| 9 | RefMod Build/Render, Storyboard | Bake `.safetensors` references; apply ordered RefMods or ordered JSON shots |
+| 10 | Inpainting, FaceFix | Canvas + grayscale mask. White redraws, black preserves. FaceFix needs a supplied face mask |
+| 11 | Flow Samplers | Ten samplers; a sampler list creates comparable jobs with the same seed/inputs |
+| 12 | AnyFlow 2.0 | Compatible base + AnyFlow adapter; Euler/CFG1, usually 4 steps |
+| Extra | Upscale | RelayVSR or SeedVR2 with its own weights; PNG/MP4 |
+
+The two VLM prompt tasks remain available. The generation menu includes short
+Chinese descriptions. In native recipes, selected references form one ordered
+bundle; segmented Motion/Swap/Lip retain their image × source expansion.
+
+## Model configuration
+
+Models are installed separately. A Ref2VA checkpoint cannot substitute for an
+H3-Image, FL2VA or Viggle checkpoint. Dedicated distillers should not be stacked
+on an already fused turbo checkpoint without checking model compatibility.
+
+Use per-task **Native options** or machine **Model profiles**, for example:
+
+```json
+{
+  "image": {"checkpoint": "minimax_h3_image_pruned_int8_convrot.safetensors", "image_vae": "auto"},
+  "fl2va": {"checkpoint": "minimax_h3_fl2va_pruned_int8_convrot.safetensors"},
+  "pi": {"checkpoint": "minimax_h3_fl2va_pruned_int8_convrot.safetensors", "dwd_adapter": "pi_h3_1_5_4step_dwd_adapter_int8_convrot.safetensors"},
+  "viggle_swap": {"checkpoint": "viggle_remake_swap_pruned_int8_convrot.safetensors"},
+  "viggle_edit": {"checkpoint": "viggle_remake_edit_pruned_int8_convrot.safetensors"}
+}
+```
+
+Explicit model paths may be local to the selected machine. Bare filenames search
+that machine's Tela models and ComfyUI models. Missing weights are reported by
+name rather than silently using an unrelated checkpoint. Hub does not download
+large model weights without a separate explicit action.
+
+Windows Tela 0.5.4 lacks AnyFlow and newer samplers; GB10 0.5.16 supports AnyFlow
+but lacks `res_2s` and the new upscalers. Tela 0.5.19 supports the current catalog.
+Version checks reject known unsupported combinations before dispatch. Model
+presence/compatibility and actual GPU rendering remain separate from CLI support.
+
+## CLI examples
+
+```sh
+tela-hub call catalog
+tela-hub batches plan --file plan.json
+```
+
+`plan.json` for a still:
+
+```json
+{"kind":"image","machine":"local","images":["IMAGE_ID"],"megapixels":1.2,"aspect_ratio":"9:16","seed":42,"options":{"image_vae":"auto"}}
+```
+
+For localized editing:
+
+```json
+{"kind":"inpaint","machine":"local","prompt":"<complete six-section H3 prompt>","options":{"canvas_id":"VIDEO_ID","mask_id":"MASK_ID","denoise":1,"mask_feather":16}}
+```
+
+For sampler comparison:
+
+```json
+{"kind":"flow_sampler","machine":"local","images":["IMAGE_ID"],"seed":42,"options":{"samplers":["euler","er_sde","dpmpp_2m"]}}
+```
+
+For storyboards, `options.shots` accepts an array or `{"shots":[...]}`. Use
+`asset:ID` (optionally followed by reference sizing) for media. Each shot needs
+its own prompt; frames/seconds are mutually exclusive. The adapter omits the
+outer CLI prompt and freezes a seed for every shot.
+
+Native recipes retry by rerunning their native operation. Committed, checksummed
+outputs can be reused; partial native diffusion has no segment checkpoint.
+The older segmented recipes retain frame-level segment resume.
+
+Current validation covers recipe construction, invalid combinations, native
+artifact plumbing and installed CLI versions. It is not a claim that all models
+or all twelve GPU workloads have been benchmarked on every machine.

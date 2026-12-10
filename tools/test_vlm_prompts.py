@@ -1,0 +1,282 @@
+"""CPU tests for prompt publication, manual edits, recovery and CLI contracts."""
+from contextlib import nullcontext, redirect_stdout
+import io
+import json
+from pathlib import Path
+import tempfile
+import types
+import unittest
+from unittest.mock import patch
+
+import vlm_prompts as writer
+from batch_render import prompt_for, SECTIONS
+
+
+FACTS = {
+    'subject': 'One anthropomorphic orange cat with short orange fur, green eyes, a white muzzle, a blue jacket and dark trousers. The reference depicts one character.',
+    'scene': 'A daytime pedestrian street with red brick shop fronts, a grey stone sidewalk and green potted plants beside the entrance. The light is soft and overcast.',
+    'subject_invariants': ['orange fur', 'white muzzle', 'blue jacket'],
+    'scene_invariants': ['red brick shops', 'grey stone sidewalk'],
+    'uncertain_details': [],
+}
+
+
+class FakeVLM:
+    instances = []
+    response = json.dumps(FACTS)
+    reason = 'stop'
+
+    def __init__(self, config):
+        self.config, self.closed, self.calls = config, False, 0
+        self.instances.append(self)
+
+    def analyze(self, url):
+        self.calls += 1
+        return self.response, self.reason
+
+    def close(self):
+        self.closed = True
+
+
+class WriterTests(unittest.TestCase):
+    def setUp(self):
+        # These tests mock resource readings; psutil belongs to the external
+        # VLM environment and must not become a scheduler/test dependency.
+        stub = types.ModuleType('psutil')
+        stub.virtual_memory = lambda: types.SimpleNamespace(available=128 * 1024**3)
+        modules = patch.dict('sys.modules', {'psutil': stub})
+        modules.start()
+        self.addCleanup(modules.stop)
+        parent = Path(__file__).resolve().parents[1] / 'work/vlm-script-validation'
+        parent.mkdir(parents=True, exist_ok=True)
+        self.tmp = tempfile.TemporaryDirectory(dir=parent)
+        self.root = Path(self.tmp.name).resolve()
+        assert self.root.is_relative_to(parent.resolve())
+        for name in ['ref_char', 'ref_pics']:
+            (self.root / name).mkdir()
+        self.comfy = self.root / 'comfy'
+        model_dir = self.comfy / 'models/LLM/Qwen3.8'
+        model_dir.mkdir(parents=True)
+        for name in [writer.MODEL_NAME, writer.MMPROJ_NAME]:
+            (model_dir / name).write_bytes(b'fake model')
+        self.image = self.root / 'ref_pics/新圖 & !.png'
+        self.image.write_bytes(b'image contents')
+        self.config = writer.settings(self.comfy, 'motion', True)
+        FakeVLM.instances = []
+        FakeVLM.response, FakeVLM.reason = json.dumps(FACTS), 'stop'
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_main(self, *extra):
+        with patch.object(writer, 'LocalVLM', FakeVLM), patch.object(writer, 'check_memory'), \
+             patch.object(writer, 'image_url', return_value='data:image/jpeg;base64,test'), redirect_stdout(io.StringIO()):
+            return writer.main(['motion', '--root', str(self.root), '--comfy-root', str(self.comfy), '--cpu', *extra])
+
+    def test_schema_fences_and_incomplete_output(self):
+        self.assertEqual(writer.parse_analysis('```json\n' + json.dumps(FACTS) + '\n```', 'motion'), FACTS)
+        bad = dict(FACTS, scene='')
+        with self.assertRaises(ValueError):
+            writer.parse_analysis(json.dumps(bad), 'motion')
+        with self.assertRaises(ValueError):
+            writer.parse_analysis(json.dumps(FACTS)[:-7], 'motion')
+        self.assertEqual(writer.parse_analysis(json.dumps(FACTS), 'swap')['scene'], '')
+
+    def test_new_motion_is_read_automatically_and_audio_is_separate(self):
+        self.assertEqual(self.run_main(), 0)
+        paths = writer.output_paths(self.root, 'motion', self.image)
+        prompt, source = prompt_for('motion', self.image, None, 'the main performer in <Video 1>', None)
+        self.assertIn(FACTS['subject'], prompt)
+        self.assertIn(FACTS['scene'], prompt)
+        self.assertIn('.scene.txt', source)
+        self.assertEqual(prompt, paths['prompt'].read_text())
+        silent, _ = prompt_for('motion', self.image, None, 'the main performer in <Video 1>', None, False)
+        self.assertEqual(silent, paths['silent'].read_text())
+        self.assertNotIn('<Audio 1>', paths['silent'].read_text())
+        self.assertIn('<Audio 1>', paths['prompt'].read_text())
+        self.assertTrue(FakeVLM.instances[0].closed)
+        swap, _ = prompt_for('swap', self.image, None, 'guide', None)
+        self.assertNotIn('red brick shops', swap)
+        self.assertNotIn(FACTS['scene'], swap)
+        lip, _ = prompt_for('lip', self.image, None, 'guide', None)
+        self.assertNotIn(FACTS['scene'], lip)
+
+    def test_manual_bom_crlf_and_profiles_are_preserved_until_refresh(self):
+        paths = writer.output_paths(self.root, 'motion', self.image)
+        original = b'\xef\xbb\xbfA manually reviewed orange cat wearing a green coat.\r\n'
+        paths['description'].write_bytes(original)
+        paths['prompt'].parent.mkdir(parents=True)
+        paths['prompt'].write_bytes(b'Manually edited complete prompt.\r\n')
+        self.assertEqual(self.run_main(), 0)
+        self.assertEqual(paths['description'].read_bytes(), original)
+        self.assertEqual(paths['prompt'].read_bytes(), b'Manually edited complete prompt.\r\n')
+        self.assertNotIn('blue jacket', paths['silent'].read_text())
+        self.assertEqual(self.run_main('--refresh'), 0)
+        self.assertIn(FACTS['subject'], paths['description'].read_text())
+        backups = list((self.root / '.vlm-prompts').rglob(self.image.name + '.description.txt'))
+        self.assertTrue(any(p.read_bytes() == original for p in backups))
+
+    def test_cached_result_skips_model_and_changed_image_requires_refresh(self):
+        self.run_main()
+        FakeVLM.instances = []
+        self.assertEqual(self.run_main(), 0)
+        self.assertEqual(FakeVLM.instances, [])
+        self.image.write_bytes(b'different image')
+        self.assertEqual(self.run_main(), 2)
+        self.assertEqual(FakeVLM.instances, [])
+        self.assertEqual(self.run_main('--refresh'), 0)
+        self.assertEqual(len(FakeVLM.instances), 1)
+
+    def test_dry_run_no_writes_limit_and_extension_collisions(self):
+        (self.root / 'ref_pics/second.jpg').write_bytes(b'another image')
+        before = sorted(str(p) for p in self.root.rglob('*'))
+        self.assertEqual(self.run_main('--dry-run'), 0)
+        self.assertEqual(before, sorted(str(p) for p in self.root.rglob('*')))
+        self.assertEqual(FakeVLM.instances, [])
+        self.assertEqual(self.run_main('--limit', '1'), 0)
+        self.assertEqual(FakeVLM.instances[0].calls, 1)
+        a = writer.output_paths(self.root, 'motion', Path('portrait.png'))
+        b = writer.output_paths(self.root, 'motion', Path('portrait.jpg'))
+        self.assertNotEqual(a['prompt'], b['prompt'])
+
+    def test_bad_or_truncated_json_preserves_original_and_closes_model(self):
+        paths = writer.output_paths(self.root, 'motion', self.image)
+        paths['description'].write_text('Manually reviewed character.', encoding='utf-8')
+        for response, reason in [('not JSON', 'stop'), (json.dumps(FACTS), 'length')]:
+            FakeVLM.response, FakeVLM.reason = response, reason
+            with self.assertRaises(ValueError):
+                self.run_main('--refresh')
+            self.assertEqual(paths['description'].read_text(), 'Manually reviewed character.')
+            self.assertFalse(paths['scene'].exists())
+            self.assertTrue(FakeVLM.instances[-1].closed)
+        self.assertEqual(len(list((self.root / '.vlm-prompts').rglob('raw-*.txt'))), 2)
+
+    def test_interrupted_publication_resumes_and_external_edit_is_preserved(self):
+        plan = writer.plan_image(self.root, 'motion', self.image, self.config, False)
+        state = writer.prepare_publication(plan, dict(FACTS), self.config)
+        writer.save(plan['cache'] / 'state.json', state)
+        original = writer.atomic_text
+        count = 0
+
+        def interrupted(path, text):
+            nonlocal count
+            count += 1
+            if count == 2:
+                raise OSError('simulated interruption')
+            original(path, text)
+
+        with patch.object(writer, 'atomic_text', side_effect=interrupted):
+            with self.assertRaises(OSError):
+                writer.publish(self.root, plan['cache'], state)
+        resumed = writer.plan_image(self.root, 'motion', self.image, self.config, False)
+        self.assertEqual(resumed['action'], 'recover')
+        writer.publish(self.root, plan['cache'], resumed['state'])
+        self.assertEqual(json.loads((plan['cache'] / 'state.json').read_text())['status'], 'complete')
+        changed = writer.plan_image(self.root, 'motion', self.image, self.config, True)
+        state = writer.prepare_publication(changed, dict(FACTS, subject=FACTS['subject'] + ' New details.'), self.config)
+        changed['paths']['description'].write_text('User changed this while VLM was running.', encoding='utf-8')
+        with self.assertRaises(RuntimeError):
+            writer.publish(self.root, plan['cache'], state)
+        self.assertEqual(changed['paths']['description'].read_text(), 'User changed this while VLM was running.')
+
+    def test_invalid_image_fails_before_loading_model(self):
+        with patch.object(writer, 'check_memory'), patch.object(writer, 'LocalVLM') as loader, redirect_stdout(io.StringIO()):
+            with self.assertRaises(Exception):
+                writer.main(['motion', '--root', str(self.root), '--comfy-root', str(self.comfy), '--cpu'])
+            loader.assert_not_called()
+
+    def test_cpu_and_cuda_memory_checks(self):
+        with patch('psutil.virtual_memory', return_value=types.SimpleNamespace(available=40 * 1024**3)):
+            writer.check_memory(True)
+        with patch('psutil.virtual_memory', return_value=types.SimpleNamespace(available=4 * 1024**3)):
+            with self.assertRaises(RuntimeError):
+                writer.check_memory(True)
+        with patch.object(writer.subprocess, 'run', return_value=types.SimpleNamespace(stdout='NVIDIA GeForce RTX 5090, 3000, 0\n')):
+            with self.assertRaises(RuntimeError):
+                writer.check_memory(False)
+        with patch.object(writer.subprocess, 'run', return_value=types.SimpleNamespace(stdout='NVIDIA GeForce RTX 5090, 30000, 0\n')):
+            writer.check_memory(False)
+
+    def test_gb10_shared_memory_requires_idle_gpu_and_available_ram(self):
+        with patch.object(writer.subprocess, 'run', return_value=types.SimpleNamespace(stdout='NVIDIA GB10, [N/A], 0\n')):
+            with patch('psutil.virtual_memory', return_value=types.SimpleNamespace(available=90 * 1024**3)):
+                with redirect_stdout(io.StringIO()):
+                    writer.check_memory(False)
+            with patch('psutil.virtual_memory', return_value=types.SimpleNamespace(available=4 * 1024**3)):
+                with self.assertRaisesRegex(RuntimeError, 'shared RAM'):
+                    writer.check_memory(False)
+        for status in ['NVIDIA GB10, N/A, 80', 'NVIDIA GB10, N/A, [N/A]',
+                       'NVIDIA RTX 5090, N/A, 0', 'invalid status', 'NVIDIA GB10, ?, 0']:
+            with patch.object(writer.subprocess, 'run', return_value=types.SimpleNamespace(stdout=status)):
+                with self.assertRaises(RuntimeError):
+                    writer.check_memory(False)
+
+    def test_corrupt_cache_and_changed_configuration(self):
+        plan = writer.plan_image(self.root, 'motion', self.image, self.config, False)
+        plan['cache'].mkdir(parents=True)
+        (plan['cache'] / 'state.json').write_text('{broken', encoding='utf-8')
+        with self.assertRaisesRegex(ValueError, 'Corrupt cache'):
+            writer.plan_image(self.root, 'motion', self.image, self.config, False)
+        self.assertEqual(writer.plan_image(self.root, 'motion', self.image, self.config, True)['action'], 'analyze')
+
+    def test_manual_profile_never_becomes_owned_again(self):
+        self.run_main()
+        paths = writer.output_paths(self.root, 'motion', self.image)
+        paths['prompt'].write_text('My manually edited complete prompt.', encoding='utf-8')
+        for scene in ['A manually corrected room with green walls and a round table.',
+                      'A second corrected room description with blue walls and a desk.']:
+            paths['scene'].write_text(scene, encoding='utf-8')
+            self.assertEqual(self.run_main(), 0)
+            self.assertEqual(paths['prompt'].read_text(), 'My manually edited complete prompt.')
+            self.assertIn(scene, paths['silent'].read_text())
+
+    def test_corrupt_publication_or_changed_source_cannot_be_published(self):
+        plan = writer.plan_image(self.root, 'motion', self.image, self.config, False)
+        state = writer.prepare_publication(plan, dict(FACTS), self.config)
+        bad = json.loads(json.dumps(state))
+        bad['writes'][0]['text'] = 'Corrupt cache payload'
+        with self.assertRaisesRegex(ValueError, 'checksum'):
+            writer.publish(self.root, plan['cache'], bad)
+        self.assertFalse(plan['paths']['description'].exists())
+        self.image.write_bytes(b'replaced source')
+        with self.assertRaisesRegex(RuntimeError, 'Image changed'):
+            writer.publish(self.root, plan['cache'], state)
+        self.assertFalse(plan['paths']['description'].exists())
+
+    def test_refresh_can_abandon_conflicting_pending_publication(self):
+        plan = writer.plan_image(self.root, 'motion', self.image, self.config, False)
+        state = writer.prepare_publication(plan, dict(FACTS), self.config)
+        writer.save(plan['cache'] / 'state.json', state)
+        plan['paths']['description'].write_text('My new manual description.', encoding='utf-8')
+        fresh = writer.plan_image(self.root, 'motion', self.image, self.config, True)
+        self.assertEqual(fresh['action'], 'analyze')
+        self.assertEqual(fresh['contents']['description'], 'My new manual description.')
+
+    def test_model_content_and_sampling_are_in_analysis_identity(self):
+        first = writer.settings(self.comfy, 'motion', True, self.root)
+        writer.save(self.root / '.vlm-prompts/model_hashes.json', first['models'])
+        model = self.comfy / 'models/LLM/Qwen3.8' / writer.MODEL_NAME
+        model.write_bytes(b'an updated model')
+        second = writer.settings(self.comfy, 'motion', True, self.root)
+        self.assertNotEqual(first['models'][writer.MODEL_NAME]['sha256'], second['models'][writer.MODEL_NAME]['sha256'])
+        with patch.dict(writer.SAMPLING, temperature=0.5):
+            third = writer.settings(self.comfy, 'motion', True, self.root)
+        self.assertNotEqual(second['sampling'], third['sampling'])
+
+    def test_snapshot_pose_is_not_an_appearance_constraint(self):
+        observed = dict(FACTS)
+        observed['subject'] += ' Both arms are extended outward. Its mouth is open with the tongue visible.'
+        observed['subject_invariants'] = FACTS['subject_invariants'] + ['Open mouth with visible tongue', 'Upright posture']
+        cleaned = writer.parse_analysis(json.dumps(observed), 'motion')
+        self.assertNotIn('arms are extended', cleaned['subject'])
+        self.assertNotIn('mouth is open', cleaned['subject'])
+        self.assertEqual(cleaned['subject_invariants'], FACTS['subject_invariants'])
+        self.assertTrue(cleaned['uncertain_details'])
+        observed['scene'] += ' The subject is seated on a stool. The floor is possibly marble.'
+        cleaned = writer.parse_analysis(json.dumps(observed), 'motion')
+        self.assertNotIn('seated', cleaned['scene'])
+        self.assertNotIn('possibly marble', cleaned['scene'])
+
+
+if __name__ == '__main__':
+    unittest.main()

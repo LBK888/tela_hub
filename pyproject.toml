@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tela-hub"
+version = "0.2.0"
+description = "Lightweight local and SSH task orchestration for Tela video, image and audio generation"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "Apache-2.0"
+authors = [{name = "LBK888"}]
+dependencies = []
+
+[project.scripts]
+tela-hub = "tela_hub.cli:main"
+
+[project.urls]
+Repository = "https://github.com/LBK888/tela_hub"
+
+[tool.setuptools]
+package-dir = {"" = "tools"}
+packages = ["tela_hub"]
+py-modules = ["batch_render", "long_render", "vlm_prompts", "quiet_process"]
+include-package-data = true
+
+[tool.setuptools.package-data]
+tela_hub = ["static/*"]

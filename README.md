@@ -1,0 +1,52 @@
+# Tela Hub
+
+A lightweight HTML UI and CLI for scheduling Tela generation on a local Windows
+computer and Linux/ARM64 machines over SSH. Python 3.11+, SQLite and native
+JavaScript; no web framework or model loaded in the scheduler.
+
+## Install
+
+```powershell
+git clone https://github.com/LBK888/tela_hub.git
+cd tela_hub
+.\install.bat
+.\tela_hub.bat
+```
+
+Or `pip install .` then `tela-hub open`; Linux: `./install.sh` then
+`.venv/bin/tela-hub open`. Install FFmpeg/FFprobe separately. Configure a native
+Tela executable and its model directory in Machines. Hub and Tela have separate
+installations; model weights and private assets are never bundled or uploaded.
+
+Open http://127.0.0.1:8765. Closing the browser does not stop generation. Machine
+queues, seeds, prompts and logs persist. SSH agents survive connection loss.
+
+Portable layout:
+
+```text
+workspace/
+  tela/                  # upstream Tela checkout and versioned native runtimes
+  tela_hub/              # this repository
+    hub_data/            # private database, blobs, logs, downloaded results
+    tela-windows-works/  # private legacy scripts and references
+    my_asset/            # private input materials
+    local_config/       # private machine presets
+```
+
+An installed wheel stores data in `%LOCALAPPDATA%/TelaHub` or
+`~/.local/share/tela-hub`. Override with `TELA_HUB_HOME` or `--data`.
+
+See [the user guide](USER_GUIDE.md), [feature catalog](FEATURES.md), and
+[maintenance and remote storage](MAINTENANCE.md). All UI operations are also
+available through `tela-hub call OP JSON` and the authenticated loopback API.
+
+## Development
+
+```sh
+python -m unittest discover -s tools -p 'test_*hub*.py'
+python -m pip wheel --no-deps . -w dist
+```
+
+Hub follows this repository’s Apache-2.0 license. Tela is a separately installed upstream project under its
+own license; this repository does not redistribute Tela binaries, source, or
+weights. Inter font is bundled under its included OFL license.
