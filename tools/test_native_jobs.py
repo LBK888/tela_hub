@@ -87,4 +87,16 @@ class NativeRecipeTests(unittest.TestCase):
         with self.assertRaises(ValueError):maintenance.extract(archive,self.folder/'extract')
         self.assertFalse((self.folder/'escape.txt').exists())
 
+    def test_cli_results_includes_native_artifacts(self):
+        from tela_hub.service import Service
+        job = self.plan('image')['jobs'][0]
+        folder = self.h.data / 'results' / job['id']
+        folder.mkdir(parents=True)
+        names = ['output.png', 'output.wav', 'output.safetensors', 'comparison.mp4']
+        for name in names + ['run.log', 'output.uncommitted.mp4']:
+            (folder / name).write_bytes(b'collected fixture')
+        result = Service(self.h).call('jobs.results', {'id': job['id']})
+        self.assertEqual(set(names), {Path(p).name for p in result['files']})
+        self.assertEqual(job['id'], result['job']['id'])
+
 if __name__=='__main__':unittest.main()

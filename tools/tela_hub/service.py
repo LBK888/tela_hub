@@ -65,7 +65,9 @@ class Service:
             'jobs.edit': lambda: h.job_edit(a['id'], a['revision'], a.get('prompt'), a.get('seed')),
             'jobs.retry': lambda: h.retry(a['id']),
             'jobs.logs': lambda: h.logs(a['id'], a.get('offset', 0)),
-            'jobs.results': lambda: {'job': h.job(a['id']), 'files': [str(p) for p in (h.data / 'results' / a['id']).glob('*.mp4')]},
+            'jobs.results': lambda: {'job': h.job(a['id']), 'files': [
+                str(path) for name in ('output.mp4', 'output.png', 'output.wav', 'output.safetensors', 'comparison.mp4')
+                if (path := h.data / 'results' / a['id'] / name).is_file()]},
             'autostart': lambda: autostart(a.get('action', 'status'), h.data, self.port),
         }
         if op not in operations:
