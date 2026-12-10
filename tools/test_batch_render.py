@@ -24,7 +24,9 @@ class BatchTests(unittest.TestCase):
             for name in ['b.png', 'A.jpg', 'a.png', 'notes.txt', '.hidden.png']:
                 (root / name).touch()
             self.assertEqual([p.name for p in files(root, IMAGES)], ['A.jpg', 'a.png', 'b.png'])
-            self.assertEqual(files(root, IMAGES, 'A.jpg'), [(root / 'A.jpg').resolve()])
+            # Keep the selected spelling so linked images retain their sidecars.
+            # resolve() also expands Windows 8.3 temp paths on hosted runners.
+            self.assertEqual(files(root, IMAGES, 'A.jpg'), [(root / 'A.jpg').absolute()])
             with self.assertRaises(ValueError):
                 files(root, IMAGES, 'A')
             with self.assertRaises(ValueError):
