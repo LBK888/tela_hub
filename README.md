@@ -43,7 +43,7 @@ available through `tela-hub call OP JSON` and the authenticated loopback API.
 ## Development
 
 ```sh
-python -m unittest discover -s tools -p 'test_*hub*.py'
+python -m unittest discover -s tools -p 'test_*.py'
 python -m pip wheel --no-deps . -w dist
 ```
 

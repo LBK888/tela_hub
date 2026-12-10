@@ -14,7 +14,7 @@ cd G:\tela
 1. 新安裝的「機器設定」先建立本機；可新增 `user@192.168.1.100` 等 SSH 主機。從既有資料庫升級會保留原機器。按「檢查 Tela／VLM」可檢查原生 Tela、FFmpeg、Python、VLM runtime 與 GPU。檢查不會載入模型。其他 Linux 機器也可透過 SSH 新增；需先完成金鑰登入與 known_hosts。
 2. 「素材與提示詞」可上傳檔案，或按「匯入既有 ref_* 資料夾」掃描 `tela-windows-works`。角色圖放 ref_char；含人物與背景的圖放 ref_pics；動作影片放 ref_vids；長音訊放 ref_voice。重複內容會去重，不重複複製。
 3. 勾選圖片後按「為已選圖片重新生成提示詞」，選擇本機或 GB10 的本地 VLM，建立草稿再排程。「補上所有缺的提示詞」會掃描全部角色圖與場景圖：角色圖需要角色描述，場景圖需要角色描述與場景描述；只填補空白欄位，保留已有人工文字。也可直接編輯描述。一批圖片只載入一次 VLM。重新生成時若使用者又手動改了描述，人工修改優先；VLM 結果保留為可查看、修改與套用的提案。
-4. 「建立任務」可選五種工作：Motion control、Character Swap、人物圖＋長音訊、角色 VLM 提示詞、場景 VLM 提示詞。影片工作展開圖片 × 來源的所有組合；VLM 是一批多圖。
+4. 「建立任務」包含官方十二節功能與兩種 VLM 工作，選單附簡短中文說明。Motion control、Character Swap、人物圖＋長音訊會展開圖片 × 來源的所有組合；VLM 是一批多圖。其他原生模式會將勾選素材組成同一項任務，依選取順序編號；首尾幀、遮罩、RefMod、分鏡與模型參數在「原生選項」設定。完整對照與 JSON 範例見 [FEATURES.md](FEATURES.md)。
 5. 先「建立草稿」，每部影片都會列出圖片、來源、解析度、seed 與完整六段最終 prompt。可以逐部修改，確定後再「送入排程」。排隊中但尚未派送的個別工作也可修改；一經派送即固定。隨機 seed 在建立草稿時抽取，重開、重試與分段續跑都沿用原值。
 6. 同台機器一次執行一組，組內每部影片逐一執行。不同機器可並行。可上移／下移尚未開始的組、移除組，或暫停後續派單。暫停會讓目前這部完成，再停止派下一部；移除執行中組則會請求取消自有程序樹。
 7. 影片完成後可播放／下載原始結果，以及 Motion／Swap 的左右比較影片。左邊來源、右邊生成結果；每格寬高各縮成 50%，保留比例補邊，合併後總寬約為原結果寬、高約為原結果高的一半。使用結果的音訊，CPU 單執行緒編碼。原結果保持原尺寸。
@@ -113,6 +113,7 @@ Hub 的描述儲存在 SQLite；匯入時讀取既有 `.description.txt`／`.sce
 
 ```powershell
 .\tela_hub.bat call machines.list
+.\tela_hub.bat call catalog
 .\tela_hub.bat call assets.list '{"category":"ref_pics"}'
 .\tela_hub.bat call batches.plan '@plan.json'
 .\tela_hub.bat machines save --file .\machine.json
@@ -121,6 +122,10 @@ Hub 的描述儲存在 SQLite；匯入時讀取既有 `.description.txt`／`.sce
 API 入口是 `POST /api/call`，格式 `{"op":"batches.plan","args":{...}}`。與 CLI 共用 `service.py`，不會另開第二個 scheduler。預設 JSON 回應，失敗 exit 1、錯誤 JSON 寫到 stderr；logs --follow 為文字串流，Ctrl+C 只停止觀看。
 
 可用 operations：`state`、`machines.list/save/check/pause`、`assets.list/get/import/scan/edit/plan_missing_prompts`、`batches.list/plan/get/enqueue/reorder/cancel/delete`、`jobs.get/edit/retry/logs/results`、`autostart`。`assets.plan_missing_prompts` 接受 machine（可選 cpu），回傳按角色／場景分組的補缺草稿。所有修改的 asset/job 請傳目前 revision，避免覆寫別人的修改。`batches.reorder` 需傳所有未隱藏 batch ID 的完整順序，執行中組保持優先直到整組完成。
+
+「機器設定」提供「安裝 Tela」、「更新 Tela」及「更新 Tela Hub」，先建立可檢查的維護草稿，再送入該機器排程。模型權重需另外準備；專用模型缺少時會明確報錯。安裝、升級、ARM64 原始碼建置與遠端檔案清理規則見 [MAINTENANCE.md](MAINTENANCE.md)。
+
+遠端 Hub 生成結果位於機器設定的 `<root>/.hub/jobs/<job-id>/`。UI 顯示成功且本機 `hub_data/results/<job-id>` 檔案已下載後，可刪除該筆已完成工作的遠端副本。請保留執行中工作、共用 `.hub/blobs`、`.hub/bin` 及本機資料庫。
 
 HTTP 僅綁 127.0.0.1，寫入請求需 `X-Hub-Token`。同一使用者的本機程式可從 `GET /api/bootstrap` 取得 token；請勿將服務反向代理到公開網路。影片支援 HEAD／Range，觀看不需把整檔載入記憶體。瀏覽器沒有 autoplay；背景分頁暫停 polling。
 
@@ -141,3 +146,5 @@ python .\tools\hub.py --data G:\my_hub_data --port 8766 open
 版面檢查：1440／768／390px 無 FAIL、無 console error、無橫向溢出。保留的 tiny-text 提醒來自 12px 檔名／時間／狀態副文字；主要內容與欄位使用 13–14px，以保持佇列密度。背景調度器閒置實測約 32.2 MiB、10 秒取樣 CPU 約 0%（不含瀏覽器與生成子程序）。
 
 2026-12-11 UI 修正：縮圖／探測、SSH 輪詢、本機代理與新工作 bundle 的巢狀程序均套用 Windows 隱藏視窗政策。原本手動 CLI 的 helper 檔案保持原位元組，避免改變舊 batch 的 resume hash；舊 frozen bundle 仍可部署。逐項任務可點整列或按 Enter／空白選取，不再提供「查看」按鈕。27 項 Hub 回歸測試通過（21 項原測試＋`test_hub_ui_revision.py` 的 6 項）；另驗證 74 張角色圖、整列選取、MP／比例、補缺草稿、手機不溢出與執行中 GB10 代理 PID 保持一致。建立任務畫面的 tiny-text 提醒主要是密集素材網格的檔名／狀態副文字，主表單仍為 13–14px。
+
+獨立套件與官方模式驗證：共 62 項測試（2 項依平台跳過），涵蓋十二節模式的命令建構、無效組合、分鏡素材路徑、採樣器相同 seed、刪除已回收遠端結果及安裝封存檔路徑檢查。另驗證 wheel 在 checkout 外載入、23 個中文生成選單、維護草稿與手機版面。本機原生 Tela 已驗證為 0.5.19；GB10 既有工作保留原 0.5.16。這些驗證不代表已執行所有專用模型的 GPU 生成。
