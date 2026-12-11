@@ -263,7 +263,7 @@ tela-hub --data G:\my_hub_data --port 8766 open
 
 ## Validation coverage
 
-Version 0.5.0 has 124 CPU / integration tests, with two conditionally skipped in
+Version 0.6.0 has 136 CPU / integration tests, with two conditionally skipped in
 the local environment. They cover queueing, disconnections, recovery, HTTP access
 and Range, hidden processes, prompt revisions, task-specific media and parameter
 contracts, direct maintenance queueing and duplicate confirmation, pinned-version
@@ -451,3 +451,10 @@ FaceFix image inputs are identity references; its video input is the repair targ
 which is not duplicated as a guide reference. Inpainting has separate Canvas and
 mask galleries, each allowing one selection. FL2VA first and last frames remain
 independently multi-selectable.
+
+
+## VRAM and individual job skipping (0.6)
+
+Set a VRAM cap on the draft review page; leave blank for Tela automatic management. Apply it to all undispatched jobs or set individual values in the job editor. Enqueueing also saves an edited group value. This budget excludes SAM3 preprocessing.
+
+Use Skip job or Interrupt job in the item list to continue other jobs while retaining history and partial finals. Undispatched skipped jobs can be restored. The CLI supports the same operations, and external files can be imported before planning; see [the CLI guide](CLI.md).

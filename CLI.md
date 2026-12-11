@@ -225,3 +225,67 @@ send `POST /api/call` with `X-Hub-Token` and
 `{"op":"batches.plan","args":{...}}`. Success returns `{"result":...}`; errors
 return `{"error":"message"}` and a non-2xx status. Do not expose the token or Hub
 port to the LAN; the Windows Hub reaches GPU machines through SSH.
+
+## VRAM budgets and individual queue items (0.6)
+
+The draft review page has a **VRAM cap (GiB)** field. Blank means no explicit cap:
+Tela manages its memory automatically. Apply it to pending jobs, or enqueue to
+save the edited value automatically. Individual prompt editors can set a different
+cap. Upscale has its own resource editor; VLM, maintenance and RefMod baking do not
+show an unsupported control. Running jobs keep their dispatched settings.
+
+This is the Tela generation budget, not a process-wide GPU memory limiter. In
+particular, FaceFix SAM3 preprocessing has its own memory use.
+
+```powershell
+tela-hub batches resources BATCH_ID --vram-gb 16
+tela-hub batches resources BATCH_ID --unlimited-vram
+tela-hub jobs edit JOB_ID --revision 1 --vram-gb 12.5
+tela-hub jobs edit JOB_ID --revision 2 --unlimited-vram
+tela-hub jobs skip JOB_ID --revision 3
+tela-hub jobs cancel RUNNING_JOB_ID --revision 1
+```
+
+`batches.resources` changes only undispatched, non-skipped jobs. `jobs.edit`
+accepts `vram_gb`: a positive number or null for automatic management; omission
+preserves the current value. `batches.plan` accepts the same top-level field.
+`catalog.tasks[KIND].vram_budget_supported` indicates applicability.
+
+Use **Skip job** before dispatch or **Interrupt job** during execution. Both
+preserve the item and leave other jobs scheduled. A skipped item has status
+`cancelled` plus `skipped: 1`; **Restore job** / `jobs retry` restores an
+undispatched item without contacting a renderer. Successful remaining jobs can
+finish the group successfully; skipping every item leaves a cancelled group.
+Interrupting a dispatched item preserves partial committed outputs for viewing.
+
+## Use files outside the asset library
+
+Files do not need to exist in the library beforehand. Import any readable local
+or shared-folder file on the Hub host, then use the returned IDs. Imports make
+managed, deduplicated copies, so later moving the originals does not break frozen
+jobs. Hub uploads those copies when dispatching to an SSH machine.
+
+```powershell
+$telaPicture = tela-hub assets import 'D:\incoming\person.png' --category ref_pics | ConvertFrom-Json
+$telaVideo = tela-hub assets import 'D:\incoming\motion.mp4' --category ref_vids | ConvertFrom-Json
+@{
+  kind = 'motion'
+  machine = 'local'
+  images = @($telaPicture.id)
+  sources = @($telaVideo.id)
+  prompt = 'Animate the reference person following the source video pose and timing.'
+  vram_gb = $null
+} | ConvertTo-Json -Depth 10 | Set-Content -Encoding UTF8 .\external-plan.json
+tela-hub batches plan --file .\external-plan.json
+```
+
+Use a discovered SSH machine ID instead of `local` for GB10. Read the returned
+batch/jobs, then enqueue when ready. Description/scene sidecars are read during
+import; an explicit prompt can also be supplied as above. For `lip`, import audio
+with category `ref_voice` and place its ID in `sources`. Native Talking Head uses
+`voices` instead.
+
+Planning consumes asset IDs, not raw paths or HTTP URLs. A path that exists only
+on the GPU machine must first be made readable to the Hub host; `assets import`
+does not download arbitrary URLs. Repeat custom `--data` / `--port` flags on every
+command. See [SKILL.md](SKILL.md) for the agent workflow.

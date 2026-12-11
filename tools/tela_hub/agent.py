@@ -302,6 +302,25 @@ def wait_gpu_idle(folder, state):
         time.sleep(3)
 
 
+def segment_command(config, base, folder, scripts):
+    machine=config['machine'];prompt=folder/'prompt.txt'
+    command = [machine['python'], str(scripts / 'long_render.py'), config['kind'],
+               '--tela', machine['tela'], '--preset', machine['preset'],
+               '--ref', str(base / 'blobs' / config['images'][0]['blob']),
+               '--input', str(base / 'blobs' / config['source']['blob']),
+               '--output', str(folder / 'output.mp4'), '--size', config['size'],
+               '--ref-size', config['ref_size'], '--guide-size', config['guide_size'],
+               '--chunk-seconds', str(config['chunk_seconds']),
+               '--context-seconds', str(config['context_seconds']), '--seed', str(config['seed']),
+               '--prompt', str(prompt)]
+    if config.get('final_size') and config['final_size'] != config['size']:
+        command += ['--final-size', config['final_size']]
+    if (folder / 'output.work/state.json').exists():
+        command += ['--resume']
+    if 'vram_budget' in config:command += ['--vram-budget',config['vram_budget']]
+    return command
+
+
 def worker(base, job):
     folder = base / 'jobs' / safe_id(job)
     # The parent commits our process identity before the worker owns status.json.
@@ -389,19 +408,7 @@ def worker(base, job):
             preserve_uncommitted(folder, log)
             prompt = folder / 'prompt.txt'
             prompt.write_text(config['prompt'], encoding='utf-8')
-            command = [machine['python'], str(scripts / 'long_render.py'), config['kind'],
-                       '--tela', machine['tela'], '--preset', machine['preset'],
-                       '--ref', str(base / 'blobs' / config['images'][0]['blob']),
-                       '--input', str(base / 'blobs' / config['source']['blob']),
-                       '--output', str(folder / 'output.mp4'), '--size', config['size'],
-                       '--ref-size', config['ref_size'], '--guide-size', config['guide_size'],
-                       '--chunk-seconds', str(config['chunk_seconds']),
-                       '--context-seconds', str(config['context_seconds']), '--seed', str(config['seed']),
-                       '--prompt', str(prompt)]
-            if config.get('final_size') and config['final_size'] != config['size']:
-                command += ['--final-size', config['final_size']]
-            if (work / 'state.json').exists():
-                command += ['--resume']
+            command = segment_command(config,base,folder,scripts)
         with open(log, 'ab', buffering=0) as stream:
             stream.write(('\n' + json.dumps(command, ensure_ascii=False) + '\n').encode('utf-8'))
         # Keep child stdout separate. Multiple Windows append handles must not

@@ -53,6 +53,26 @@ Traditional Chinese versions use `.zh-TW.md`. These files live beside this entry
 in the repository. If only this file was supplied, resolve references under
 `https://github.com/LBK888/tela_hub/blob/main/`.
 
+## External files and per-job controls
+
+Inputs need not already exist in the library. Use `assets import ABSOLUTE_PATH
+--category CATEGORY`, parse the returned `id`, then reference it in `images`,
+`sources` or `voices`. Readable local/shared paths belong to the Hub host, not the
+remote GPU filesystem. Imports preserve managed copies; Hub uploads those copies
+for SSH jobs. See the external-file PowerShell recipe in [CLI.md](CLI.md).
+
+The draft review page and CLI share resource controls. `batches resources ID
+--vram-gb 16` changes undispatched jobs only; `--unlimited-vram` selects automatic
+management. `jobs edit ID --revision N --vram-gb 12` sets an individual budget;
+`batches.plan` accepts top-level `vram_gb` (positive number or null).
+Check `vram_budget_supported` in the catalog. This is a Tela generation budget,
+not a hard GPU process limit; SAM3 preprocessing is separate.
+
+Use `jobs skip ID --revision N` for an undispatched item, or `jobs cancel ID
+--revision N` for a dispatched item. Both leave the remaining group scheduled.
+Intentional skips are `cancelled` with `skipped: 1`; do not count them as rendered
+outputs. `jobs retry` restores an undispatched skipped item without a renderer RPC.
+
 ## Plan the requested outputs
 
 Use UTF-8 JSON files with `batches plan --file request.json` or

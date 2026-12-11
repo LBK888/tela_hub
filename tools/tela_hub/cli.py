@@ -75,6 +75,12 @@ def read_json(value):
     return json.loads(raw.lstrip("\ufeff"))
 
 
+def vram_flags(parser, required=False):
+    group=parser.add_mutually_exclusive_group(required=required)
+    group.add_argument('--vram-gb',type=float,default=argparse.SUPPRESS,help='Positive Tela generation budget in GiB')
+    group.add_argument('--unlimited-vram',dest='vram_gb',action='store_const',const=None,default=argparse.SUPPRESS,help='Remove an explicit cap; use Tela automatic memory management')
+
+
 def parser():
     p = JsonArgumentParser(description='Tela Hub: UI + durable local/GB10 queue. JSON output (except help/log streaming); errors exit 1.')
     p.add_argument('--data', type=Path, default=REPO / 'hub_data')
@@ -123,18 +129,21 @@ def parser():
             edit.add_argument('--description-file', type=Path, required=True); edit.add_argument('--scene-file', type=Path)
         if family == 'batches':
             sub.add_parser('clear-completed', help='Clear terminal history, logs and work files; keep flat final outputs')
+            resources=sub.add_parser('resources');resources.add_argument('id');vram_flags(resources,required=True)
             plan = sub.add_parser('plan'); plan.add_argument('--file', type=Path, required=True)
             for name in ('get', 'enqueue', 'cancel', 'delete'):
                 sub.add_parser(name).add_argument('id')
             sub.add_parser('reorder').add_argument('ids', nargs='+')
         if family == 'jobs':
+            for name in ('skip','cancel'):
+                stop=sub.add_parser(name);stop.add_argument('id');stop.add_argument('--revision',type=int,required=True)
             result=sub.add_parser('import-result');result.add_argument('id');result.add_argument('--name',required=True);result.add_argument('--category');result.add_argument('--artifact')
             register=sub.add_parser('import-refmod');register.add_argument('id');register.add_argument('--name')
             for name in ('get', 'retry', 'results'):
                 sub.add_parser(name).add_argument('id')
             logs = sub.add_parser('logs'); logs.add_argument('id'); logs.add_argument('--offset', type=int, default=0); logs.add_argument('--follow', action='store_true')
             edit = sub.add_parser('edit'); edit.add_argument('id'); edit.add_argument('--revision', type=int, required=True)
-            edit.add_argument('--prompt-file', type=Path); edit.add_argument('--seed', type=int); edit.add_argument('--shots-file', type=Path)
+            edit.add_argument('--prompt-file', type=Path); edit.add_argument('--seed', type=int); edit.add_argument('--shots-file', type=Path); vram_flags(edit)
     return p
 
 
@@ -186,6 +195,9 @@ def main():
                     payload = json.loads(args.file.read_text(encoding='utf-8-sig'))
                     if args.action == 'save':
                         payload = {'config': payload}
+                elif args.action in ('resources','skip','cancel') and (args.command=='jobs' or args.action=='resources'):
+                    if args.action=='resources':payload['vram_gb']=args.vram_gb
+                    else:payload['revision']=args.revision
                 elif args.action == 'pause':
                     payload['paused'] = not args.resume
                 elif args.action == 'scan':
@@ -220,6 +232,7 @@ def main():
                             payload['seed'] = args.seed
                         if args.shots_file:
                             payload['shots'] = read_json('@'+str(args.shots_file))
+                        if hasattr(args,'vram_gb'):payload['vram_gb']=args.vram_gb
                 elif args.action == 'logs':
                     payload['offset'] = args.offset
             if args.command == 'jobs' and args.action == 'logs' and args.follow:

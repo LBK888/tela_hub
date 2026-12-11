@@ -394,5 +394,21 @@
   "要修復的參考影片（必選一部）": "Video to repair (one required)",
   "待放大的圖片（與影片擇一）": "Image to upscale (choose image or video)",
   "待放大的影片（與圖片擇一）": "Video to upscale (choose image or video)",
-  "重新整理": "Refresh"
+  "重新整理": "Refresh",
+  "已跳過": "Skipped",
+  "VRAM 上限（GB）": "VRAM cap (GiB)",
+  "不設限（自動）": "No explicit cap (auto)",
+  "設定不一致": "Mixed settings",
+  "VRAM 上限請填正數，或留空使用自動管理。": "Enter a positive VRAM cap or leave blank for automatic management.",
+  "生成資源設定": "Generation resources",
+  "留空由 Tela 自動管理；只套用到尚未派送的工作。": "Leave blank for Tela automatic management. Only undispatched jobs are changed.",
+  "套用至待執行項目": "Apply to pending jobs",
+  "此預算適用於 Tela 生成，不包含 SAM3 前處理。": "This budget applies to Tela generation, excluding SAM3 preprocessing.",
+  "設定 VRAM": "Set VRAM",
+  "中斷此項": "Interrupt job",
+  "跳過此項": "Skip job",
+  "恢復此項": "Restore job",
+  "尚未派送的任務可修改最終 prompt、seed 與 VRAM。跳過或中斷一項不會停止其他項目。": "Edit final prompts, seeds and VRAM before dispatch. Skipping or interrupting one job leaves the others scheduled.",
+  "此項已跳過；其他項目照常排程。": "This job was skipped. Other jobs remain scheduled.",
+  "留空由 Tela 自動管理；只套用到尚未派送的工作，送入排程時也會套用此值。": "Leave blank for Tela automatic management. Only undispatched jobs are changed; enqueueing also saves this value."
 }

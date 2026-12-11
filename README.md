@@ -76,3 +76,6 @@ python -m pip wheel --no-deps . -w dist
 Hub follows this repository’s Apache-2.0 license. Tela is a separately installed upstream project under its
 own license; this repository does not redistribute Tela binaries, source, or
 weights. Inter font is bundled under its included OFL license.
+
+
+Draft review supports a VRAM cap (automatic by default), and individual jobs can be skipped or interrupted. CLI users can import external files before planning; see [the CLI guide](CLI.md).

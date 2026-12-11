@@ -75,3 +75,6 @@ python -m pip wheel --no-deps . -w dist
 Hub 遵循本儲存庫的 Apache-2.0 授權。Tela 是另外安裝的上游專案，遵循其自身授權；
 本儲存庫不重新散布 Tela 的執行檔、原始碼或模型權重。
 隨附的 Inter 字型依其附帶的 OFL 授權提供。
+
+
+草稿確認頁支援 VRAM 上限（預設自動、不指定上限），逐項列表可跳過或中斷單一項目。CLI 可先匯入素材庫外的檔案，再建立草稿；詳見 [CLI 指南](CLI.zh-TW.md)。

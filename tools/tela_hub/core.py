@@ -23,7 +23,7 @@ REPO = app_home()
 if str(TOOLS) not in sys.path:
     sys.path.insert(0, str(TOOLS))
 import batch_render as batch
-from .catalog import TASKS
+from .catalog import TASKS, supports_vram
 
 KINDS = tuple(TASKS)
 CATEGORIES = {'ref_char': batch.IMAGES, 'ref_pics': batch.IMAGES,
@@ -31,6 +31,16 @@ CATEGORIES = {'ref_char': batch.IMAGES, 'ref_pics': batch.IMAGES,
               'ref_masks': batch.IMAGES | batch.VIDEOS, 'ref_mods': {'.safetensors'}}
 ACTIVE = ('starting', 'running', 'waiting', 'comparing', 'collecting', 'cancelling', 'orphaned')
 END = ('succeeded', 'failed', 'cancelled')
+UNSET = object()
+
+def set_vram(config, value):
+    if not supports_vram(config['kind']):raise ValueError('VRAM budget does not apply to this task')
+    if value is not None and (isinstance(value,bool) or not isinstance(value,(int,float)) or not math.isfinite(value) or value<=0):
+        raise ValueError('vram_gb must be a positive finite number or null for automatic memory management')
+    config['vram_gb']=float(value) if value is not None else None
+    config['vram_budget']=format(value,'.12g')+'gb' if value is not None else 'auto'
+    if config.get('adapter')=='native':config['options']=dict(config['options'],vram_budget=config['vram_budget'])
+
 POSE_RULE = ('Performance and starting-pose priority: at the very first frame and throughout the clip, '
              'match the selected performer in <Video 1>: body pose, limb configuration, head direction, '
              'gaze, facial performance, movement timing and camera viewpoint. Adapt the character from '
@@ -86,6 +96,8 @@ class Hub:
             if 'dispatched' not in {r['name'] for r in db.execute('PRAGMA table_info(jobs)')}:
                 db.execute('ALTER TABLE jobs ADD COLUMN dispatched INTEGER DEFAULT 0')
                 db.execute('UPDATE jobs SET dispatched=1 WHERE status NOT IN ("draft","queued")')
+            if 'skipped' not in {r['name'] for r in db.execute('PRAGMA table_info(jobs)')}:
+                db.execute('ALTER TABLE jobs ADD COLUMN skipped INTEGER NOT NULL DEFAULT 0')
             if 'deleted' not in {r['name'] for r in db.execute('PRAGMA table_info(assets)')}:
                 db.execute('ALTER TABLE assets ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0')
             if not db.execute('SELECT 1 FROM settings WHERE key="token"').fetchone():
@@ -391,6 +403,8 @@ class Hub:
             db.execute('INSERT INTO batches(id,name,machine,kind,status,position,created) VALUES(?,?,?,?,?,?,?)',
                        (key, request.get('name') or f'{kind} · {len(configs)}', machine['id'], kind, 'draft', position, now))
             for index, config in enumerate(configs):
+                if 'vram_gb' in request:set_vram(config,request['vram_gb'])
+                elif supports_vram(config['kind']) and 'vram_budget' not in config.get('options',{}):set_vram(config,None)
                 config['machine'] = {k: v for k, v in config['machine'].items() if k not in ('health', 'checked', 'paused')}
                 db.execute('INSERT INTO jobs(id,batch,position,status,config,created,updated) VALUES(?,?,?,?,?,?,?)',
                            (identifier(), key, index, 'draft', encode(config), now, now))
@@ -505,6 +519,8 @@ class Hub:
             db.execute('INSERT INTO batches(id,name,machine,kind,status,position,created) VALUES(?,?,?,?,?,?,?)',
                        (key,request.get('name') or TASKS[request['kind']]['label'],request['machine'],request['kind'],'draft',position,now))
             for index,config in enumerate(configs):
+                if 'vram_gb' in request:set_vram(config,request['vram_gb'])
+                elif supports_vram(config['kind']) and 'vram_budget' not in config.get('options',{}):set_vram(config,None)
                 db.execute('INSERT INTO jobs(id,batch,position,status,config,created,updated) VALUES(?,?,?,?,?,?,?)',
                            (identifier(),key,index,'draft',encode(config),now,now))
         return self.batch(key)
@@ -576,6 +592,7 @@ class Hub:
         item['config'] = json.loads(item['config'])
         item['remote'] = json.loads(item['remote']) if item['remote'] else None
         remote=item['remote'] or {};elapsed=remote.get('elapsed_seconds');estimated=False
+        if item.get('skipped') and not item['dispatched']:elapsed=0
         if elapsed is None and item['status'] in END:
             stamp=str(remote.get('child_pid_stamp',''))
             if stamp.isdigit() and int(stamp)>10**16:
@@ -604,7 +621,7 @@ class Hub:
                 self._missing('batch')
             return dict(row, jobs=[self.job_row(j) for j in db.execute('SELECT * FROM jobs WHERE batch=? ORDER BY position', (key,))])
 
-    def job_edit(self, key, revision, prompt=None, seed=None, shots=None):
+    def job_edit(self, key, revision, prompt=None, seed=None, shots=None, vram_gb=UNSET):
         with self.db(True) as db:
             row = db.execute('SELECT * FROM jobs WHERE id=?', (key,)).fetchone()
             if not row or row['dispatched'] or row['status'] not in ('draft', 'queued') or row['revision'] != int(revision):
@@ -615,8 +632,9 @@ class Hub:
             if config['kind']=='storyboard':
                 if prompt is not None or seed is not None:raise ValueError('Edit the prompts and seeds inside individual storyboard shots')
                 from .native_job import validate_shots
-                validate_shots(shots,set(config['asset_map']))
-                config['options']['shots']=shots
+                if shots is not None:
+                    validate_shots(shots,set(config['asset_map']))
+                    config['options']['shots']=shots
             elif shots is not None:raise ValueError('Only storyboard jobs have shots')
             if prompt is not None:
                 if config.get('adapter')=='native':
@@ -627,11 +645,43 @@ class Hub:
                 if not 0 <= int(seed) < 2**32:
                     raise ValueError('Invalid seed')
                 config['seed'] = int(seed)
+            if vram_gb is not UNSET:set_vram(config,vram_gb)
             # An edited, never-dispatched draft needs the current prompt reader.
             # Existing bundles and dispatched jobs remain immutable.
             from .transport import freeze_bundle
             config['machine']['bundle']=freeze_bundle(self.data)
             db.execute('UPDATE jobs SET config=?,revision=revision+1,updated=? WHERE id=?', (encode(config), time.time(), key))
+        return self.job(key)
+
+    def batch_resources(self, key, vram_gb):
+        from .transport import freeze_bundle
+        bundle=freeze_bundle(self.data)
+        with self.db(True) as db:
+            parent=db.execute('SELECT * FROM batches WHERE id=?',(key,)).fetchone()
+            if not parent or parent['deleted'] or parent['status'] not in ('draft','queued','running'):
+                raise ValueError('This group no longer accepts setting changes')
+            rows=list(db.execute('SELECT * FROM jobs WHERE batch=? AND dispatched=0 AND skipped=0 AND status IN ("draft","queued")',(key,)))
+            if not rows:raise ValueError('No undispatched jobs remain in this group')
+            for row in rows:
+                config=json.loads(row['config']);set_vram(config,vram_gb)
+                config['machine']['bundle']=bundle
+                db.execute('UPDATE jobs SET config=?,revision=revision+1,updated=? WHERE id=?',(encode(config),time.time(),row['id']))
+        return self.batch(key)
+
+    def job_stop(self, key, revision, active=False):
+        with self.lifecycle_lock, self.db(True) as db:
+            row=db.execute('SELECT j.*,b.status AS batch_status,b.deleted AS batch_deleted FROM jobs j JOIN batches b ON b.id=j.batch WHERE j.id=?',(key,)).fetchone()
+            if not row or row['revision']!=int(revision):raise ValueError('Job changed; reload before stopping it')
+            if row['batch_deleted'] or row['batch_status'] not in ('draft','queued','running'):
+                raise ValueError('This group is already stopped or being cleared')
+            if row['status'] in END or row['status']=='cancelling':raise ValueError('This job is already stopped or completed')
+            if active:
+                if not row['dispatched']:raise ValueError('Use skip for an undispatched job')
+                status='cancelling'
+            else:
+                if row['dispatched'] or row['status'] not in ('draft','queued'):raise ValueError('Job was dispatched; use cancel to interrupt it')
+                status='cancelled'
+            db.execute('UPDATE jobs SET status=?,skipped=1,revision=revision+1,updated=? WHERE id=?',(status,time.time(),key))
         return self.job(key)
 
     def enqueue(self, key):
@@ -706,9 +756,10 @@ class Hub:
                 db.execute('UPDATE jobs SET status="starting",dispatched=1,updated=? WHERE id=?', (time.time(), queued['id']))
                 return dict(self.job_row(queued), status='starting', dispatched=1)
             if not queued:
-                statuses = {r[0] for r in db.execute('SELECT status FROM jobs WHERE batch=?', (row['id'],))}
-                stopped = row['status']=='cancelling' and statuses!={'succeeded'}
-                final = 'cancelled' if stopped else 'failed' if 'failed' in statuses else 'cancelled' if 'cancelled' in statuses else 'succeeded'
+                statuses = {r[0] for r in db.execute('SELECT status FROM jobs WHERE batch=? AND NOT(skipped=1 AND status="cancelled")', (row['id'],))}
+                all_statuses={r[0] for r in db.execute('SELECT status FROM jobs WHERE batch=?',(row['id'],))}
+                stopped = row['status']=='cancelling' and all_statuses!={'succeeded'}
+                final = 'cancelled' if stopped or not statuses else 'failed' if 'failed' in statuses else 'cancelled' if 'cancelled' in statuses else 'succeeded'
                 db.execute('UPDATE batches SET status=? WHERE id=?', (final, row['id']))
         return None
 
@@ -763,12 +814,24 @@ class Hub:
                 raise ValueError('This group is being cleared or was cleared; create a new task instead')
         if job['status'] not in ('failed', 'cancelled'):
             raise ValueError('Only failed/cancelled jobs can be retried')
+        if not job['dispatched']:
+            with self.db(True) as db:
+                current=db.execute('SELECT status,dispatched FROM jobs WHERE id=?',(key,)).fetchone()
+                if current['dispatched'] or current['status'] not in ('failed','cancelled'):
+                    raise ValueError('Job was restored or dispatched; reload before retrying')
+                if db.execute('SELECT 1 FROM cleanups WHERE batch=?',(job['batch'],)).fetchone():
+                    raise ValueError('This group is being cleared')
+                parent=db.execute('SELECT status FROM batches WHERE id=?',(job['batch'],)).fetchone()[0]
+                status='draft' if parent=='draft' else 'queued'
+                db.execute('UPDATE jobs SET status=?,skipped=0,error=NULL,revision=revision+1,updated=? WHERE id=?',(status,time.time(),key))
+                if status=='queued' and parent not in ('running','queued'):db.execute('UPDATE batches SET status="queued",deleted=0 WHERE id=?',(job['batch'],))
+            return self.job(key)
         from .transport import Transport
         transport = Transport(job['config']['machine'], self.data)
         transport.deploy()
         transport.rpc({'action': 'retry', 'id': key})
         with self.db(True) as db:
-            db.execute('UPDATE jobs SET status="queued",error=NULL WHERE id=?', (key,))
+            db.execute('UPDATE jobs SET status="queued",skipped=0,error=NULL WHERE id=?', (key,))
             db.execute('UPDATE batches SET status="queued",deleted=0 WHERE id=?', (job['batch'],))
         return self.job(key)
 

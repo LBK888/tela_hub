@@ -116,3 +116,6 @@ SAM3 worker 在獨立程序匯入目標機器既有的 ComfyUI 核心節點，�
 已提交的圖片、影片、音訊與 RefMod 都能透過 `jobs.import_result` 命名並複製入素材庫，
 封存的成品保持原樣。新工作回應包含 `elapsed_seconds` 與 `elapsed_estimated`，UI 顯示相同欄位。
 匯入素材同時支援選檔與拖曳。
+
+
+草稿確認頁支援 VRAM 上限（預設自動、不指定上限），逐項列表可跳過或中斷單一項目。CLI 可先匯入素材庫外的檔案，再建立草稿；詳見 [CLI 指南](CLI.zh-TW.md)。

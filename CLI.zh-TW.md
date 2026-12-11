@@ -213,3 +213,60 @@ tela-hub maintenance enqueue PREVIEW_ID
 傳送 `POST /api/call`，內容為 `{"op":"batches.plan","args":{...}}`。
 成功回傳 `{"result":...}`；錯誤回傳 `{"error":"message"}` 與非 2xx 狀態。
 請勿將 token 或 Hub 連接埠暴露到區網；Windows Hub 透過 SSH 連接 GPU 機器。
+
+## VRAM 預算與逐項佇列操作（0.6）
+
+草稿確認頁有「VRAM 上限（GB）」欄位。留空代表不指定上限，由 Tela 自動管理。
+可套用到待執行項目，或直接送入排程並自動保存輸入值；逐項 prompt 編輯器也能設定不同上限。
+Upscale 有資源編輯入口；VLM、維護與 RefMod 烘焙不顯示不支援的欄位。
+執行中的工作保持派送時的設定。
+
+這是 Tela 生成引擎的預算，不是整個程序的 GPU 記憶體硬限制；
+FaceFix 的 SAM3 前處理有自己的記憶體使用量。
+
+```powershell
+tela-hub batches resources BATCH_ID --vram-gb 16
+tela-hub batches resources BATCH_ID --unlimited-vram
+tela-hub jobs edit JOB_ID --revision 1 --vram-gb 12.5
+tela-hub jobs edit JOB_ID --revision 2 --unlimited-vram
+tela-hub jobs skip JOB_ID --revision 3
+tela-hub jobs cancel RUNNING_JOB_ID --revision 1
+```
+
+`batches.resources` 只修改尚未派送、未跳過的工作。`jobs.edit` 接受 `vram_gb`：
+正數代表上限，null 代表自動管理，省略則保留目前設定。`batches.plan` 也接受相同的頂層欄位。
+`catalog.tasks[KIND].vram_budget_supported` 表示該工作是否適用。
+
+派送前可按「跳過此項」，執行中可按「中斷此項」，都保留紀錄並讓其他項目繼續排程。
+跳過的項目為 `status: cancelled` 加上 `skipped: 1`；「恢復此項」／`jobs retry`
+可恢復尚未派送項目，不會呼叫 renderer。剩餘項目成功時整組仍可完成；全部跳過則整組為已中斷。
+中斷已派送項目時，已提交的部分成品仍保留供查看。
+
+## 使用素材庫以外的檔案
+
+檔案不必預先存在素材庫。可匯入 Hub 主機能讀取的本機或共享資料夾檔案，再使用回傳 ID。
+匯入會建立去重的受管理副本，因此之後移動原始檔不會破壞已固定的工作。
+派送到 SSH 機器時，Hub 上傳的是這些副本。
+
+```powershell
+$telaPicture = tela-hub assets import 'D:\incoming\person.png' --category ref_pics | ConvertFrom-Json
+$telaVideo = tela-hub assets import 'D:\incoming\motion.mp4' --category ref_vids | ConvertFrom-Json
+@{
+  kind = 'motion'
+  machine = 'local'
+  images = @($telaPicture.id)
+  sources = @($telaVideo.id)
+  prompt = 'Animate the reference person following the source video pose and timing.'
+  vram_gb = $null
+} | ConvertTo-Json -Depth 10 | Set-Content -Encoding UTF8 .\external-plan.json
+tela-hub batches plan --file .\external-plan.json
+```
+
+要使用 GB10，將 `local` 換成查詢得到的 SSH 機器 ID。讀取回傳批次／逐項設定後，再送入排程。
+匯入會讀取角色／場景描述 sidecar，也可如上提供明確 prompt。
+`lip` 的音訊匯入分類是 `ref_voice`，ID 放在 `sources`；原生 Talking Head 則使用 `voices`。
+
+規劃工作使用素材 ID，不直接接受原始路徑或 HTTP URL。
+只存在 GPU 機器的路徑，需先讓 Hub 主機能讀取；`assets import` 不會下載任意 URL。
+使用自訂資料目錄／連接埠時，每個命令都需加上相同的 `--data`／`--port`。
+AI agent 流程請見 [SKILL.md（英文）](SKILL.md)。

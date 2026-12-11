@@ -110,6 +110,9 @@ for kind in ('motion','swap','lip','character_prompt','motion_prompt'):
 for kind in ('reference_video','talking_video'):
     TASKS[kind]['form']['roles']={name:dict(value,max=10000) for name,value in TASKS[kind]['form']['roles'].items()}
 
+def supports_vram(kind):
+    return kind in TASKS and TASKS[kind].get('adapter') not in ('vlm','maintenance') and kind!='refmod_build'
+
 def catalog():
     # Labels are bilingual for API/agent discovery; prompts and IDs remain opaque.
     from copy import deepcopy
@@ -117,7 +120,8 @@ def catalog():
     from pathlib import Path
     english=json.loads(Path(__file__).with_name('static').joinpath('i18n-en.json').read_text(encoding='utf-8'))
     tasks=deepcopy(TASKS)
-    for task in tasks.values():
+    for kind,task in tasks.items():
+        task['vram_budget_supported']=supports_vram(kind)
         task['label_en']=english[task['label']]
         task['help_en']=english.get(task['help'],task['help'])
         for role in task.get('form',{}).get('roles',{}).values():role['label_en']=english[role['label']]

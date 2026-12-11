@@ -52,6 +52,18 @@ class AgentCliTests(unittest.TestCase):
             code,_,err,call=self.run_cli(argv)
             self.assertEqual((0,''),(code,err));self.assertEqual((op,payload),call.call_args.args[2:])
 
+    def test_vram_and_individual_stop_calls(self):
+        cases=[
+            (['batches','resources','b','--unlimited-vram'],'batches.resources',{'id':'b','vram_gb':None}),
+            (['jobs','edit','j','--revision','1','--vram-gb','12'],'jobs.edit',{'id':'j','revision':1,'vram_gb':12}),
+            (['jobs','edit','j','--revision','2','--unlimited-vram'],'jobs.edit',{'id':'j','revision':2,'vram_gb':None}),
+            (['jobs','skip','j','--revision','3'],'jobs.skip',{'id':'j','revision':3}),
+            (['jobs','cancel','j','--revision','4'],'jobs.cancel',{'id':'j','revision':4}),
+        ]
+        for argv,op,payload in cases:
+            code,_,err,call=self.run_cli(argv)
+            self.assertEqual((0,''),(code,err));self.assertEqual((op,payload),call.call_args.args[2:])
+
     def test_stdin_and_file_json(self):
         payload={'prompt':'自由格式 中文 <Picture 1>','options':{'first_frame_ids':['a','b'],'last_frame_ids':['c']}}
         code,_,_,call=self.run_cli(['call','batches.plan','@-'],json.dumps(payload))
