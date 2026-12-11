@@ -198,6 +198,40 @@ class Hub:
                        (key, category, name, blob, original or str(path), encode(info), sidecar('description'), sidecar('scene'), time.time()))
         return self.asset(key)
 
+    def asset_rename(self, key, revision, name):
+        asset=self.asset(key)
+        name=str(name).strip()
+        if not name or len(name)>180 or any(c in name for c in '<>:"/\\|?*') or any(ord(c)<32 for c in name):
+            raise ValueError('Use a nonempty filename without path or special characters')
+        suffix=Path(asset['blob']).suffix
+        if not name.lower().endswith(suffix):name+=suffix
+        with self.db(True) as db:
+            if not db.execute('UPDATE assets SET name=?,revision=revision+1 WHERE id=? AND revision=?',(name,key,int(revision))).rowcount:
+                raise ValueError('Asset changed; reload before renaming')
+        return self.asset(key)
+
+    def import_refmod(self, key, name=None, snapshot=None):
+        """Register a verified baked result; the library copy survives job cleanup."""
+        from .artifacts import result_path,verified
+        job=self.job(key)
+        remote=snapshot if snapshot is not None else job.get('remote') or {}
+        if job['config']['kind']!='refmod_build' or remote.get('status')!='succeeded' or (snapshot is None and job['status']!='succeeded'):
+            raise ValueError('Only a successfully completed RefMod can be added')
+        metadata=remote.get('files',{}).get('output.safetensors')
+        path=result_path(self.data,key,'output.safetensors')
+        if not metadata or not verified(path,metadata):raise ValueError('RefMod result is missing or does not match its recorded checksum')
+        default=job['config'].get('options',{}).get('name') or 'RefMod_'+key[:8]
+        # Validate before importing, even if this exact content already exists.
+        label=str(name or default).strip()
+        if not label or len(label)>180 or any(c in label for c in '<>:"/\\|?*') or any(ord(c)<32 for c in label):raise ValueError('Invalid RefMod name')
+        if not label.lower().endswith('.safetensors'):label+='.safetensors'
+        asset=self.asset_import(path,'ref_mods',label)
+        if name is not None and asset['name']!=label:
+            asset=self.asset_rename(asset['id'],asset['revision'],label)
+        remote=dict(remote,refmod_asset_id=asset['id'])
+        if snapshot is None:self.update_job(key,job['status'],remote,job.get('error'))
+        return asset
+
     def import_folder(self, root):
         result = []
         for category, extensions in CATEGORIES.items():
@@ -304,7 +338,7 @@ class Hub:
                     text = request.get('prompt') or batch.template_prompt(kind, detail, request.get('performer') or 'the main performer in <Video 1>',
                                                                          has_audio, image['scene'] or None if kind == 'motion' else None)
                     if kind == 'motion' and request.get('pose_priority', True):
-                        text = text.replace('retention_analysis:\n', 'retention_analysis:\n' + POSE_RULE + '\n', 1)
+                        text = text.replace('retention_analysis:\n', 'retention_analysis:\n' + POSE_RULE + '\n', 1) if 'retention_analysis:\n' in text else text+'\n'+POSE_RULE
                     batch.validate_prompt(text, 'Hub draft', kind, has_audio)
                     configs.append(dict(kind=kind, machine=machine, images=[self.snapshot(image)], source=self.snapshot(source),
                                         prompt=text, seed=secrets.randbits(32) if seed is None else int(seed),
@@ -388,18 +422,22 @@ class Hub:
         if aspect=='original' and not sizing_ref:raise ValueError('Original aspect ratio requires an image or video')
         ratio=batch.display_ratio(sizing_ref['info']) if aspect=='original' else Fraction(aspect.replace(':','/'))
         geo=batch.geometry(ratio,math.floor(mp*1_000_000))
-        text=request.get('prompt','').strip()
+        prompt_images=images or [a for a in extras if a['category'] in ('ref_char','ref_pics')]
+        subject=prompt_images[0]['description'] if prompt_images else ''
+        scene=prompt_images[0]['scene'] if prompt_images else ''
+        def fill_prompt(value):
+            return value.replace('{{character}}',subject or 'The main subject in the supplied reference; preserve their visible identity and appearance.').replace('{{scene}}',scene or 'Preserve the reference setting, lighting and visual style.')
+        text=fill_prompt(request.get('prompt','').strip())
         if not text and kind not in ('upscale','refmod_build','storyboard'):
-            prompt_images=images or [a for a in extras if a['category'] in ('ref_char','ref_pics')]
-            if not prompt_images or not prompt_images[0]['description'].strip():raise ValueError('Provide a complete six-section prompt')
-            subject=prompt_images[0]['description'];scene=prompt_images[0]['scene'] or 'Preserve the visible setting and visual style.'
-            text=f'subject_definitions:\n<Subject 1>: {subject}\nsummary:\nAnimate <Subject 1> consistently with the supplied references.\nretention_analysis:\nPreserve identity, appearance and rendering style.\ndetailed_description:\n{scene}\noverall_soundscape:\nNatural ambience only. Do not invent dialogue.\nnon_diegetic_music:\nN/A\n'
-        if kind not in ('upscale','refmod_build','storyboard') and any(s+':' not in text for s in batch.SECTIONS):raise ValueError('Prompt requires all six H3 sections')
+            template='prompt_template_locked' if str(options.get('audio','')).startswith('asset:') or options.get('audio')=='forced' else 'prompt_template'
+            text=fill_prompt(definition.get(template) or 'Animate {{character}} with natural, coherent movement. {{scene}} No invented dialogue.')
         seed=int(request['seed']) if request.get('seed') is not None else secrets.randbits(32)
         if not 0<=seed<2**32:raise ValueError('Invalid seed')
         if options.get('shots'):
             shots=options['shots'].get('shots') if isinstance(options['shots'],dict) else options['shots']
-            for index,shot in enumerate(shots):shot.setdefault('seed',(seed+index)%(2**32))
+            for index,shot in enumerate(shots):
+                shot['prompt']=fill_prompt(shot['prompt'])
+                shot.setdefault('seed',(seed+index)%(2**32))
         asset_map={x['id']:dict(self.snapshot(x),category=x['category']) for x in images+sources+voices+extras}
         refs=[dict(self.snapshot(x),size='0.92mp' if x in images else '0.28mp' if x in sources else None) for x in images+sources+voices]
         base=dict(kind=kind,adapter='native',machine=machine,images=[self.snapshot(x) for x in images],
@@ -528,13 +566,17 @@ class Hub:
             elif shots is not None:raise ValueError('Only storyboard jobs have shots')
             if prompt is not None:
                 if config.get('adapter')=='native':
-                    if any(s+':' not in prompt for s in batch.SECTIONS):raise ValueError('Prompt requires all six H3 sections')
+                    if not isinstance(prompt,str) or not prompt.strip():raise ValueError('Prompt must not be empty')
                 else:batch.validate_prompt(prompt, 'Hub final prompt', config['kind'], config['has_audio'])
                 config['prompt'] = prompt
             if seed is not None:
                 if not 0 <= int(seed) < 2**32:
                     raise ValueError('Invalid seed')
                 config['seed'] = int(seed)
+            # An edited, never-dispatched draft needs the current prompt reader.
+            # Existing bundles and dispatched jobs remain immutable.
+            from .transport import freeze_bundle
+            config['machine']['bundle']=freeze_bundle(self.data)
             db.execute('UPDATE jobs SET config=?,revision=revision+1,updated=? WHERE id=?', (encode(config), time.time(), key))
         return self.job(key)
 

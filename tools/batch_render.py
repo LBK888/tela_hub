@@ -102,8 +102,8 @@ def template_prompt(mode: str, detail: str, performer: str, has_audio: bool = Tr
 
 
 def validate_prompt(text: str, source: str, mode: str, has_audio: bool) -> None:
-    if not text.strip() or any(section + ':' not in text for section in SECTIONS):
-        raise ValueError(f'Prompt must contain all six H3 sections: {source}')
+    if not isinstance(text,str) or not text.strip():
+        raise ValueError(f'Prompt must not be empty: {source}')
     available = {'Picture': 1, 'Video': int(mode != 'lip'), 'Audio': int(has_audio)}
     for kind, index in re.findall(r'<(Picture|Video|Audio)\s+([0-9]+)>', text):
         if not 1 <= int(index) <= available[kind]:
@@ -222,7 +222,7 @@ def main() -> int:
     parser.add_argument('--seed', type=int, default=42)
     parser.add_argument('--subject', help='Target subject description; otherwise use image.ext.description.txt.')
     parser.add_argument('--performer', default='the main performer in <Video 1>', help='Which guide-video actor supplies the motion.')
-    parser.add_argument('--prompt', type=Path, help='Verbatim complete six-section prompt, overriding image sidecars.')
+    parser.add_argument('--prompt', type=Path, help='Verbatim prompt, overriding image sidecars.')
     parser.add_argument('--checkpoint')
     parser.add_argument('--vram-budget')
     parser.add_argument('--output-dir', type=Path)

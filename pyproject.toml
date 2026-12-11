@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "tela-hub"
-version = "0.3.2"
+version = "0.3.3"
 description = "Lightweight local and SSH task orchestration for Tela video, image and audio generation"
 readme = "README.md"
 requires-python = ">=3.11"

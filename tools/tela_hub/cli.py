@@ -87,6 +87,7 @@ def parser():
             check = sub.add_parser('check'); check.add_argument('id')
             pause = sub.add_parser('pause'); pause.add_argument('id'); pause.add_argument('--resume', action='store_true')
         if family == 'assets':
+            rename=sub.add_parser('rename');rename.add_argument('id');rename.add_argument('--revision',type=int,required=True);rename.add_argument('--name',required=True)
             fill = sub.add_parser('fill-prompts', help='Create drafts for all missing character/scene prompts')
             fill.add_argument('--machine', required=True); fill.add_argument('--cpu', action='store_true')
             imp = sub.add_parser('import'); imp.add_argument('path'); imp.add_argument('--category', required=True)
@@ -101,6 +102,7 @@ def parser():
                 sub.add_parser(name).add_argument('id')
             sub.add_parser('reorder').add_argument('ids', nargs='+')
         if family == 'jobs':
+            register=sub.add_parser('import-refmod');register.add_argument('id');register.add_argument('--name')
             for name in ('get', 'retry', 'results'):
                 sub.add_parser(name).add_argument('id')
             logs = sub.add_parser('logs'); logs.add_argument('id'); logs.add_argument('--offset', type=int, default=0); logs.add_argument('--follow', action='store_true')
@@ -152,6 +154,11 @@ def main():
                 elif args.action == 'fill-prompts':
                     op = 'assets.plan_missing_prompts'
                     payload.update(machine=args.machine, cpu=args.cpu)
+                elif args.action == 'import-refmod':
+                    op='jobs.import_refmod'
+                    if args.name is not None:payload['name']=args.name
+                elif args.action == 'rename':
+                    payload.update(name=args.name,revision=args.revision)
                 elif args.action == 'clear-completed':
                     op = 'batches.clear_completed'
                 elif args.action == 'import':

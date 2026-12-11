@@ -15,3 +15,5 @@
 .pick audio{width:100%;height:36px;min-width:0;margin-top:8px}.pick-choice{display:block;cursor:pointer}.pick-choice .check{min-height:24px}.pick>button{width:100%;margin-top:8px}.selectors{grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr))}.model-list{max-height:48vh;overflow:auto}.model-row{display:flex;align-items:flex-start;gap:12px;padding:12px 0;border-bottom:1px solid #292929}.model-row span{min-width:0;overflow-wrap:anywhere}.model-row small{display:block}.model-row input{margin-top:4px}#dialog-body>p{overflow-wrap:anywhere}
 
 .form-grid:has(>.field:only-child){grid-template-columns:1fr}
+
+#dialog[data-preview="true"] #dialog-body video{display:block;width:auto;max-width:100%;max-height:min(720px,70vh);object-fit:contain;margin:auto}#new-task:disabled{opacity:.4;cursor:default}

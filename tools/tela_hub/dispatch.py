@@ -107,6 +107,9 @@ class Dispatcher:
             for name, metadata in snapshot.get('files', {}).items():
                 transport.download(job['id'], name, metadata)
         if status == 'succeeded':
+            if config['kind']=='refmod_build':
+                asset=self.hub.import_refmod(job['id'],snapshot=snapshot)
+                snapshot['refmod_asset_id']=asset['id']
             if snapshot.get('activation'):
                 with self.hub.db(True) as db:
                     receipt='activation:'+job['id']

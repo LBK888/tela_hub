@@ -57,7 +57,7 @@ FORMS = {
  'reference_cache':dict(roles={'image':PICTURES,'source':VIDEOS,'voice':VOICES}),
  'viggle_swap':dict(roles={'image':role('ref_pics,ref_char','角色／固定影格圖片（必選）',1),'source':role('ref_vids','動作影片（必選一部）',1,1)}),
  'viggle_edit':dict(roles={'image':role('ref_pics,ref_char','編輯／固定影格圖片（必選）',1),'source':role('ref_vids','原始影片（必選一部）',1,1)}),
- 'refmod_build':dict(fields=['advanced'],roles={'image':role('ref_pics,ref_char','圖片參考（可選）',0,256),'source':role('ref_vids','影片參考（可選）',0,256),'voice':role('ref_voice','聲音參考（可選）',0,256)}),
+ 'refmod_build':dict(fields=['refmod_name','advanced'],roles={'image':role('ref_pics,ref_char','圖片參考（可選）',0,256),'source':role('ref_vids','影片參考（可選）',0,256),'voice':role('ref_voice','聲音參考（可選）',0,256)}),
  'refmod_render':dict(fields=['resolution','seed','duration','audio','prompt','advanced','refmods'],roles={'image':PICTURES,'source':VIDEOS,'voice':VOICES}),
  'storyboard':dict(fields=['resolution','seed','advanced','shots'],roles={'image':PICTURES,'source':VIDEOS,'voice':VOICES}),
  'inpaint':dict(fields=['resolution','seed','audio','prompt','advanced','canvas'],roles={'image':PICTURES,'voice':VOICES}),
@@ -72,6 +72,38 @@ for kind, form in FORMS.items():
 TASKS['refmod_build']['help']='圖片、影片或聲音至少選一項，烘焙為可重用的 RefMod；合計最多256個素材。'
 TASKS['upscale']['help']='選擇一張圖片或一部影片，依倍率放大；保留來源影格率與音軌。'
 TASKS['storyboard']['help']='逐鏡指定完整提示詞、長度與素材；共用參考素材可在下方選取。'
+TASKS['keyframe_video']['help']='首幀與尾幀分別多選，依首幀 × 尾幀建立任務；只選一側時，每張各生成一部。可用同圖作循環。'
+TASKS['reference_video']['help']='一般圖片動畫，生成音訊適合環境音、動作音效或配樂；也可鎖定既有音檔。每張圖片 × 每個聲音分別生成。'
+TASKS['talking_video']['help']='人物說話影片：可生成文字對白，或鎖定既有音檔。生成對白可用 (S1) <d>[語言]逐字對白</d>；此格式為建議。'
+for kind in ('reference_video','talking_video'):TASKS[kind]['audio_required']=True
+
+# Editable starting points, shared by UI and CLI. Tokens resolve per output,
+# after the Cartesian product, so each image keeps its own VLM description.
+BASE='{{character}}\n{{scene}}\n'
+TEMPLATES={
+ 'multi_reference':BASE+'Combine the selected references into one coherent scene. Preserve subject identities and make movement natural. Use only the intended reference actions and sounds; do not invent dialogue.',
+ 'native_long_video':BASE+'A continuous shot with natural, gradual movement. Maintain the same identity, clothing, setting and lighting throughout. Avoid cuts, sudden pose changes and repeated motion loops. Natural ambience; no invented dialogue.',
+ 'image':BASE+'Create one detailed still image with consistent anatomy, deliberate composition and natural lighting. Preserve the reference identity and visual style.',
+ 'reference_video':BASE+'Animate the reference with subtle, coherent subject and camera movement. Preserve identity, clothing and setting. Generate natural ambience and synchronized action sounds. No invented dialogue or music.',
+ 'talking_video':BASE+'A medium close-up of one speaker facing the camera. Natural expressions and small gestures; synchronize lips with the following exact dialogue. (S1) <d>[English] Hello, welcome to today\'s conversation.</d> Quiet room tone; no background music.',
+ 'pi_video':BASE+'A smooth, continuous shot with believable motion. Respect supplied first and last frames. Preserve identity, anatomy, composition and visual style. Natural ambience; no invented dialogue.',
+ 'keyframe_video':BASE+'Make a smooth, plausible transition from the supplied first frame to the supplied last frame. Follow the reference poses, camera framing and scene geometry. Keep identity and clothing consistent; avoid sudden cuts or morphing. Natural ambience; no invented dialogue.',
+ 'reference_cache':BASE+'A coherent scene based on the supplied references. Preserve subject identity, clothing and environment. Natural motion, stable anatomy and consistent lighting. No invented dialogue.',
+ 'viggle_swap':'{{character}}\n'+'Replace the main performer in <Video 1> with the reference character, including face, hair, body, clothing and accessories. Follow the source performer\'s full-body pose, timing and motion. Preserve the source video background, camera movement, framing and other people.',
+ 'viggle_edit':BASE+'Edit the main subject of <Video 1> according to the reference image. Describe the desired change here. Preserve source motion, timing, camera movement and everything outside the intended edit.',
+ 'refmod_render':BASE+'Use the selected RefMod identity and appearance consistently throughout a coherent shot. Natural movement, stable anatomy and realistic contact with the environment. Natural ambience; no invented dialogue.',
+ 'inpaint':'Redraw only the white mask region to match the desired reference subject or object. {{character}} Match the surrounding perspective, lighting, texture and visual style. Preserve the unmasked content and source timing.',
+ 'facefix':'Improve the face inside the supplied mask, matching the reference identity. {{character}} Preserve the original head pose, expression, gaze, lighting, body motion and background. Maintain temporal consistency.',
+ 'flow_sampler':BASE+'A continuous cinematic shot with natural movement and consistent lighting. Preserve identity, anatomy and composition. Natural ambience; no invented dialogue.',
+ 'anyflow_video':BASE+'Animate the supplied references with clear, natural motion. Keep identity, clothing, anatomy and environment consistent. Smooth camera movement, natural ambience and no invented dialogue.',
+}
+for kind,text in TEMPLATES.items():TASKS[kind]['prompt_template']=text
+for kind in ('reference_video','talking_video'):
+    TASKS[kind]['prompt_template_locked']=BASE+('One speaker facing the camera. Synchronize mouth movements exactly with the supplied audio; preserve its words, timing and delivery. Natural expressions and small gestures. No added dialogue or music.' if kind=='talking_video' else 'Animate the reference in time with the supplied soundtrack. Preserve identity, clothing and setting. If the subject speaks, synchronize lips to the existing words. Keep the provided audio unchanged; no additional dialogue.')
+TASKS['storyboard']['shots_template']=[
+ {'seconds':3,'prompt':BASE+'An establishing shot introducing the subject and setting. Slow, natural movement; no invented dialogue.'},
+ {'seconds':3,'first_frame':'prev','prompt':BASE+'Continue seamlessly from the previous shot with a gentle camera move closer. Preserve identity, clothing and lighting; no invented dialogue.'},
+]
 for kind in ('motion','swap','lip','character_prompt','motion_prompt'):
     for value in TASKS[kind]['form']['roles'].values():value['max']=10000
 for kind in ('reference_video','talking_video'):

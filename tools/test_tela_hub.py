@@ -189,7 +189,7 @@ class HubTests(unittest.TestCase):
     def test_invalid_ids_and_refs_are_rejected(self):
         for bad in ('../oops', '/tmp/x', 'hello;echo'):
             with self.assertRaises(ValueError): agent.safe_id(bad)
-        with self.assertRaises(ValueError): self.plan(prompt='No H3 sections')
+        with self.assertRaises(ValueError): self.plan(prompt='Use <Picture 2>')
         with self.assertRaises(ValueError): self.plan(seed=-1)
         with self.assertRaises(ValueError): self.plan(size='831x1504')
 

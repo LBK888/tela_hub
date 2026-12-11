@@ -349,7 +349,7 @@ def main() -> None:
             parser.error('--final-size must be even and fit inside --size.')
         final_size = (fw, fh)
     if args.mode == 'motion' and not args.prompt:
-        parser.error('Motion mode requires an explicit six-section --prompt.')
+        parser.error('Motion mode requires an explicit --prompt.')
     if args.chunk_seconds <= 0 or args.context_seconds < 0 or (args.stop_after is not None and args.stop_after < 1):
         parser.error('Invalid chunk/context/stop-after value.')
     if args.seed < 0:

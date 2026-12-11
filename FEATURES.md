@@ -81,7 +81,7 @@ tela-hub batches plan --file plan.json
 For localized editing:
 
 ```json
-{"kind":"inpaint","machine":"local","prompt":"<complete six-section H3 prompt>","options":{"canvas_id":"VIDEO_ID","mask_id":"MASK_ID","denoise":1,"mask_feather":16}}
+{"kind":"inpaint","machine":"local","prompt":"Redraw the masked region to match the reference, preserving the surrounding scene.","options":{"canvas_id":"VIDEO_ID","mask_id":"MASK_ID","denoise":1,"mask_feather":16}}
 ```
 
 For sampler comparison:

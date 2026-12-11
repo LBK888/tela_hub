@@ -47,7 +47,26 @@ def merged_options(kind,machine,explicit):
 
 
 def expand_requests(request):
-    """Single-subject audio/image tasks expand before prompts and seeds freeze."""
+    """Expand independent pairs before prompts and seeds freeze; keep inputs intact."""
+    if request['kind'] in ('keyframe_video','pi_video'):
+        options=request.get('options',{})
+        groups=[]
+        for key in ('first_frame','last_frame'):
+            scalar=options.get(key+'_id');plural=options.get(key+'_ids')
+            if plural is not None and (not isinstance(plural,list) or any(not isinstance(x,str) or not x for x in plural)):
+                raise ValueError(key+'_ids must be a list of asset IDs')
+            if scalar and plural is not None:raise ValueError('Use either '+key+'_id or '+key+'_ids')
+            groups.append(list(dict.fromkeys(plural if plural is not None else [scalar] if scalar else [])) or [None])
+        first,last=groups
+        if len(first)*len(last)>10000:raise ValueError('A batch supports at most 10,000 pairs')
+        for start in first:
+            for end in last:
+                item=copy.deepcopy(request);target=item.setdefault('options',{})
+                for key,value in (('first_frame',start),('last_frame',end)):
+                    target.pop(key+'_ids',None);target.pop(key+'_id',None)
+                    if value:target[key+'_id']=value
+                yield item
+        return
     if TASKS[request['kind']].get('batch')!='image_voice':
         yield request
         return
@@ -87,7 +106,7 @@ def validate_shots(value,available=None):
     for shot in shots:
         if not isinstance(shot,dict):raise ValueError('Each shot must be an object')
         if 'frames' in shot and 'seconds' in shot:raise ValueError('Each shot accepts frames or seconds, not both')
-        if not isinstance(shot.get('prompt'),str) or any(s+':' not in shot['prompt'] for s in ('subject_definitions','summary','retention_analysis','detailed_description','overall_soundscape','non_diegetic_music')):raise ValueError('Each shot requires a complete six-section prompt')
+        if not isinstance(shot.get('prompt'),str) or not shot['prompt'].strip():raise ValueError('Each shot requires a nonempty prompt')
         if 'seed' in shot and not 0<=int(shot['seed'])<2**32:raise ValueError('Invalid shot seed')
         visit(shot)
 
@@ -119,6 +138,9 @@ def validate(kind,options,images,sources,voices,extras,frames):
     if kind in ('inpaint','facefix') and not(options.get('canvas_id') and options.get('mask_id')):raise ValueError('Canvas and mask are required')
     if kind=='facefix' and (options.get('pins') or options.get('first_frame_id') or options.get('last_frame_id')):raise ValueError('FaceFix cannot be combined with frame pins')
     if kind=='refmod_build' and not images+sources+voices:raise ValueError('RefMod build needs reference media')
+    if kind=='refmod_build' and 'name' in options:
+        label=options['name']
+        if not isinstance(label,str) or not label.strip() or len(label)>180 or any(c in label for c in '<>:"/\\|?*') or any(ord(c)<32 for c in label):raise ValueError('Invalid RefMod name')
     if kind=='refmod_render' and not options.get('refmods'):raise ValueError('Select at least one RefMod')
     if kind=='storyboard' and not options.get('shots'):raise ValueError('Provide an ordered shots array')
     if kind=='upscale' and len(images)+len(sources)!=1:raise ValueError('Select one image or one video to upscale')
