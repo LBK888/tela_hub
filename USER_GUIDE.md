@@ -9,6 +9,10 @@ cd G:\tela
 
 會開啟 <http://127.0.0.1:8765>。這是有後端的本機 HTML 應用，請用啟動檔開啟，不要直接雙擊 index.html。關閉瀏覽器不會停止工作。後端需要 Python 3.11 以上，使用 Python 標準庫、SQLite 與原生 JavaScript；不需要 npm、Node、Flask、PyTorch 或常駐模型服務。VLM 與 Tela 只在執行對應任務時由子程序載入。
 
+右上角 **繁中／English** 可切換介面語言，瀏覽器會記住選擇。切換保留尚未送出的選圖、設定與手寫 prompt；檔名、任務名稱、prompt 與 log 保持原文。
+
+完整 CLI 操作與 AI agent 範例請見 [CLI.md](CLI.md)，可執行 `tela-hub capabilities` 取得所有操作與參數。
+
 ## 工作方式
 
 1. 新安裝的「機器設定」先建立本機；可新增 `user@192.168.1.100` 等 SSH 主機。從既有資料庫升級會保留原機器。按「檢查 Tela／VLM」可檢查原生 Tela、FFmpeg、Python、VLM runtime 與 GPU。檢查不會載入模型。其他 Linux 機器也可透過 SSH 新增；需先完成金鑰登入與 known_hosts。
@@ -46,10 +50,10 @@ cd G:\tela
 | `blobs` | 依 SHA-256 去重的素材副本 |
 | `bundles` | 每項工作固定使用的 Python helper 版本 |
 | `logs/<job-id>.log` | 自動回收的完整執行 log，包含原生 Tela 分段 log |
-| `results/<job-id>` | 本機可觀看的 output.mp4、comparison.mp4 |
+| `results/<job-id>.<ext>`、`results/<job-id>_compare.mp4` | 平放的最終輸出與比較影片 |
 | `server.log`、`bootstrap.log` | 調度器與啟動錯誤 |
 
-目標機器的 `<工作資料夾>/.hub` 保存遠端素材快取、固定工具 bundle、job 狀態與分段檔。移除排程只隱藏／取消工作，保留素材、log 與結果。這些資料可能很大，需自行備份／規劃磁碟空間；不要在活躍工作中清理 `.hub` 或 hub_data。
+目標機器的 `<工作資料夾>/.hub` 保存遠端素材快取、固定工具 bundle、job 狀態與分段檔。中斷執行中工作會保留「已中斷」紀錄與部分成品；清除完成紀錄會清除 log 與中間檔，保留 results 中的最終輸出。這些資料可能很大，需自行備份／規劃磁碟空間；不要在活躍工作中清理 `.hub` 或 hub_data。
 
 Hub 的描述儲存在 SQLite；匯入時讀取既有 `.description.txt`／`.scene.txt`，之後以 Hub 為準。原始圖片、舊腳本的 sidecar 與舊輸出不會被修改。繼續使用舊 BAT／SH 時仍會讀取原 sidecar；要使用 Hub 內的編輯請用 Hub UI 或 CLI 執行。
 

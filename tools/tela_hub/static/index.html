@@ -1,14 +1,14 @@
 <!doctype html>
 <html lang="zh-Hant" data-theme="dark">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Tela Hub</title><link rel="stylesheet" href="/style.css"><script defer src="/app.js"></script></head>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Tela Hub</title><link rel="stylesheet" href="/style.css"><script defer src="/i18n.js"></script><script defer src="/app.js"></script></head>
 <body>
 <aside class="sidebar">
-  <a class="brand" href="#queue" aria-label="Tela Hub 首頁"><svg viewBox="0 0 34 34" aria-hidden="true"><path d="M4 8h26M17 8v20M5 17h7M22 17h7M9 25h3M22 25h3"/></svg><span>Tela <strong>Hub</strong></span></a>
-  <div class="scope">影片生成工作室<span>Windows ／ 區域網路</span></div>
-  <nav aria-label="主選單"><a href="#queue">任務佇列 <span id="nav-count"></span></a><a href="#compose">建立任務</a><a href="#assets">素材與提示詞</a><a href="#machines">機器設定</a></nav>
-  <div class="sidebar-foot"><span class="dot" id="connection"></span><span id="connection-text">連線中</span><small>瀏覽器關閉後，排程仍會執行。</small><button data-action="startup">登入 Windows 後自動續跑</button><span id="startup-status" class="muted"></span></div>
+  <a class="brand" href="#queue" aria-label="Tela Hub 首頁" data-i18n-aria-label="Tela Hub 首頁"><svg viewBox="0 0 34 34" aria-hidden="true"><path d="M4 8h26M17 8v20M5 17h7M22 17h7M9 25h3M22 25h3"/></svg><span>Tela <strong>Hub</strong></span></a>
+  <div class="scope"><strong data-i18n="影片生成工作室">影片生成工作室</strong><span data-i18n="Windows ／ 區域網路">Windows ／ 區域網路</span></div>
+  <nav aria-label="主選單" data-i18n-aria-label="主選單"><a href="#queue"><b class="nav-label" data-i18n="任務佇列">任務佇列</b> <span id="nav-count"></span></a><a href="#compose" data-i18n="建立任務">建立任務</a><a href="#assets" data-i18n="素材與提示詞">素材與提示詞</a><a href="#machines" data-i18n="機器設定">機器設定</a></nav>
+  <div class="sidebar-foot"><span class="dot" id="connection"></span><span id="connection-text" data-i18n="連線中">連線中</span><small data-i18n="瀏覽器關閉後，排程仍會執行。">瀏覽器關閉後，排程仍會執行。</small><button data-action="startup" data-i18n="登入 Windows 後自動續跑">登入 Windows 後自動續跑</button><span id="startup-status" class="muted"></span></div>
 </aside>
-<div class="workspace"><header class="topbar"><span id="breadcrumb">工作室 / 任務佇列</span><div><span id="freshness" class="muted">—</span><button data-action="refresh">重新整理</button><button id="new-task" class="primary small" data-action="open-compose">＋ 建立任務</button></div></header>
-<div id="error" role="alert" hidden></div><main id="main" aria-live="polite"><h1>任務佇列</h1><p class="muted">正在讀取排程…</p></main></div>
-<dialog id="dialog"><div class="dialog-head"><h2 id="dialog-title"></h2><button data-action="close-dialog" aria-label="關閉">關閉</button></div><div id="dialog-body"></div></dialog>
+<div class="workspace"><header class="topbar"><span id="breadcrumb">工作室 / 任務佇列</span><div><div class="language-switch" role="group" aria-label="Language / 語言"><button data-language="zh-Hant" lang="zh-Hant" aria-pressed="true">繁中</button><button data-language="en" lang="en" aria-pressed="false">English</button></div><span id="freshness" class="muted">—</span><button data-action="refresh" data-i18n="重新整理">重新整理</button><button id="new-task" class="primary small" data-action="open-compose" data-i18n="＋ 建立任務">＋ 建立任務</button></div></header>
+<div id="error" role="alert" hidden></div><main id="main" aria-live="polite"><h1 data-i18n="任務佇列">任務佇列</h1><p class="muted" data-i18n="正在讀取排程…">正在讀取排程…</p></main></div>
+<dialog id="dialog"><div class="dialog-head"><h2 id="dialog-title"></h2><button data-action="close-dialog" aria-label="關閉" data-i18n-aria-label="關閉" data-i18n="關閉">關閉</button></div><div id="dialog-body"></div></dialog>
 </body></html>

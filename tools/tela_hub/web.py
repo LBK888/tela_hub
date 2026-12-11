@@ -129,7 +129,7 @@ class Handler(BaseHTTPRequestHandler):
                 if parts[3] not in ('output.mp4','output.png','output.wav','output.safetensors','comparison.mp4'):
                     raise ValueError('Unknown result')
                 return self.file(result_path(self.hub.data, parts[2], parts[3]), cache=True)
-            names = {'/': 'index.html', '/index.html': 'index.html', '/app.js': 'app.js', '/style.css': 'style.css', '/Inter.ttf': 'Inter.ttf'}
+            names = {'/': 'index.html', '/index.html': 'index.html', '/app.js': 'app.js', '/style.css': 'style.css', '/Inter.ttf': 'Inter.ttf', '/i18n.js': 'i18n.js', '/i18n-en.json': 'i18n-en.json'}
             if url.path in names:
                 return self.file(STATIC / names[url.path])
             self.json(404, {'error': 'Not found'})

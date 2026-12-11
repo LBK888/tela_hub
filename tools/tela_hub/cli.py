@@ -65,23 +65,48 @@ def call(data, port, op, args=None):
         raise RuntimeError(json.load(exc).get('error', str(exc))) from None
 
 
+class JsonArgumentParser(argparse.ArgumentParser):
+    def error(self, message):
+        raise ValueError(message)
+
+
+def read_json(value):
+    raw = sys.stdin.read() if value == '@-' else Path(value[1:]).read_text(encoding='utf-8-sig') if value.startswith('@') else value
+    return json.loads(raw.lstrip("\ufeff"))
+
+
 def parser():
-    p = argparse.ArgumentParser(description='Tela Hub: UI + durable local/GB10 queue. All output is JSON; errors exit 1.')
+    p = JsonArgumentParser(description='Tela Hub: UI + durable local/GB10 queue. JSON output (except help/log streaming); errors exit 1.')
     p.add_argument('--data', type=Path, default=REPO / 'hub_data')
     p.add_argument('--port', type=int, default=8765)
     commands = p.add_subparsers(dest='command')
     restart=commands.add_parser('_restart',help=argparse.SUPPRESS)
     restart.add_argument('--old-pid',type=int,required=True);restart.add_argument('--stamp',required=True)
-    for name in ('serve', 'start', 'open', 'status'):
+    for name in ('serve', 'start', 'open', 'status', 'catalog', 'capabilities'):
         commands.add_parser(name)
     generic = commands.add_parser('call', help='Full API: call OP [JSON], e.g. call machines.list')
     generic.add_argument('op')
-    generic.add_argument('args', nargs='?', default='{}', help='JSON object, or @path/to/request.json')
+    generic.add_argument('args', nargs='?', default='{}', help='JSON object, @path/to/request.json, or @- for stdin')
+    generic.add_argument('--file', type=Path, help='Read request JSON from a file (alternative to positional JSON)')
+    maintenance = commands.add_parser('maintenance').add_subparsers(dest='action', required=True)
+    prepare = maintenance.add_parser('prepare')
+    prepare.add_argument('kind', choices=('install_tela','update_tela','update_hub','install_models'))
+    prepare.add_argument('--machine', required=True); prepare.add_argument('--file', type=Path)
+    maintenance.add_parser('enqueue').add_argument('id')
+    models = commands.add_parser('models').add_subparsers(dest='action', required=True).add_parser('check')
+    models.add_argument('--machine', required=True); models.add_argument('--model', action='append', dest='models')
     auto = commands.add_parser('autostart')
     auto.add_argument('action', choices=('enable', 'disable', 'status'))
     for family in ('machines', 'assets', 'batches', 'jobs'):
         sub = commands.add_parser(family).add_subparsers(dest='action', required=True)
-        sub.add_parser('list') if family != 'jobs' else None
+        if family != 'jobs':
+            listing = sub.add_parser('list')
+            if family in ('assets','batches'):
+                for key in ('offset','limit'): listing.add_argument('--'+key, type=int)
+                listing.add_argument('--search')
+                if family == 'assets': listing.add_argument('--category')
+                else:
+                    listing.add_argument('--status'); listing.add_argument('--machine'); listing.add_argument('--newest', action='store_true')
         if family == 'machines':
             save = sub.add_parser('save'); save.add_argument('--file', type=Path, required=True)
             check = sub.add_parser('check'); check.add_argument('id')
@@ -91,7 +116,7 @@ def parser():
             rename=sub.add_parser('rename');rename.add_argument('id');rename.add_argument('--revision',type=int,required=True);rename.add_argument('--name',required=True)
             fill = sub.add_parser('fill-prompts', help='Create drafts for all missing character/scene prompts')
             fill.add_argument('--machine', required=True); fill.add_argument('--cpu', action='store_true')
-            imp = sub.add_parser('import'); imp.add_argument('path'); imp.add_argument('--category', required=True)
+            imp = sub.add_parser('import'); imp.add_argument('path'); imp.add_argument('--category', required=True); imp.add_argument('--name')
             scan = sub.add_parser('scan'); scan.add_argument('--root')
             get = sub.add_parser('get'); get.add_argument('id')
             edit = sub.add_parser('edit'); edit.add_argument('id'); edit.add_argument('--revision', type=int, required=True)
@@ -109,14 +134,14 @@ def parser():
                 sub.add_parser(name).add_argument('id')
             logs = sub.add_parser('logs'); logs.add_argument('id'); logs.add_argument('--offset', type=int, default=0); logs.add_argument('--follow', action='store_true')
             edit = sub.add_parser('edit'); edit.add_argument('id'); edit.add_argument('--revision', type=int, required=True)
-            edit.add_argument('--prompt-file', type=Path); edit.add_argument('--seed', type=int)
+            edit.add_argument('--prompt-file', type=Path); edit.add_argument('--seed', type=int); edit.add_argument('--shots-file', type=Path)
     return p
 
 
 def main():
-    args = parser().parse_args()
-    data = args.data.resolve()
     try:
+        args = parser().parse_args()
+        data = args.data.resolve()
         if args.command=='_restart':
             from .agent import owns_process
             for _ in range(300):
@@ -139,13 +164,25 @@ def main():
             payload = {}
             if args.command == 'call':
                 op = args.op
-                payload = json.loads(Path(args.args[1:]).read_text(encoding='utf-8-sig') if args.args.startswith('@') else args.args)
+                if args.file and args.args != '{}': raise ValueError('Use positional JSON or --file, not both')
+                payload = read_json('@'+str(args.file) if args.file else args.args)
+                if not isinstance(payload, dict): raise ValueError('Request arguments must be a JSON object')
+            elif args.command in ('catalog','capabilities'):
+                op = args.command
+            elif args.command == 'maintenance':
+                payload = {'id':args.id} if args.action == 'enqueue' else {'kind':args.kind,'machine':args.machine,'options':read_json('@'+str(args.file)) if args.file else {}}
+            elif args.command == 'models':
+                payload = {'machine':args.machine}
+                if args.models is not None: payload['models'] = args.models
             elif args.command == 'autostart':
                 op, payload = 'autostart', {'action': args.action}
             else:
                 if hasattr(args, 'id'):
                     payload['id'] = args.id
-                if args.action in ('save', 'plan'):
+                if args.action == 'list':
+                    for key in ('offset','limit','search','category','status','machine','newest'):
+                        if getattr(args,key,None) is not None: payload[key] = getattr(args,key)
+                elif args.action in ('save', 'plan'):
                     payload = json.loads(args.file.read_text(encoding='utf-8-sig'))
                     if args.action == 'save':
                         payload = {'config': payload}
@@ -168,6 +205,7 @@ def main():
                     op = 'batches.clear_completed'
                 elif args.action == 'import':
                     payload.update(path=str(Path(args.path).resolve()), category=args.category)
+                    if args.name is not None: payload['name'] = args.name
                 elif args.action == 'reorder':
                     payload['ids'] = args.ids
                 elif args.action == 'edit':
@@ -180,6 +218,8 @@ def main():
                             payload['prompt'] = args.prompt_file.read_text(encoding='utf-8-sig')
                         if args.seed is not None:
                             payload['seed'] = args.seed
+                        if args.shots_file:
+                            payload['shots'] = read_json('@'+str(args.shots_file))
                 elif args.action == 'logs':
                     payload['offset'] = args.offset
             if args.command == 'jobs' and args.action == 'logs' and args.follow:

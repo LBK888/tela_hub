@@ -111,4 +111,14 @@ for kind in ('reference_video','talking_video'):
     TASKS[kind]['form']['roles']={name:dict(value,max=10000) for name,value in TASKS[kind]['form']['roles'].items()}
 
 def catalog():
-    return {'tasks':TASKS,'samplers':list(SAMPLERS),'upstream':'https://github.com/sfumato-ai/tela#visual-showcase'}
+    # Labels are bilingual for API/agent discovery; prompts and IDs remain opaque.
+    from copy import deepcopy
+    import json
+    from pathlib import Path
+    english=json.loads(Path(__file__).with_name('static').joinpath('i18n-en.json').read_text(encoding='utf-8'))
+    tasks=deepcopy(TASKS)
+    for task in tasks.values():
+        task['label_en']=english[task['label']]
+        task['help_en']=english.get(task['help'],task['help'])
+        for role in task.get('form',{}).get('roles',{}).values():role['label_en']=english[role['label']]
+    return {'languages':['zh-Hant','en'],'tasks':tasks,'samplers':list(SAMPLERS),'upstream':'https://github.com/sfumato-ai/tela#visual-showcase'}

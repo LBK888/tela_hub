@@ -4,6 +4,11 @@ A lightweight HTML UI and CLI for scheduling Tela generation on a local Windows
 computer and Linux/ARM64 machines over SSH. Python 3.11+, SQLite and native
 JavaScript; no web framework or model loaded in the scheduler.
 
+![Tela Hub dashboard](docs/images/tela-hub-dashboard.png)
+
+Use **繁中 / English** at the top right to switch languages. Your choice is saved
+locally; selected assets and unsent prompts stay in place.
+
 ## Install
 
 ```powershell
@@ -37,7 +42,8 @@ An installed wheel stores data in `%LOCALAPPDATA%/TelaHub` or
 `~/.local/share/tela-hub`. Override with `TELA_HUB_HOME` or `--data`.
 
 See [the user guide](USER_GUIDE.md), [feature catalog](FEATURES.md), and
-[maintenance and remote storage](MAINTENANCE.md). All UI operations are also
+[maintenance and remote storage](MAINTENANCE.md). AI agents can start with
+[the CLI guide](CLI.md) and `tela-hub capabilities` for a JSON operation manifest. All UI operations are also
 available through `tela-hub call OP JSON` and the authenticated loopback API.
 
 Each generation mode shows only its applicable media and settings. Videos/audio
@@ -52,9 +58,10 @@ independent random seed (or the chosen fixed seed). With locked audio, multiple
 selected tracks are used individually. Multi-Reference still combines its inputs.
 
 FL2VA and pi-H3 use separate thumbnail galleries for first and last frames. Each
-gallery selects one image and can be cleared independently; selecting the same
-image in both creates matching endpoints. CLI `first_frame_id` / `last_frame_id`
-options remain unchanged. For batched locked audio, use `options.audio: "selected"`
+gallery supports multiple images and can be cleared independently. Jobs expand
+as first frames × last frames; selecting only one end generates one job per image.
+Use `options.first_frame_ids` / `options.last_frame_ids` in the CLI. Legacy
+`first_frame_id` / `last_frame_id` options remain supported. For batched locked audio, use `options.audio: "selected"`
 with `images` and `voices` arrays in `batches.plan`.
 
 ## Development

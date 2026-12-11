@@ -1,0 +1,120 @@
+"""CLI/UI parity and agent discovery regressions; never start GPU workers."""
+import contextlib
+import io
+import json
+import re
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from tela_hub import cli
+from tela_hub.catalog import TASKS, catalog
+from tela_hub.contract import OPERATIONS
+from tela_hub.core import Hub
+from tela_hub.service import Service, filter_list
+
+
+class AgentCliTests(unittest.TestCase):
+    def run_cli(self, argv, stdin=''):
+        out, err = io.StringIO(), io.StringIO()
+        with patch.object(sys,'argv',['tela-hub',*argv]), patch.object(sys,'stdin',io.StringIO(stdin)), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), patch.object(cli,'call',return_value={'ok':True}) as call:
+            code=cli.main()
+        return code,out.getvalue(),err.getvalue(),call
+
+    def test_discovery_uses_shared_service(self):
+        for command in ('catalog','capabilities'):
+            code,out,err,call=self.run_cli([command])
+            self.assertEqual((0,'',{'ok':True}),(code,err,json.loads(out)))
+            self.assertEqual((command,{}),call.call_args.args[2:])
+        service=Service(Hub(Path(tempfile.gettempdir())/'unused-hub-manifest'))
+        self.assertEqual(set(service.operations({})),set(OPERATIONS))
+        result=service.call('capabilities')
+        self.assertEqual(set(TASKS),set(result['catalog']['tasks']))
+        self.assertIn('shots',result['operations']['jobs.edit']['optional'])
+        self.assertIn('elapsed_seconds',result['operations']['jobs.results']['summary'])
+
+    def test_every_ui_operation_is_discoverable(self):
+        source=Path(cli.__file__).with_name('static').joinpath('app.js').read_text(encoding='utf-8-sig')
+        operations=set(re.findall(r"api\('([^']+)'",source))
+        self.assertGreater(len(operations),25)
+        self.assertFalse(operations-set(OPERATIONS))
+
+    def test_maintenance_and_models(self):
+        for argv,op,payload in [
+            (['maintenance','prepare','update_tela','--machine','gb10'],'maintenance.prepare',{'kind':'update_tela','machine':'gb10','options':{}}),
+            (['maintenance','enqueue','preview-id'],'maintenance.enqueue',{'id':'preview-id'}),
+            (['models','check','--machine','local','--model','sam3','--model','h3'],'models.check',{'machine':'local','models':['sam3','h3']}),
+        ]:
+            code,_,err,call=self.run_cli(argv)
+            self.assertEqual((0,''),(code,err));self.assertEqual((op,payload),call.call_args.args[2:])
+
+    def test_stdin_and_file_json(self):
+        payload={'prompt':'自由格式 中文 <Picture 1>','options':{'first_frame_ids':['a','b'],'last_frame_ids':['c']}}
+        code,_,_,call=self.run_cli(['call','batches.plan','@-'],json.dumps(payload))
+        self.assertEqual(0,code);self.assertEqual(payload,call.call_args.args[-1])
+        with tempfile.TemporaryDirectory() as temp:
+            path=Path(temp)/'request.json';path.write_text(json.dumps(payload),encoding='utf-8-sig')
+            code,_,_,call=self.run_cli(['call','batches.plan','--file',str(path)])
+            self.assertEqual(0,code);self.assertEqual(payload,call.call_args.args[-1])
+
+    def test_shots_edit_and_import_name(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path=Path(temp)/'shots.json';shots=[{'prompt':'A continuous shot','seconds':3,'seed':42}]
+            path.write_text(json.dumps(shots),encoding='utf-8')
+            code,_,_,call=self.run_cli(['jobs','edit','j','--revision','2','--shots-file',str(path)])
+            self.assertEqual(0,code);self.assertEqual(('jobs.edit',{'id':'j','revision':2,'shots':shots}),call.call_args.args[2:])
+            code,_,_,call=self.run_cli(['assets','import',str(path),'--category','ref_mods','--name','New reference'])
+            self.assertEqual(0,code);self.assertEqual('New reference',call.call_args.args[-1]['name'])
+
+    def test_filtered_paging(self):
+        code,_,_,call=self.run_cli(['batches','list','--machine','gb10','--status','succeeded','--limit','12','--offset','24','--newest'])
+        self.assertEqual(0,code);self.assertEqual({'machine':'gb10','status':'succeeded','limit':12,'offset':24,'newest':True},call.call_args.args[-1])
+        items=[{'id':str(i),'name':'clip '+str(i),'machine':'gb10','status':'succeeded'} for i in range(80)]
+        seen=[]
+        for offset in range(0,80,12): seen.extend(filter_list(items,{'offset':offset,'limit':12,'newest':True}))
+        self.assertEqual(list(reversed(items)),seen)
+        self.assertEqual([],filter_list(items,{'limit':0}))
+        self.assertEqual(items,filter_list(items,{}))
+        self.assertEqual([items[3]],filter_list(items,{'search':'CLIP 3','limit':1}))
+        for args in ({'limit':-1},{'offset':True},{'limit':'12'}):
+            with self.assertRaises(ValueError):filter_list(items,args)
+
+    def test_errors_are_json_without_dispatch(self):
+        for argv in (['jobs','edit','j'],['call','state','[]'],['call','state','{bad'],['models','check']):
+            code,out,err,call=self.run_cli(argv)
+            self.assertEqual((1,''),(code,out));self.assertIsInstance(json.loads(err)['error'],str);call.assert_not_called()
+
+    def test_service_filtered_listing_preserves_contract(self):
+        with tempfile.TemporaryDirectory() as temp:
+            h=Hub(Path(temp));h.bootstrap();service=Service(h)
+            self.assertEqual(h.batches(),service.call('batches.list'))
+            self.assertEqual([],service.call('assets.list',{'limit':0}))
+            with self.assertRaises(ValueError):service.call('state',[])
+            with self.assertRaises(ValueError):service.call('not.an.operation')
+
+    def test_bilingual_catalog_is_copy_and_has_complete_translations(self):
+        result=catalog()
+        for key,t in result['tasks'].items():
+            self.assertTrue(t['label_en']);self.assertFalse(any('\u3400'<=c<='\u9fff' for c in t['label_en']+t['help_en']))
+            for r in t.get('form',{}).get('roles',{}).values():self.assertTrue(r['label_en'])
+            self.assertNotIn('label_en',TASKS[key])
+            if 'prompt_template' in t:self.assertEqual(TASKS[key]['prompt_template'],t['prompt_template'])
+        result['tasks']['motion']['label']='mutated'
+        self.assertNotEqual('mutated',TASKS['motion']['label'])
+
+    def test_shell_translation_coverage(self):
+        static=Path(cli.__file__).with_name('static')
+        dictionary=json.loads((static/'i18n-en.json').read_text(encoding='utf-8'))
+        phrases=re.findall(r'data-i18n(?:-aria-label)?="([^"]+)"',(static/'index.html').read_text(encoding='utf-8'))
+        self.assertTrue(phrases)
+        for phrase in phrases:self.assertIn(phrase,dictionary)
+
+    @unittest.skipUnless(shutil.which('node'),'Node is only needed for UI regression tests')
+    def test_i18n_interpolations_are_opaque(self):
+        subprocess.run(['node',str(Path(__file__).with_name('test_hub_i18n.mjs'))],check=True,capture_output=True,text=True)
+
+if __name__=='__main__':unittest.main()

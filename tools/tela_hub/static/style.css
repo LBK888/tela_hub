@@ -23,3 +23,11 @@
 .preview .help{overflow-wrap:anywhere}
 
 .pagination{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:16px 0}.pagination button.active{background:#fff;color:#000}.pagination small{margin-left:auto}
+/* The language control remains available at every viewport width. */
+.scope strong,.nav-label{font-weight:inherit}.nav-label{float:none}
+.language-switch{display:inline-flex;gap:0;border:1px solid #444;border-radius:999px;padding:3px;flex:none}
+.language-switch button{display:inline-flex;border:0;min-height:30px;padding:5px 10px;font-size:12px}
+.language-switch button.active{background:#fff;color:#000}.language-switch button[aria-pressed=true]{cursor:default}
+.topbar{min-height:64px;height:auto;padding-top:8px;padding-bottom:8px}.topbar>div{gap:10px;flex-wrap:wrap;justify-content:flex-end}
+.section-head>*,.title-row>*,.machine-line>*,.machine-state{min-width:0;overflow-wrap:anywhere}
+@media(max-width:640px){.topbar .language-switch button{display:inline-flex;min-height:32px}.topbar>div{flex-wrap:nowrap}.topbar>span{min-width:0;overflow-wrap:anywhere}.language-switch{margin-left:auto}nav a{font-size:12px}.section-head{flex-wrap:wrap}}

@@ -38,10 +38,10 @@ class Service:
         self.hub = hub
         self.port = port
 
-    def call(self, op, args=None):
-        a = args or {}
+    def operations(self, a):
         h = self.hub
-        operations = {
+        return {
+            'capabilities': self.capabilities,
             'catalog': lambda: __import__('tela_hub.catalog',fromlist=['catalog']).catalog(),
             'state': lambda: {'machines': h.machines(), 'batches': h.batches(),
                              'assets': h.asset_counts()},
@@ -52,15 +52,15 @@ class Service:
             'maintenance.prepare': lambda: h.maintenance_prepare(a['kind'],a['machine'],a.get('options',{})),
             'maintenance.enqueue': lambda: h.maintenance_enqueue(a['id']),
             'models.check': lambda: h.maintenance_prepare('install_models',a['machine'],{'models':a.get('models')}),
-            'assets.list': lambda: h.assets(a.get('category')),
+            'assets.list': lambda: filter_list(h.assets(a.get('category')), a),
             'assets.get': lambda: h.asset(a['id']),
-            'assets.import': lambda: h.asset_import(a['path'], a['category']),
+            'assets.import': lambda: h.asset_import(a['path'], a['category'], a.get('name')),
             'assets.scan': lambda: h.import_folder(a.get('root') or h.machine('local')['root']),
             'assets.edit': lambda: h.asset_edit(a['id'], a['revision'], a['description'], a.get('scene', '')),
             'assets.rename': lambda: h.asset_rename(a['id'], a['revision'], a['name']),
             'assets.delete': lambda: h.asset_delete(a['id'],a['revision']),
             'assets.plan_missing_prompts': lambda: h.plan_missing_prompts(a),
-            'batches.list': h.batches,
+            'batches.list': lambda: filter_list(h.batches(), a),
             'batches.plan': lambda: h.plan(a),
             'batches.get': lambda: h.batch(a['id']),
             'batches.enqueue': lambda: h.enqueue(a['id']),
@@ -79,6 +79,35 @@ class Service:
                 if (path := result_path(h.data, a['id'], name)).is_file()]},
             'autostart': lambda: autostart(a.get('action', 'status'), h.data, self.port),
         }
+
+    def capabilities(self):
+        from .contract import OPERATIONS
+        from .catalog import catalog
+        return {'schema_version':1, 'operations':{name:OPERATIONS[name] for name in self.operations({})},
+                'catalog':catalog(), 'transport':{'cli':'tela-hub call OP --file request.json',
+                'stdin':'tela-hub call OP @-', 'http':'POST /api/call',
+                'authentication':'X-Hub-Token from loopback /api/bootstrap'},
+                'errors':{'cli_exit':1,'format':{'error':'message'},'optimistic_lock':'Use the latest revision when editing assets/jobs'}}
+
+    def call(self, op, args=None):
+        if args is not None and not isinstance(args,dict): raise ValueError('Request arguments must be a JSON object')
+        operations = self.operations(args or {})
         if op not in operations:
             raise ValueError('Unknown operation: ' + op)
         return operations[op]()
+
+
+def filter_list(items, args):
+    """Optional agent-side paging; unfiltered clients keep the original list shape."""
+    for key in ('offset','limit'):
+        value=args.get(key)
+        if value is not None and (isinstance(value,bool) or not isinstance(value,int) or value<0):
+            raise ValueError(key+' must be a nonnegative integer')
+    for key in ('status','machine'):
+        if args.get(key) is not None: items=[x for x in items if x.get(key)==args[key]]
+    if args.get('search'):
+        term=str(args['search']).casefold()
+        items=[x for x in items if term in x.get('name','').casefold() or term in x['id'].casefold()]
+    if args.get('newest'): items=list(reversed(items))
+    offset=args.get('offset') or 0
+    return items[offset:None if args.get('limit') is None else offset+args['limit']]
