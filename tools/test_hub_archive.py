@@ -174,5 +174,21 @@ class ArchiveTests(unittest.TestCase):
         self.assertTrue(all((folder/name).stat().st_mtime_ns==1000000000 for name in BUNDLE))
         self.assertEqual([],list(folder.glob('*.tmp')))
 
+    def test_cancelled_comparison_pending_file_can_be_cleaned(self):
+        base=self.h.data/'remote';folder=base/'jobs'/'pendingcompare';folder.mkdir(parents=True)
+        raw=b'committed video';(folder/'output.mp4').write_bytes(raw)
+        files={'output.mp4':self.manifest(raw)}
+        agent.atomic(folder/'status.json',{'status':'cancelled','files':files})
+        def stop_comparison(command,**kwargs):
+            Path(command[-1]).write_bytes(b'uncommitted comparison')
+            raise InterruptedError('Stopped during comparison')
+        with patch.object(agent.subprocess,'check_output',return_value=b'{"streams":[{"codec_type":"video","width":810,"height":1440}]}'),patch.object(agent.subprocess,'run',side_effect=stop_comparison):
+            with self.assertRaises(InterruptedError):
+                agent.comparison('source.mp4',folder/'output.mp4',folder/'comparison.mp4',folder/'run.log')
+        self.assertFalse((folder/'comparison.mp4').exists())
+        self.assertTrue((folder/'comparison.pending.mp4').exists())
+        agent.rpc(base,{'action':'cleanup','id':'pendingcompare','files':files})
+        self.assertFalse(folder.exists())
+
 
 if __name__=='__main__':unittest.main()
