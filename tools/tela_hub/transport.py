@@ -13,7 +13,7 @@ import sys
 
 from . import agent
 
-BUNDLE = ('agent.py', 'long_render.py', 'batch_render.py', 'vlm_prompts.py', 'quiet_process.py', 'catalog.py', 'native_job.py', 'maintenance.py')
+BUNDLE = ('agent.py', 'long_render.py', 'batch_render.py', 'vlm_prompts.py', 'quiet_process.py', 'catalog.py', 'native_job.py', 'maintenance.py', 'model_store.py', 'model_catalog.py')
 
 
 def freeze_bundle(data):

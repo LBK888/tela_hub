@@ -329,7 +329,7 @@ class Hub:
         machine={k:v for k,v in machine.items() if k not in ('checked','paused')}
         machine['bundle']=freeze_bundle(self.data)
         maintenance=definition.get('adapter')=='maintenance'
-        options=dict(definition['defaults']);options.update(request.get('options',{}))
+        options=native_job.merged_options(kind,machine,request.get('options',{}))
         if maintenance:
             if kind=='update_hub' and machine['transport']!='local':raise ValueError('Hub runs on the local machine')
             config=dict(kind=kind,machine=machine,images=[],adapter='maintenance',options=options,
@@ -362,12 +362,16 @@ class Hub:
         canvas=self.asset(options['canvas_id']) if options.get('canvas_id') else None
         if kind in ('inpaint','facefix') and canvas and canvas['category'] in ('ref_pics','ref_char'):output='png'
         if kind=='upscale':output='mp4' if sources else 'png'
-        frames=1 if output in ('png','safetensors') else int(request.get('frames') or native_frames(math.ceil(float(request.get('seconds',20 if kind=='native_long_video' else 5))*24)))
+        seconds=request.get('seconds',definition.get('form',{}).get('seconds',5))
+        if canvas and canvas['category']=='ref_vids' and not request.get('frames') and 'seconds' not in request:
+            seconds=float(canvas['info'].get('format',{}).get('duration') or canvas['info']['streams'][0].get('duration',5))
+        frames=1 if output in ('png','safetensors') else int(request.get('frames') or native_frames(math.ceil(float(seconds)*24-0.05)))
         native_job.validate(kind,options,images,sources,voices,extras,frames)
         native_job.requirements(kind,options,machine)
         mp=Fraction(str(request.get('megapixels',1.2)))
         if not Fraction(1,10)<=mp<=32:raise ValueError('MP must be 0.1..32')
         aspect=str(request.get('aspect_ratio','9:16'))
+        if aspect=='original' and not(canvas or sources or images):raise ValueError('Original aspect ratio requires an image or video')
         ratio=batch.display_ratio((canvas or (sources+images)[0])['info']) if aspect=='original' and (canvas or sources+images) else Fraction(aspect.replace(':','/'))
         geo=batch.geometry(ratio,math.floor(mp*1_000_000))
         text=request.get('prompt','').strip()
@@ -407,6 +411,47 @@ class Hub:
                 db.execute('INSERT INTO jobs(id,batch,position,status,config,created,updated) VALUES(?,?,?,?,?,?,?)',
                            (identifier(),key,index,'draft',encode(config),now,now))
         return self.batch(key)
+
+    def maintenance_prepare(self,kind,machine_id,options):
+        from .transport import Transport
+        if TASKS.get(kind,{}).get('adapter')!='maintenance':raise ValueError('Not a maintenance operation')
+        machine=self.machine(machine_id)
+        if kind=='update_hub' and machine['transport']!='local':raise ValueError('Hub updates run on the local machine')
+        transport=Transport(machine,self.data);transport.deploy()
+        preview=transport.rpc({'action':'maintenance_prepare','kind':kind,'machine':machine,
+                               'options':options,'hub_home':str(REPO)})
+        key=identifier()
+        machine={k:v for k,v in machine.items() if k not in ('health','checked','paused')}
+        value=dict(kind=kind,machine=machine,preview=preview,created=time.time())
+        with self.db(True) as db:db.execute('INSERT INTO settings VALUES(?,?)',('maintenance:'+key,encode(value)))
+        return dict(preview,id=key,kind=kind,machine=machine_id)
+
+    def maintenance_enqueue(self,key):
+        from .transport import freeze_bundle
+        bundle=freeze_bundle(self.data)
+        with self.db(True) as db:
+            row=db.execute('SELECT value FROM settings WHERE key=?',('maintenance:'+key,)).fetchone()
+            if not row:raise ValueError('Inspect the operation before enqueuing')
+            value=json.loads(row[0])
+            batch_id=value.get('batch')
+            if not batch_id:
+                if time.time()-value['created']>12*3600:raise ValueError('Inspection expired; inspect again')
+                machine_row=db.execute('SELECT config FROM machines WHERE id=?',(value['machine']['id'],)).fetchone()
+                if not machine_row or json.loads(machine_row[0])!=value['machine']:raise ValueError('Machine settings changed; inspect again')
+                machine=dict(value['machine'],bundle=bundle)
+                kind=value['kind'];preview=value['preview']
+                if not preview.get('ok',True):raise ValueError('Inspection failed; resolve the reported issues')
+                config=dict(kind=kind,machine=machine,images=[],adapter='maintenance',
+                            options=preview['options'],hub_home=str(REPO),hub_data=str(self.data))
+                batch_id=identifier();now=time.time()
+                position=db.execute('SELECT COALESCE(MAX(position),0)+1 FROM batches').fetchone()[0]
+                db.execute('INSERT INTO batches VALUES(?,?,?,?,?,?,?,0)',
+                           (batch_id,TASKS[kind]['label'],machine['id'],kind,'queued',position,now))
+                db.execute('INSERT INTO jobs(id,batch,position,status,config,created,updated) VALUES(?,?,?,?,?,?,?)',
+                           (identifier(),batch_id,0,'queued',encode(config),now,now))
+                value['batch']=batch_id
+                db.execute('UPDATE settings SET value=? WHERE key=?',(encode(value),'maintenance:'+key))
+        return self.batch(batch_id)
 
     @staticmethod
     def snapshot(asset):
@@ -452,7 +497,7 @@ class Hub:
                 self._missing('batch')
             return dict(row, jobs=[self.job_row(j) for j in db.execute('SELECT * FROM jobs WHERE batch=? ORDER BY position', (key,))])
 
-    def job_edit(self, key, revision, prompt=None, seed=None):
+    def job_edit(self, key, revision, prompt=None, seed=None, shots=None):
         with self.db(True) as db:
             row = db.execute('SELECT * FROM jobs WHERE id=?', (key,)).fetchone()
             if not row or row['dispatched'] or row['status'] not in ('draft', 'queued') or row['revision'] != int(revision):
@@ -460,6 +505,12 @@ class Hub:
             config = json.loads(row['config'])
             if config['kind'].endswith('_prompt'):
                 raise ValueError('VLM jobs produce asset descriptions; edit those in the asset catalog')
+            if config['kind']=='storyboard':
+                if prompt is not None or seed is not None:raise ValueError('Edit the prompts and seeds inside individual storyboard shots')
+                from .native_job import validate_shots
+                validate_shots(shots,set(config['asset_map']))
+                config['options']['shots']=shots
+            elif shots is not None:raise ValueError('Only storyboard jobs have shots')
             if prompt is not None:
                 if config.get('adapter')=='native':
                     if any(s+':' not in prompt for s in batch.SECTIONS):raise ValueError('Prompt requires all six H3 sections')

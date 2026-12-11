@@ -97,7 +97,7 @@ def safe_id(value):
 
 
 def blob_name(value):
-    if not re.fullmatch(r'[a-f0-9]{64}\.[a-zA-Z0-9]{1,8}', value):
+    if not re.fullmatch(r'[a-f0-9]{64}\.[a-zA-Z0-9]{1,16}', value):
         raise ValueError('Invalid content address')
     return value
 
@@ -347,9 +347,8 @@ def worker(base, job):
                 command=[machine['python'],'-c','print("Reusing committed native artifact")']
                 native_pending=None
             else:
-                command,native_pending=native_job.command(config,base,folder)
-                if native_pending.exists():
-                    os.replace(native_pending,folder/('uncommitted.'+uuid.uuid4().hex+'.'+config['output_ext']))
+                command=[machine['python'],str(scripts/'native_job.py'),str(folder/'config.json'),str(base),str(folder)]
+                native_pending=None
         elif config['kind'].endswith('_prompt'):
             mode = 'swap' if config['kind'] == 'character_prompt' else 'motion'
             stage = folder / 'vlm'
@@ -424,6 +423,10 @@ def worker(base, job):
             if native_pending is not None:
                 output=native_job.finish(config,folder,native_pending)
                 atomic(folder/'native-state.json',{'sha256':digest(output),'bytes':output.stat().st_size})
+            committed=read(folder/'native-state.json',{})
+            output=folder/('output.'+config['output_ext'])
+            if not committed.get('sha256') or not output.is_file() or digest(output)!=committed['sha256']:
+                raise RuntimeError('Native renderer did not commit a verified output')
         elif config.get('adapter') != 'maintenance' and not config['kind'].endswith('_prompt'):
             rendered = read(folder / 'output.work/state.json', {})
             if rendered.get('status') != 'complete' or not (folder / 'output.mp4').is_file():
@@ -468,6 +471,9 @@ def worker(base, job):
 
 def rpc(base, request):
     action = request['action']
+    if action == 'maintenance_prepare':
+        import maintenance
+        return maintenance.prepare(request['kind'],request['machine'],request.get('options',{}),request.get('hub_home'))
     if action == 'doctor':
         machine = request['machine']
         checks = {}
@@ -500,6 +506,7 @@ def rpc(base, request):
     folder = base / 'jobs' / safe_id(request['id'])
     status_path = folder / 'status.json'
     status = read(status_path)
+    native_owner=read(folder/'native-child.json',{})
     if action == 'launch':
         folder.mkdir(parents=True, exist_ok=True)
         config = request['config']
@@ -522,7 +529,7 @@ def rpc(base, request):
                 raise ValueError('Job configuration is immutable after dispatch')
             if status and status.get('key') != key:
                 raise ValueError('Job key mismatch')
-            if status and not owns_process(status) and owns_process(status, 'child_pid'):
+            if status and not owns_process(status) and (owns_process(status, 'child_pid') or owns_process(read(folder/'native-child.json',{}))):
                 status.update(status='orphaned', error='Agent exited while child is alive; retaining machine slot')
                 atomic(status_path, status)
                 return status
@@ -545,7 +552,9 @@ def rpc(base, request):
     if action == 'snapshot':
         if not status:
             return {'status': 'missing'}
-        if status['status'] not in TERMINAL and not owns_process(status):
+        if not owns_process(status) and not owns_process(status,'child_pid') and owns_process(native_owner):
+            status=dict(status,status='orphaned',error='Native process is alive; retaining machine slot')
+        elif status['status'] not in TERMINAL and not owns_process(status):
             # Do not restart under an orphan native process after an agent-only crash.
             if owns_process(status, 'child_pid'):
                 status = dict(status, status='orphaned', error='Agent exited while child is alive; retaining machine slot')
@@ -562,14 +571,22 @@ def rpc(base, request):
                       log_bytes=log.stat().st_size if log.exists() else 0)
         if (folder / 'prompts.json').exists():
             status['prompts'] = read(folder / 'prompts.json')
-        if (folder / 'activation.json').exists():
-            status['activation'] = read(folder / 'activation.json')
+        if status['status']=='succeeded' and (folder / 'activation.json').exists():
+            try:status['activation'] = read(folder / 'activation.json')
+            except (OSError,ValueError):status.update(status='failed',error='Invalid activation receipt; inspect the maintenance log')
         status['files'] = status.get('files', {}) if status['status'] == 'succeeded' else {}
         return status
     if action == 'cancel':
         if not status:
             return {'status': 'cancelled'}
         (folder / 'cancel').touch()
+        if not owns_process(status) and not owns_process(status,'child_pid') and owns_process(native_owner) and os.name!='nt':
+            if os.getpgid(native_owner['pid'])!=status.get('child_pid'):raise ValueError('Native process group changed; manual recovery is required')
+            os.killpg(status['child_pid'],signal.SIGTERM)
+            for _ in range(40):
+                if not owns_process(native_owner):break
+                time.sleep(.1)
+            if owns_process(native_owner):os.killpg(status['child_pid'],signal.SIGKILL)
         if not owns_process(status) and owns_process(status, 'child_pid') and os.name != 'nt':
             # A verified child from our own attempt can survive an agent-only
             # Linux crash. It was launched as the process-group leader.
@@ -580,11 +597,12 @@ def rpc(base, request):
                 time.sleep(.1)
             if owns_process(status, 'child_pid'):
                 os.killpg(status['child_pid'], signal.SIGKILL)
-        if not owns_process(status) and not owns_process(status, 'child_pid'):
+        if not owns_process(status) and not owns_process(status, 'child_pid') and not owns_process(native_owner):
             status.update(status='cancelled', updated=time.time())
             atomic(status_path, status)
         return {'status': 'cancelling'}
     if action == 'retry':
+        if owns_process(native_owner):raise ValueError('Native process is still alive; cancel or recover it before retrying')
         if status and status['status'] in ('failed', 'cancelled'):
             status.update(status='interrupted', pid=None, child_pid=None)
             atomic(status_path, status)

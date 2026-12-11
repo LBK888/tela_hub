@@ -26,8 +26,8 @@ class NativeRecipeTests(unittest.TestCase):
         self.assertEqual(set(range(1,13)),{t['section'] for t in TASKS.values() if t['section']})
         cases=[('multi_reference',{},dict(sources=[self.f.source],voices=[self.f.voice])),
          ('native_long_video',{},{}),('image',{},{}),('reference_video',{},{}),('talking_video',{},{}),
-         ('pi_video',{'checkpoint':'base.safetensors','dwd_adapter':'dwd.safetensors'},{}),
-         ('keyframe_video',{'first_frame_id':self.f.image,'last_frame_id':self.f.character},{}),
+         ('pi_video',{'checkpoint':'base.safetensors','dwd_adapter':'dwd.safetensors'},dict(images=[])),
+         ('keyframe_video',{'first_frame_id':self.f.image,'last_frame_id':self.f.character},dict(images=[])),
          ('reference_cache',{},{}),('viggle_swap',{},dict(sources=[self.f.source])),('viggle_edit',{},dict(sources=[self.f.source])),
          ('refmod_build',{},{}),('refmod_render',{'refmods':[self.mod]},{}),
          ('inpaint',{'canvas_id':self.f.source,'mask_id':self.mask},{}),

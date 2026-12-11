@@ -11,30 +11,89 @@ except ImportError:
 
 MODEL_NAMES={
  'image':('minimax_h3_image_pruned_int8_convrot.safetensors',),
- 'fl2va':('minimax_h3_fl2va_pruned_int8_convrot.safetensors','minimax-h3-fl2va-int4.safetensors'),
- 'viggle_swap':('viggle_remake_swap_pruned_int8_convrot.safetensors','viggle-remake-swap-int4.safetensors'),
- 'viggle_edit':('viggle_remake_edit_pruned_int8_convrot.safetensors','viggle-remake-edit-int4.safetensors'),
+ 'fl2va':('minimax-h3-fl2va-nvfp4.safetensors','minimax_h3_fl2va_pruned_int8_convrot.safetensors','minimax-h3-fl2va-int4.safetensors'),
+ 'pi':('minimax_h3_fl2va_pruned_int8_convrot.safetensors',),
+ 'anyflow':('minimax-h3-ref2va-nvfp4.safetensors','minimax-h3-ref2va-int4.safetensors'),
+ 'viggle_swap':('viggle-remake-swap-nvfp4.safetensors','viggle_remake_swap_pruned_int8_convrot.safetensors','viggle-remake-swap-int4.safetensors'),
+ 'viggle_edit':('viggle-remake-edit-nvfp4.safetensors','viggle_remake_edit_pruned_int8_convrot.safetensors','viggle-remake-edit-int4.safetensors'),
 }
-SCALARS={'checkpoint','preset','text_encoder','image_vae','dwd_adapter','sampler','steps','cfg','shift','audio',
+SCALARS={'checkpoint','preset','text_encoder','video_vae','video_vae_decode','audio_vae','image_vae','dwd_adapter','sampler','steps','cfg','shift','audio',
  'window_frames','window_overlap','window_blend','window_rope','ref_cache','pins','knots','keyframe_until',
- 'denoise','diff_diffusion','mask_feather','vram_budget','cuda_graph','ref_tokens','upscaler'}
+ 'denoise','diff_diffusion','mask_feather','vram_budget','cuda_graph','ref_tokens','upscaler','spark'}
 SPECIAL={'first_frame_id','last_frame_id','canvas_id','mask_id','refmods','shots','lora','quant',
- 'concept','retention','dtype','max_seconds','output_format','samplers'}
+ 'concept','retention','dtype','max_seconds','bake_size','bake_frames','description','name','samplers'}
+COMMON={'checkpoint','preset','text_encoder','video_vae','video_vae_decode','audio_vae','image_vae',
+        'sampler','steps','cfg','shift','vram_budget','cuda_graph','ref_tokens','lora','quant','spark','refmods','ref_cache'}
+VIDEO=COMMON|{'audio','window_frames','window_overlap','window_blend','window_rope'}
+MODE_OPTIONS={
+ 'image':COMMON,
+ 'pi_video':VIDEO|{'dwd_adapter','first_frame_id','last_frame_id'},
+ 'keyframe_video':VIDEO|{'first_frame_id','last_frame_id'},
+ 'viggle_swap':VIDEO|{'pins','knots','keyframe_until'},
+ 'viggle_edit':VIDEO|{'pins','knots','keyframe_until'},
+ 'inpaint':VIDEO|{'canvas_id','mask_id','denoise','diff_diffusion','mask_feather'},
+ 'facefix':VIDEO|{'canvas_id','mask_id','denoise','diff_diffusion','mask_feather'},
+ 'flow_sampler':VIDEO|{'samplers'},
+ 'storyboard':VIDEO|{'shots'},
+ 'refmod_build':{'concept','dtype','retention','max_seconds','mask_id','bake_size','bake_frames','description','name'},
+ 'upscale':{'upscaler','vram_budget','quant','cuda_graph'},
+}
+
+def merged_options(kind,machine,explicit):
+    result=dict(TASKS[kind]['defaults'])
+    result.update(machine.get('model_profiles',{}).get(TASKS[kind].get('profile'),{}))
+    result.update(explicit)
+    return result
+
+def validate_roles(kind,images,sources,voices):
+    roles=TASKS[kind]['form']['roles']
+    for name,assets in (('image',images),('source',sources),('voice',voices)):
+        role=roles.get(name)
+        if not role and assets:raise ValueError(kind+' does not use '+name+' references')
+        if role and (not role['min']<=len(assets)<=role['max'] or any(a['category'] not in role['categories'] for a in assets)):
+            raise ValueError(role['label']+': expected '+str(role['min'])+'..'+str(role['max'])+' matching assets')
+
+def validate_shots(value,available=None):
+    shots=value.get('shots') if isinstance(value,dict) else value
+    if not isinstance(shots,list) or not shots:raise ValueError('shots must be a nonempty list')
+    def visit(item):
+        if isinstance(item,str) and item.startswith('asset:') and available is not None:
+            if item[6:].partition(':')[0] not in available:raise ValueError('New storyboard assets require a new draft')
+        elif isinstance(item,list):
+            for child in item:visit(child)
+        elif isinstance(item,dict):
+            for child in item.values():visit(child)
+    for shot in shots:
+        if not isinstance(shot,dict):raise ValueError('Each shot must be an object')
+        if 'frames' in shot and 'seconds' in shot:raise ValueError('Each shot accepts frames or seconds, not both')
+        if not isinstance(shot.get('prompt'),str) or any(s+':' not in shot['prompt'] for s in ('subject_definitions','summary','retention_analysis','detailed_description','overall_soundscape','non_diegetic_music')):raise ValueError('Each shot requires a complete six-section prompt')
+        if 'seed' in shot and not 0<=int(shot['seed'])<2**32:raise ValueError('Invalid shot seed')
+        visit(shot)
 
 def version(text):
     m=re.search(r'(\d+)\.(\d+)\.(\d+)',str(text));return tuple(map(int,m.groups())) if m else (0,0,0)
 
 def validate(kind,options,images,sources,voices,extras,frames):
+    validate_roles(kind,images,sources,voices)
     if set(options)-SCALARS-SPECIAL:raise ValueError('Unknown native option(s): '+', '.join(sorted(set(options)-SCALARS-SPECIAL)))
+    if set(options)-MODE_OPTIONS.get(kind,VIDEO):raise ValueError('Options do not apply to '+kind+': '+', '.join(sorted(set(options)-MODE_OPTIONS.get(kind,VIDEO))))
     if options.get('sampler','euler') not in SAMPLERS:raise ValueError('Unsupported sampler')
     if options.get('samplers') and any(x not in SAMPLERS for x in options['samplers']):raise ValueError('Unsupported sampler in comparison')
     for group in (images,sources,voices):
-        if len(group)>16:raise ValueError('At most 16 references of each media type')
+        if len(group)>(256 if kind=='refmod_build' else 16):raise ValueError('Too many references for '+kind)
+    if kind=='refmod_build' and len(images+sources+voices)>256:raise ValueError('At most 256 RefMod inputs')
     if frames<1 or frames>14400:raise ValueError('frames must be 1..14400')
     if kind=='image' and sources:raise ValueError('Still-image generation does not accept guide videos')
+    if options.get('upscaler') and kind!='upscale':raise ValueError('Use a separate Upscale task to preserve output geometry')
+    if kind=='upscale' and set(options)-{'upscaler','vram_budget','quant','cuda_graph'}:raise ValueError('Upscale accepts only upscaler and resource/precision options')
+    if kind=='refmod_build' and set(options)-{'concept','dtype','retention','max_seconds','mask_id','bake_size','bake_frames','description','name'}:raise ValueError('RefMod build accepts only bake options')
+    if kind=='image' and set(options)&{'audio','window_frames','window_overlap','window_blend','window_rope','dwd_adapter'}:raise ValueError('Image generation does not use audio, windows or DWD')
+    if str(options.get('audio','')).startswith('asset:') and len(voices)>1:raise ValueError('A locked soundtrack cannot be combined with extra voice references')
+    if options.get('audio')=='forced' and (voices or not(sources or options.get('canvas_id'))):raise ValueError('Original video audio requires a video source and no extra voice references')
+    if frames==1 and kind not in ('refmod_build','upscale') and voices:raise ValueError('Still-image editing does not use voice references')
     if kind in ('multi_reference','reference_cache') and not images+sources+voices:raise ValueError('Select at least one reference')
     if len(voices)>1 and options.get('audio')=='forced':raise ValueError('Multiple voice references require generated audio')
-    if kind in ('viggle_swap','viggle_edit') and len(sources)!=1:raise ValueError('Viggle requires one guide video')
+    if kind in ('viggle_swap','viggle_edit') and (len(sources)!=1 or not images):raise ValueError('Viggle requires one guide video and at least one reference image')
     if kind=='keyframe_video' and not(options.get('first_frame_id') or options.get('last_frame_id')):raise ValueError('Select a first and/or last frame')
     if kind in ('inpaint','facefix') and not(options.get('canvas_id') and options.get('mask_id')):raise ValueError('Canvas and mask are required')
     if kind=='facefix' and (options.get('pins') or options.get('first_frame_id') or options.get('last_frame_id')):raise ValueError('FaceFix cannot be combined with frame pins')
@@ -42,27 +101,26 @@ def validate(kind,options,images,sources,voices,extras,frames):
     if kind=='refmod_render' and not options.get('refmods'):raise ValueError('Select at least one RefMod')
     if kind=='storyboard' and not options.get('shots'):raise ValueError('Provide an ordered shots array')
     if kind=='upscale' and len(images)+len(sources)!=1:raise ValueError('Select one image or one video to upscale')
-    if not 0<=float(options.get('denoise',1))<=1:raise ValueError('denoise must be 0..1')
+    if not 0<float(options.get('denoise',1))<=1:raise ValueError('denoise must be greater than 0 and at most 1')
     if options.get('dwd_adapter') and float(options.get('cfg',1))>1:raise ValueError('DWD requires cfg=1')
+    if options.get('dwd_adapter') and any(q in str(options.get('checkpoint','')).lower() for q in ('nvfp4','int4','w4a8')):raise ValueError('DWD folding requires an INT8/BF16 FL2VA base; install the pi-H3 compatible base model')
     if options.get('dwd_adapter') and options.get('window_frames'):raise ValueError('DWD cannot use native windowing')
     if options.get('shots'):
-        shots=options['shots'].get('shots') if isinstance(options['shots'],dict) else options['shots']
-        if not isinstance(shots,list) or not shots:raise ValueError('shots must be a nonempty list')
-        for shot in shots:
-            if 'frames' in shot and 'seconds' in shot:raise ValueError('Each shot accepts frames or seconds, not both')
-            if not isinstance(shot.get('prompt'),str) or not shot['prompt'].strip():raise ValueError('Each shot requires its own prompt')
+        validate_shots(options['shots'])
     if kind=='native_long_video' and options.get('ref_cache','off')!='off':raise ValueError('Native windowing cannot use reference cache')
     if options.get('window_frames'):
+        if float(options.get('cfg',1))!=1:raise ValueError('Native windowing requires cfg=1')
+        if options.get('ref_cache','off')!='off':raise ValueError('Native windowing cannot use reference cache')
         w=int(options['window_frames']);o=int(options.get('window_overlap',0))
         if not 5<=w<=frames or not 0<=o<w:raise ValueError('Invalid window size/overlap')
         blend=str(options.get('window_blend','average')).split(':')[0]
         if options.get('sampler','euler') in ('res_multistep','er_sde','dpmpp_2m','dpmpp_2m_sde','dpmpp_3m_sde') and blend!='pin':raise ValueError('History samplers require pin window blending')
 
 def requirements(kind,options,machine):
-    known=machine.get('health',{}).get('checks',{}).get('tela',{}).get('detail','') if machine.get('health') else ''
+    known=machine.get('health',{}).get('checks',{}).get('tela',{}).get('detail','') if machine.get('health') else machine.get('engine_version','')
     v=version(known);minimum=TASKS[kind].get('minimum')
     if minimum and v!=(0,0,0) and v<version(minimum):raise ValueError(f'{kind} requires Tela >= {minimum}; update this machine first')
-    if options.get('sampler')=='res_2s' and v!=(0,0,0) and v<(0,5,19):raise ValueError('res_2s requires Tela >= 0.5.19')
+    if (options.get('sampler')=='res_2s' or 'res_2s' in options.get('samplers',[])) and v!=(0,0,0) and v<(0,5,19):raise ValueError('res_2s requires Tela >= 0.5.19')
 
 def model(name,machine):
     path=Path(name).expanduser()
@@ -85,8 +143,11 @@ def resolve_profile(config):
             except ValueError:pass
         else:raise ValueError('Missing '+profile+' checkpoint; configure model_profiles or task checkpoint')
     if profile in ('viggle_swap','viggle_edit'):options.setdefault('preset','viggle-remake')
-    if profile=='anyflow':options.setdefault('preset','anyflow2-ref2va')
-    if profile=='pi' and not options.get('dwd_adapter'):raise ValueError('pi-H3 requires a matching FL2VA checkpoint and dwd_adapter')
+    if profile=='anyflow':
+        # Preset and explicit LoRAs append in Tela; adding both duplicates the basis head.
+        if not options.get('lora'):options['lora']=[model('anyflow2_h3_ref2va_33b_4step_bf16.safetensors',m)+':1:branch']
+        options.setdefault('spark','on')
+    if profile=='pi' and not(options.get('checkpoint') and options.get('dwd_adapter')):raise ValueError('pi-H3 requires a matching FL2VA checkpoint and dwd_adapter')
     # Never stack a new distiller on a user preset with already fused turbo weights.
     if profile in ('image','fl2va','pi'):
         options.setdefault('lora',['none'])
@@ -97,19 +158,28 @@ def command(config,base,folder,resolve_models=True):
     def asset(key):return str(base/'blobs'/config['asset_map'][key]['blob'])
     ext=config['output_ext'];output=folder/('native.pending.'+ext)
     if kind=='refmod_build':
+        from_model=m.get('env',{}).get('TELA_MODELS','').split(os.pathsep)[0]
         args=[m['tela'],'refmod']
+        if from_model:args+=['--models',from_model]
         for item in config['refs']:args += ['--ref',asset(item['id'])+((':'+item['size']) if item.get('size') else '')]
         args += ['--concept',str(o.get('concept','character')),'--dtype',str(o.get('dtype','f16')),'-o',str(output)]
+        if o.get('mask_id'):args+=['--mask',asset(o['mask_id'])]
+        for key,flag in (('bake_size','size'),('bake_frames','frames'),('description','description'),('name','name')):
+            if key in o:args+=['--'+flag,str(o[key])]
         for k in ('retention','max_seconds'):
             if k in o:args += ['--'+k.replace('_','-'),str(o[k])]
         return args,output
     args=[m['tela'],'render']
     if kind=='upscale':
         args += ['-i',asset(config['refs'][0]['id']),'--upscaler',str(o.get('upscaler','relayvsr')),'-o',str(output)]
+        for key in ('vram_budget','cuda_graph'):
+            if key in o:args+=['--'+key.replace('_','-'),str(o[key])]
+        for key,value in o.get('quant',{}).items():args+=['--quant',key+'='+str(value)]
+        args+=['--seed',str(config['seed'])]
         return args,output
     if 'preset' in o:args += ['--preset',str(o['preset'])]
     elif not TASKS[kind].get('profile'):args += ['--preset',m['preset']]
-    else:
+    if TASKS[kind].get('profile'):
         # Reuse encoders/codecs, while discarding model-specific sampler/LoRA settings.
         preset=Path(m['preset'])
         if preset.is_file():
@@ -121,18 +191,20 @@ def command(config,base,folder,resolve_models=True):
     if not o.get('shots'):args += ['--prompt','@'+str(folder/'prompt.txt')]
     skip=set()
     if kind=='keyframe_video':skip={o.get('first_frame_id'),o.get('last_frame_id')}
+    if str(o.get('audio','')).startswith('asset:'):skip.add(o['audio'][6:])
     for item in config['refs']:
         if item['id'] not in skip:args += ['--ref',asset(item['id'])+((':'+item['size']) if item.get('size') else '')]
     for key,flag in (('first_frame_id','first-frame'),('last_frame_id','last-frame'),('canvas_id','canvas'),('mask_id','mask')):
         if o.get(key):
-            value=asset(o[key])
+            value=config.get('_prepared_media',{}).get(key) or asset(o[key])
             if key=='mask_id':value+=':feather='+str(int(o.get('mask_feather',12)))
             args += ['--'+flag,value]
     for key in sorted(SCALARS-{'preset','mask_feather'}):
         if key in o:
             value=o[key]
-            if key in ('checkpoint','text_encoder','dwd_adapter') and resolve_models:value=model(str(value),m)
+            if key in ('checkpoint','text_encoder','video_vae','video_vae_decode','audio_vae','dwd_adapter') and resolve_models:value=model(str(value),m)
             if key=='audio' and str(value).startswith('asset:'):value=asset(str(value)[6:])
+            elif key=='audio' and value=='forced' and o.get('canvas_id'):value=asset(o['canvas_id'])
             args += ['--'+key.replace('_','-'),str(value)]
     for item in o.get('refmods',[]):args += ['--refmod',asset(item)]
     for item in o.get('lora',[]):args += ['--lora',str(item)]
@@ -172,3 +244,54 @@ def finish(config,folder,pending):
     else:os.replace(pending,output)
     verify(output,ext)
     return output
+
+
+def prepare_canvas(config,base,folder):
+    if config['kind'] not in ('inpaint','facefix'):return
+    from batch_render import display_ratio,IMAGES
+    o=config['options'];mapping=config['asset_map']
+    canvas=base/'blobs'/mapping[o['canvas_id']]['blob']
+    info=json.loads(subprocess.check_output(['ffprobe','-v','error','-show_streams','-of','json',str(canvas)]))
+    stream=next(s for s in info['streams'] if s['codec_type']=='video')
+    ratio=display_ratio(info);ch=int(stream['height']);cw=round(ch*ratio)
+    nw,nh=map(int,config['size'].split('x'));fw,fh=map(int,config['final_size'].split('x'))
+    px,py=(nw-fw)//2,(nh-fh)//2
+    prepared={}
+    for key,label in (('canvas_id','canvas'),('mask_id','mask')):
+        source=base/'blobs'/mapping[o[key]]['blob']
+        video=source.suffix.lower() not in IMAGES
+        extension='.mp4' if video else '.png'
+        output=folder/(label+'.prepared'+extension);pending=folder/(label+'.preparing'+extension)
+        prefix=f'scale={cw}:{ch}:flags=neighbor,setsar=1' if label=='mask' else 'scale=iw*sar:ih,setsar=1'
+        flags='neighbor' if label=='mask' else 'lanczos'
+        vf=prefix+f',scale={fw}:{fh}:force_original_aspect_ratio=increase:flags={flags},crop={fw}:{fh},pad={nw}:{nh}:{px}:{py}:color=black,setsar=1'
+        if label=='mask':vf+=',format=gray'
+        args=['ffmpeg','-nostdin','-v','error','-y','-threads','1','-filter_threads','1','-i',str(source),'-map','0:v:0','-an','-vf',vf]
+        if video:args+=['-r','24','-frames:v',str(config['frames']),'-c:v','libx264','-threads','1','-preset','veryfast','-crf','0','-pix_fmt','yuv420p']
+        else:args+=['-frames:v','1']
+        subprocess.run(args+[str(pending)],check=True)
+        os.replace(pending,output);prepared[key]=str(output)
+    config['_prepared_media']=prepared
+    print('Canvas/mask share cover crop '+str(fw)+'x'+str(fh)+' and padding '+str(px)+','+str(py),flush=True)
+
+
+def main():
+    import argparse
+    from long_render import atomic_json
+    from agent import process_stamp
+    parser=argparse.ArgumentParser();parser.add_argument('config',type=Path);parser.add_argument('base',type=Path);parser.add_argument('folder',type=Path)
+    args=parser.parse_args();config=json.loads(args.config.read_text(encoding='utf-8'))
+    prepare_canvas(config,args.base,args.folder)
+    command_line,pending=command(config,args.base,args.folder)
+    if pending.exists():os.replace(pending,pending.with_name('uncommitted.'+str(os.getpid())+'.'+pending.name))
+    print(json.dumps(command_line,ensure_ascii=False),flush=True)
+    with subprocess.Popen(command_line) as child:
+        atomic_json(args.folder/'native-child.json',{'pid':child.pid,'pid_stamp':process_stamp(child.pid)})
+        code=child.wait()
+        if code:raise subprocess.CalledProcessError(code,command_line)
+    output=finish(config,args.folder,pending)
+    with output.open('rb') as stream:checksum=hashlib.file_digest(stream,'sha256').hexdigest()
+    atomic_json(args.folder/'native-state.json',{'sha256':checksum,'bytes':output.stat().st_size})
+
+
+if __name__=='__main__':main()

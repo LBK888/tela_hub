@@ -23,10 +23,17 @@ for both. Every recipe uses the same queue, frozen seed/prompt, logs and result 
 The two VLM prompt tasks remain available. The generation menu includes short
 Chinese descriptions. In native recipes, selected references form one ordered
 bundle; segmented Motion/Swap/Lip retain their image × source expansion.
+Every task declares its applicable controls and media roles. Still images have no
+audio, duration or segmented-render settings. FL2VA/pi use dedicated keyframe
+selectors. Canvas edits use the canvas timeline; Canvas and mask share the same cover crop and padding transform before native
+editing, so changing the output aspect does not shift the mask. Upscale has
+one image-or-video input and preserves its FPS/audio. Media can be previewed before
+selection, with no autoplay or eager audio downloads.
 
 ## Model configuration
 
-Models are installed separately. A Ref2VA checkpoint cannot substitute for an
+Use **Machines → Check and Install Models** to inspect and install dedicated
+weights. A Ref2VA checkpoint cannot substitute for an
 H3-Image, FL2VA or Viggle checkpoint. Dedicated distillers should not be stacked
 on an already fused turbo checkpoint without checking model compatibility.
 
@@ -46,6 +53,12 @@ Explicit model paths may be local to the selected machine. Bare filenames search
 that machine's Tela models and ComfyUI models. Missing weights are reported by
 name rather than silently using an unrelated checkpoint. Hub does not download
 large model weights without a separate explicit action.
+
+Precedence is catalog defaults, then machine profile, then explicit task options.
+The merged configuration is validated and frozen before dispatch. A locked audio
+track is sent exactly once. AnyFlow loads one matching adapter without also
+loading the preset copy. Inapplicable parameters fail before dispatch. Storyboard
+jobs expose per-shot prompts/seeds for editing rather than an unused outer prompt.
 
 Windows Tela 0.5.4 lacks AnyFlow and newer samplers; GB10 0.5.16 supports AnyFlow
 but lacks `res_2s` and the new upscalers. Tela 0.5.19 supports the current catalog.
@@ -86,6 +99,7 @@ Native recipes retry by rerunning their native operation. Committed, checksummed
 outputs can be reused; partial native diffusion has no segment checkpoint.
 The older segmented recipes retain frame-level segment resume.
 
-Current validation covers recipe construction, invalid combinations, native
-artifact plumbing and installed CLI versions. It is not a claim that all models
-or all twelve GPU workloads have been benchmarked on every machine.
+Validation includes task/media contracts, direct maintenance queues, model resume and
+checksums, installed-wheel operation and real GPU outputs on an RTX 5090 with Tela
+0.5.19. This does not claim equivalent quality across samplers or successful
+benchmarking on every machine; GB10 active workloads keep their frozen versions.

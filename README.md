@@ -40,6 +40,12 @@ See [the user guide](USER_GUIDE.md), [feature catalog](FEATURES.md), and
 [maintenance and remote storage](MAINTENANCE.md). All UI operations are also
 available through `tela-hub call OP JSON` and the authenticated loopback API.
 
+Each generation mode shows only its applicable media and settings. Videos/audio
+can be previewed while choosing references. Machines includes version-confirmed
+installation/update and model inspection/installation; confirmation queues the
+operation directly. Dedicated models are copied locally or downloaded from pinned
+official sources, separately from this package.
+
 ## Development
 
 ```sh

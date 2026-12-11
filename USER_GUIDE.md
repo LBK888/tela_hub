@@ -123,7 +123,7 @@ API 入口是 `POST /api/call`，格式 `{"op":"batches.plan","args":{...}}`。�
 
 可用 operations：`state`、`machines.list/save/check/pause`、`assets.list/get/import/scan/edit/plan_missing_prompts`、`batches.list/plan/get/enqueue/reorder/cancel/delete`、`jobs.get/edit/retry/logs/results`、`autostart`。`assets.plan_missing_prompts` 接受 machine（可選 cpu），回傳按角色／場景分組的補缺草稿。所有修改的 asset/job 請傳目前 revision，避免覆寫別人的修改。`batches.reorder` 需傳所有未隱藏 batch ID 的完整順序，執行中組保持優先直到整組完成。
 
-「機器設定」提供「安裝 Tela」、「更新 Tela」及「更新 Tela Hub」，先建立可檢查的維護草稿，再送入該機器排程。模型權重需另外準備；專用模型缺少時會明確報錯。安裝、升級、ARM64 原始碼建置與遠端檔案清理規則見 [MAINTENANCE.md](MAINTENANCE.md)。
+「機器設定」提供「安裝 Tela」、「更新 Tela」、「檢查與安裝模型」及「更新 Tela Hub」，先檢查並確認確切版本或模型清單，按下確認即直接排入該機器佇列，不建立草稿。模型權重需另外準備；專用模型缺少時會明確報錯。安裝、升級、ARM64 原始碼建置與遠端檔案清理規則見 [MAINTENANCE.md](MAINTENANCE.md)。
 
 遠端 Hub 生成結果位於機器設定的 `<root>/.hub/jobs/<job-id>/`。UI 顯示成功且本機 `hub_data/results/<job-id>` 檔案已下載後，可刪除該筆已完成工作的遠端副本。請保留執行中工作、共用 `.hub/blobs`、`.hub/bin` 及本機資料庫。
 
@@ -137,14 +137,32 @@ python .\tools\hub.py --data G:\my_hub_data --port 8766 open
 
 ## 驗證範圍
 
-`python -m unittest discover -s tools -p test_tela_hub.py -v` 涵蓋 Cartesian 展開、隨機 seed 保存、逐項 prompt CAS、queue 競態／排序／取消、斷線保留 slot、VLM revision 衝突、agent 重複啟動、PID 重用、HTTP 權限與 Range，以及 CPU 測試引擎的分段中斷續跑和真實影片比較輸出。這些測試不會載入模型。
+77 項 CPU／整合測試（Windows 跳過 2 項不適用測試）涵蓋佇列、斷線、續跑、HTTP 權限與 Range、隱藏視窗、提示詞 revision、各模式素材與參數契約、維護直接排程與重複點擊去重、固定版本安裝、不同 CUDA 版本並存、模型分段下載／校驗與衝突保留。wheel 會在 checkout 外測試安裝。
 
-已另測本機／GB10 runtime check、GB10 獨立 CPU adapter 的上傳／斷線重連／重複 launch／log 回收，以及真實瀏覽器的 2×5 草稿、個別 prompt/seed 編輯、重新整理保存、上傳與三種視窗寬度。21 項 Hub 測試均通過。GPU 渲染與 VLM 使用既有 long_render／vlm_prompts；本次 UI 驗證期間 GPU 有既有工作，未插入新的正式生成工作。
+實際瀏覽器驗證 23 種生成工作的欄位與素材區塊、影片／音訊播放、隱藏欄位不送出、分鏡逐鏡編輯，以及模型維護確認後直接排隊。390px 手機版沒有橫向溢出，無 console error。介面沿用 True-black flat（seed 1424358451），使用真實素材與進度；沒有示意完成紀錄。
 
-介面採 True-black flat（seed 1424358451），以實際參考圖 × 動作影片組合作為主要工作元素。四個畫面分別回答：下一組在哪台機器跑、這次要產生哪些組合、圖片描述是否足夠、目標機器能否執行。所有數量均讀取實際資料，沒有示意完成紀錄。字型隨程式離線提供，授權見 static/Inter-LICENSE.txt。
+本機 GPU 實測使用 RTX 5090、Tela 0.5.19、現有素材、1.2 MP 與 seed 42；涵蓋新增原生模式、原生長片、專用模型及圖片／影片放大。個別結果、原生尺寸、影格數與 log 由 Hub 保存。GB10 原有工作保留原版本與 frozen bundle，不中斷其代理程序。
 
-版面檢查：1440／768／390px 無 FAIL、無 console error、無橫向溢出。保留的 tiny-text 提醒來自 12px 檔名／時間／狀態副文字；主要內容與欄位使用 13–14px，以保持佇列密度。背景調度器閒置實測約 32.2 MiB、10 秒取樣 CPU 約 0%（不含瀏覽器與生成子程序）。
+## 任務欄位與預覽
 
-2026-12-11 UI 修正：縮圖／探測、SSH 輪詢、本機代理與新工作 bundle 的巢狀程序均套用 Windows 隱藏視窗政策。原本手動 CLI 的 helper 檔案保持原位元組，避免改變舊 batch 的 resume hash；舊 frozen bundle 仍可部署。逐項任務可點整列或按 Enter／空白選取，不再提供「查看」按鈕。27 項 Hub 回歸測試通過（21 項原測試＋`test_hub_ui_revision.py` 的 6 項）；另驗證 74 張角色圖、整列選取、MP／比例、補缺草稿、手機不溢出與執行中 GB10 代理 PID 保持一致。建立任務畫面的 tiny-text 提醒主要是密集素材網格的檔名／狀態副文字，主表單仍為 13–14px。
+- 只有 Motion／Swap／Lip 顯示分段長度與重疊秒數。
+- H3 Image 只顯示圖片、解析度、seed 與提示詞；沒有影片、音訊或秒數。
+- FL2VA／pi 使用首尾幀選擇器；Viggle 需要一部動作影片與角色／固定影格圖。
+- Inpainting／FaceFix 選 Canvas 與遮罩；影片長度沿用 Canvas，選靜圖時隱藏音訊。Canvas 與遮罩會同步裁切／補邊，成品依所選 MP 與比例輸出。
+- RefMod Build 只顯示烘焙素材與設定。Upscale 只選一張圖或一部影片及放大設定，沿用來源影格率／音軌。
+- 多參考模式的圖片、影片、聲音標為可選；素材順序會保存。播放影片會開啟播放器，音訊可直接播放；預覽不會勾選素材，也不會自動播放。
 
-獨立套件與官方模式驗證：共 63 項測試（2 項依平台跳過），涵蓋十二節模式的命令建構、無效組合、分鏡素材路徑、採樣器相同 seed、CLI 列出圖片／音訊／RefMod 結果、刪除已回收遠端結果及安裝封存檔路徑檢查。另驗證 wheel 在 checkout 外載入、23 個中文生成選單、維護草稿與手機版面。本機原生 Tela 已驗證為 0.5.19；GB10 既有工作保留原 0.5.16。這些驗證不代表已執行所有專用模型的 GPU 生成。
+## 模型檢查與直接維護排程
+
+「機器設定 → 檢查與安裝模型」列出已安裝、可從該機 ComfyUI 複製及需要下載的權重，並顯示空間。確認後直接排程執行；每台機器仍一次執行一組。模型使用固定官方版本、SHA-256 與可續傳暫存檔，已有衝突檔案會保留。成功後只更新未來工作使用的模型設定。
+
+Blackwell 優先使用相容的 NVFP4 基底；pi-H3 DWD 配 INT8 FL2VA，避免原生 DWD 折疊與 NVFP4 不相容。AnyFlow 使用純基底與單一匹配適配器，避免重複載入或疊在已融合的 turbo 模型。自訂 Heretic text encoder 沿用本機來源。
+
+CLI 與 UI 相同：
+
+```powershell
+.\tela_hub.bat call models.check '{"machine":"local"}'
+.\tela_hub.bat call maintenance.prepare '{"kind":"install_tela","machine":"local","options":{"version":"latest","cuda":"cu128"}}'
+# 查看回應中的確切版本／清單後，用其 id 直接排程：
+.\tela_hub.bat call maintenance.enqueue '{"id":"INSPECTION_ID"}'
+```

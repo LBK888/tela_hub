@@ -2,24 +2,59 @@
 
 ## Program maintenance
 
-Machines has **Install Tela**, **Update Tela**, and **Update Tela Hub** controls.
-Each creates an inspectable draft; enqueue it to run on the chosen machine after
-its current group. The same operations are available via CLI:
+Machines has **Install Tela**, **Update Tela**, **Check and Install Models**, and
+**Update Tela Hub** controls. Inspect the exact version or model list, then confirm
+to add the operation directly to the machine queue. Maintenance has no draft or
+prompt editor. It runs after the current group and retains its full log.
+
+The same flow is available via CLI:
 
 ```sh
-tela-hub call batches.plan '{"kind":"install_tela","machine":"local","options":{"version":"latest","cuda":"cu128"}}'
-tela-hub call batches.plan '{"kind":"update_tela","machine":"gb10","options":{"version":"v0.5.19"}}'
-tela-hub call batches.plan '{"kind":"update_hub","machine":"local"}'
+tela-hub call maintenance.prepare '{"kind":"install_tela","machine":"local","options":{"version":"latest","cuda":"cu128"}}'
+tela-hub call maintenance.prepare '{"kind":"update_tela","machine":"gb10","options":{"version":"v0.5.19"}}'
+tela-hub call models.check '{"machine":"local"}'
+tela-hub call maintenance.prepare '{"kind":"update_hub","machine":"local"}'
+
+# Review the returned version/list, then use its id:
+tela-hub call maintenance.enqueue '{"id":"INSPECTION_ID"}'
 ```
 
-Use `batches enqueue ID` after reviewing the draft. All operations retain logs.
+An inspection freezes the release/commit, model revision and checksums. It expires
+after twelve hours; changed machine settings require another inspection.
+Confirming the same inspection twice returns the same queued batch.
 
-Tela versions install in `<machine.engine_home>/releases/<version>`; existing
+Tela versions install in `<machine.engine_home>/releases/<version>/<platform-variant>`; existing
 executables are preserved. A successful version/installation check activates the
 new executable for newly planned jobs. Already queued/dispatched jobs retain
 their recorded executable. Installation failures do not change the machine
 profile. Windows/Linux x86_64 use official archives; ARM64/GB10 builds the official
 release from source with CMake/Ninja and the installed CUDA toolkit.
+The ARM64 source commit is checked against the inspected tag. Different CUDA
+archives have separate installation identities; nested executable paths are
+recorded for reliable retries. Activation receipts are written atomically.
+
+## Models
+
+Model installation first reuses weights already in the configured Tela directory,
+then looks for the same filenames under that machine's ComfyUI models. It copies
+existing weights; unavailable dedicated weights download from pinned official
+Hugging Face revisions with SHA-256 verification. Large files are streamed through
+resumable `.partial` files and published only after verification. Per-file leases
+prevent concurrent writers. Conflicting existing files are preserved.
+
+The default model set includes H3 Image, FL2VA, a pure Ref2VA base for AnyFlow,
+Viggle Swap/Edit, pi-H3 DWD, AnyFlow adapters, RelayVSR/SeedVR2 and their VAEs.
+Blackwell uses NVFP4 bases where supported; other GPUs use INT4. **pi-H3 DWD uses
+the compatible INT8 FL2VA base**, because the native DWD folding path rejects a
+self-contained INT4/NVFP4 base. User encoders/codecs remain in use. The custom Heretic
+encoder must be available locally; it is not replaced by a different encoder.
+
+The dialog shows installed/copy/download status and required/free space. Select a
+subset if desired. CLI accepts `models` IDs in `models.check`. Successful installs
+set profiles for future jobs; already frozen jobs retain their original settings.
+Inspection checks headers and sizes; installation checks hashes or reuses a receipt
+whose file size and modification time still match. Hub remains free of GPU/model
+libraries; all copy/download/model work runs in the external worker.
 
 Hub updates require a clean source checkout and fast-forward `origin/main`.
 Incoming Python files are compiled before merging; no hard reset or source edits

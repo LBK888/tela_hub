@@ -111,10 +111,13 @@ class Dispatcher:
                     receipt='activation:'+job['id']
                     if not db.execute('SELECT 1 FROM settings WHERE key=?',(receipt,)).fetchone():
                         activation=snapshot['activation']
-                        if activation.get('tela'):
+                        if activation.get('tela') or activation.get('model_profiles'):
                             row=db.execute('SELECT config FROM machines WHERE id=?',(config['machine']['id'],)).fetchone()
-                            machine=json.loads(row['config']);machine.update(activation)
-                            db.execute('UPDATE machines SET config=?,health=NULL,checked=NULL WHERE id=?',(json.dumps(machine),machine['id']))
+                            machine=json.loads(row['config'])
+                            machine.update({k:v for k,v in activation.items() if k in ('tela','engine_home','engine_version','release','model_profiles','env')})
+                            if activation.get('tela'):
+                                db.execute('UPDATE machines SET config=?,health=NULL,checked=NULL WHERE id=?',(json.dumps(machine),machine['id']))
+                            else:db.execute('UPDATE machines SET config=? WHERE id=?',(json.dumps(machine),machine['id']))
                         if activation.get('restart_hub'):
                             db.execute('INSERT OR REPLACE INTO settings VALUES(?,?)',('restart_requested','1'))
                         db.execute('INSERT INTO settings VALUES(?,?)',(receipt,json.dumps(activation)))

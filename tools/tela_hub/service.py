@@ -48,6 +48,9 @@ class Service:
             'machines.save': lambda: h.machine_save(a['config']),
             'machines.check': lambda: check_machine(h, a['id']),
             'machines.pause': lambda: h.pause(a['id'], a['paused']),
+            'maintenance.prepare': lambda: h.maintenance_prepare(a['kind'],a['machine'],a.get('options',{})),
+            'maintenance.enqueue': lambda: h.maintenance_enqueue(a['id']),
+            'models.check': lambda: h.maintenance_prepare('install_models',a['machine'],{'models':a.get('models')}),
             'assets.list': lambda: h.assets(a.get('category')),
             'assets.get': lambda: h.asset(a['id']),
             'assets.import': lambda: h.asset_import(a['path'], a['category']),
@@ -62,7 +65,7 @@ class Service:
             'batches.cancel': lambda: h.cancel(a['id']),
             'batches.delete': lambda: h.cancel(a['id'], delete=True),
             'jobs.get': lambda: h.job(a['id']),
-            'jobs.edit': lambda: h.job_edit(a['id'], a['revision'], a.get('prompt'), a.get('seed')),
+            'jobs.edit': lambda: h.job_edit(a['id'], a['revision'], a.get('prompt'), a.get('seed'), a.get('shots')),
             'jobs.retry': lambda: h.retry(a['id']),
             'jobs.logs': lambda: h.logs(a['id'], a.get('offset', 0)),
             'jobs.results': lambda: {'job': h.job(a['id']), 'files': [
