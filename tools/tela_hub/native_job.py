@@ -21,7 +21,7 @@ SCALARS={'checkpoint','preset','text_encoder','video_vae','video_vae_decode','au
  'window_frames','window_overlap','window_blend','window_rope','ref_cache','pins','knots','keyframe_until',
  'denoise','diff_diffusion','mask_feather','vram_budget','cuda_graph','ref_tokens','upscaler','spark'}
 SPECIAL={'first_frame_id','last_frame_id','canvas_id','mask_id','refmods','shots','lora','quant',
- 'concept','retention','dtype','max_seconds','bake_size','bake_frames','description','name','samplers'}
+ 'concept','retention','dtype','max_seconds','bake_size','bake_frames','description','name','samplers','auto_mask','mask_prompt','sam3_threshold','mask_grow','mask_shrink','mask_chunk_frames'}
 COMMON={'checkpoint','preset','text_encoder','video_vae','video_vae_decode','audio_vae','image_vae',
         'sampler','steps','cfg','shift','vram_budget','cuda_graph','ref_tokens','lora','quant','spark','refmods','ref_cache'}
 VIDEO=COMMON|{'audio','window_frames','window_overlap','window_blend','window_rope'}
@@ -32,18 +32,37 @@ MODE_OPTIONS={
  'viggle_swap':VIDEO|{'pins','knots','keyframe_until'},
  'viggle_edit':VIDEO|{'pins','knots','keyframe_until'},
  'inpaint':VIDEO|{'canvas_id','mask_id','denoise','diff_diffusion','mask_feather'},
- 'facefix':VIDEO|{'canvas_id','mask_id','denoise','diff_diffusion','mask_feather'},
+ 'facefix':VIDEO|{'canvas_id','mask_id','denoise','diff_diffusion','mask_feather','auto_mask','mask_prompt','sam3_threshold','mask_grow','mask_shrink','mask_chunk_frames'},
  'flow_sampler':VIDEO|{'samplers'},
  'storyboard':VIDEO|{'shots'},
  'refmod_build':{'concept','dtype','retention','max_seconds','mask_id','bake_size','bake_frames','description','name'},
  'upscale':{'upscaler','vram_budget','quant','cuda_graph'},
 }
 
+SULPHUR='Sulphur3_10ErosMax_SingularityV2_TriPRISM_TurboFusion_realism_int8_convrot.safetensors'
+VIDEO_INT8='minimax_h3_video_vae_int8_convrot.safetensors'
+
+def apply_model_policy(kind,machine,options):
+    policy=machine.get('model_policy') or {}
+    if not policy or kind in ('upscale','refmod_build') or TASKS[kind].get('adapter')=='maintenance':return options
+    options=dict(options)
+    if kind not in ('viggle_swap','viggle_edit'):
+        options['checkpoint']=policy.get('checkpoint',SULPHUR)
+        options['lora']=[x for x in options.get('lora',[]) if not any(bad in x.lower() for bad in ('lightx2v','turbo_fusion','turbo_8step'))] or ([] if kind=='anyflow_video' else ['none'])
+        if kind=='image':options['image_vae']='none'
+    options['video_vae']=policy.get('video_vae',VIDEO_INT8)
+    options['video_vae_decode']=options['video_vae']
+    quant={k:v for k,v in options.get('quant',{}).items() if k not in ('vae-video-enc','vae-video-dec')}
+    quant.update({'vae-video-enc':'int8','vae-video-dec':'int8'});options['quant']=quant
+    return options
+
 def merged_options(kind,machine,explicit):
     result=dict(TASKS[kind]['defaults'])
     result.update(machine.get('model_profiles',{}).get(TASKS[kind].get('profile'),{}))
     result.update(explicit)
-    return result
+    if kind=='facefix' and (explicit.get('auto_mask')=='manual' or explicit.get('mask_id') and 'auto_mask' not in explicit):
+        result.pop('auto_mask',None)
+    return apply_model_policy(kind,machine,result)
 
 
 def expand_requests(request):
@@ -135,7 +154,13 @@ def validate(kind,options,images,sources,voices,extras,frames):
     if len(voices)>1 and options.get('audio')=='forced':raise ValueError('Multiple voice references require generated audio')
     if kind in ('viggle_swap','viggle_edit') and (len(sources)!=1 or not images):raise ValueError('Viggle requires one guide video and at least one reference image')
     if kind=='keyframe_video' and not(options.get('first_frame_id') or options.get('last_frame_id')):raise ValueError('Select a first and/or last frame')
-    if kind in ('inpaint','facefix') and not(options.get('canvas_id') and options.get('mask_id')):raise ValueError('Canvas and mask are required')
+    if kind in ('inpaint','facefix') and not(options.get('canvas_id') and (options.get('mask_id') or kind=='facefix' and options.get('auto_mask')=='sam3')):raise ValueError('Canvas and manual mask or SAM3 automatic mask are required')
+    if options.get('auto_mask'):
+        if options['auto_mask']!='sam3' or options.get('mask_id'):raise ValueError('Choose SAM3 automatic mask or a manual mask, not both')
+        if not str(options.get('mask_prompt','face')).strip():raise ValueError('SAM3 target text must not be empty')
+        if not 0<float(options.get('sam3_threshold',.5))<1:raise ValueError('SAM3 threshold must be between 0 and 1')
+        if not 1<=int(options.get('mask_chunk_frames',120))<=240:raise ValueError('SAM3 chunk frames must be 1..240')
+        if any(not 0<=int(options.get(k,0))<=128 for k in ('mask_grow','mask_shrink')):raise ValueError('Mask cleanup pixels must be 0..128')
     if kind=='facefix' and (options.get('pins') or options.get('first_frame_id') or options.get('last_frame_id')):raise ValueError('FaceFix cannot be combined with frame pins')
     if kind=='refmod_build' and not images+sources+voices:raise ValueError('RefMod build needs reference media')
     if kind=='refmod_build' and 'name' in options:
@@ -194,7 +219,7 @@ def resolve_profile(config):
     # Never stack a new distiller on a user preset with already fused turbo weights.
     if profile in ('image','fl2va','pi'):
         options.setdefault('lora',['none'])
-    return options
+    return apply_model_policy(kind,m,options)
 
 def command(config,base,folder,resolve_models=True):
     kind=config['kind'];m=config['machine'];o=resolve_profile(config) if resolve_models else dict(config['options'])
@@ -204,6 +229,10 @@ def command(config,base,folder,resolve_models=True):
         from_model=m.get('env',{}).get('TELA_MODELS','').split(os.pathsep)[0]
         args=[m['tela'],'refmod']
         if from_model:args+=['--models',from_model]
+        if m.get('model_policy'):
+            vae=m['model_policy'].get('video_vae',VIDEO_INT8)
+            if resolve_models:vae=model(vae,m)
+            args+=['--video-vae',vae,'--video-vae-decode',vae,'--quant','vae-video-enc=int8']
         for item in config['refs']:args += ['--ref',asset(item['id'])+((':'+item['size']) if item.get('size') else '')]
         args += ['--concept',str(o.get('concept','character')),'--dtype',str(o.get('dtype','f16')),'-o',str(output)]
         if o.get('mask_id'):args+=['--mask',asset(o['mask_id'])]
@@ -229,7 +258,7 @@ def command(config,base,folder,resolve_models=True):
             for line in preset.read_text(encoding='utf-8-sig').splitlines():
                 if '=' in line and not line.lstrip().startswith('#'):
                     k,v=line.split('=',1)
-                    if k.strip() in ('text-encoder','video-vae','video-vae-decode','audio-vae'):args += ['--'+k.strip(),v.strip()]
+                    if k.strip() in ('text-encoder','video-vae','video-vae-decode','audio-vae') and k.strip().replace('-','_') not in o:args += ['--'+k.strip(),v.strip()]
     args += ['--size',config['size'],'--frames',str(config['frames']),'--seed',str(config['seed']),'-o',str(output)]
     if not o.get('shots'):args += ['--prompt','@'+str(folder/'prompt.txt')]
     skip=set()
@@ -238,8 +267,9 @@ def command(config,base,folder,resolve_models=True):
     for item in config['refs']:
         if item['id'] not in skip:args += ['--ref',asset(item['id'])+((':'+item['size']) if item.get('size') else '')]
     for key,flag in (('first_frame_id','first-frame'),('last_frame_id','last-frame'),('canvas_id','canvas'),('mask_id','mask')):
-        if o.get(key):
-            value=config.get('_prepared_media',{}).get(key) or asset(o[key])
+        value=config.get('_prepared_media',{}).get(key)
+        if o.get(key) or value:
+            value=value or asset(o[key])
             if key=='mask_id':value+=':feather='+str(int(o.get('mask_feather',12)))
             args += ['--'+flag,value]
     for key in sorted(SCALARS-{'preset','mask_feather'}):
@@ -289,6 +319,16 @@ def finish(config,folder,pending):
     return output
 
 
+def tracked_process(args,folder):
+    from long_render import atomic_json
+    try:from .agent import process_stamp
+    except ImportError:from agent import process_stamp
+    with subprocess.Popen(args,stdout=sys.stdout,stderr=sys.stderr) as child:
+        atomic_json(folder/'native-child.json',{'pid':child.pid,'pid_stamp':process_stamp(child.pid)})
+        code=child.wait()
+        if code:raise subprocess.CalledProcessError(code,args)
+
+
 def prepare_canvas(config,base,folder):
     if config['kind'] not in ('inpaint','facefix'):return
     from batch_render import display_ratio,IMAGES
@@ -301,6 +341,7 @@ def prepare_canvas(config,base,folder):
     px,py=(nw-fw)//2,(nh-fh)//2
     prepared={}
     for key,label in (('canvas_id','canvas'),('mask_id','mask')):
+        if key=='mask_id' and o.get('auto_mask')=='sam3':continue
         source=base/'blobs'/mapping[o[key]]['blob']
         video=source.suffix.lower() not in IMAGES
         extension='.mp4' if video else '.png'
@@ -310,10 +351,20 @@ def prepare_canvas(config,base,folder):
         vf=prefix+f',scale={fw}:{fh}:force_original_aspect_ratio=increase:flags={flags},crop={fw}:{fh},pad={nw}:{nh}:{px}:{py}:color=black,setsar=1'
         if label=='mask':vf+=',format=gray'
         args=['ffmpeg','-nostdin','-v','error','-y','-threads','1','-filter_threads','1','-i',str(source),'-map','0:v:0','-an','-vf',vf]
-        if video:args+=['-r','24','-frames:v',str(config['frames']),'-c:v','libx264','-threads','1','-preset','veryfast','-crf','0','-pix_fmt','yuv420p']
+        if video:
+            args[-1]+=',tpad=stop_mode=clone:stop_duration=1'
+            args+=['-r','24','-frames:v',str(config['frames']),'-c:v','libx264','-threads','1','-preset','veryfast','-crf','0','-pix_fmt','yuv420p']
         else:args+=['-frames:v','1']
         subprocess.run(args+[str(pending)],check=True)
         os.replace(pending,output);prepared[key]=str(output)
+    if o.get('auto_mask')=='sam3':
+        m=config['machine'];mask=folder/('mask.prepared.png' if Path(prepared['canvas_id']).suffix=='.png' else 'mask.prepared.mp4')
+        sam_model=model('sam3.1_multiplex_fp16.safetensors',m)
+        args=[m['vlm_python'],str(Path(__file__).with_name('sam3_mask.py')),'--source',prepared['canvas_id'],'--output',str(mask),
+              '--comfy-root',m['comfy_root'],'--model',sam_model,'--prompt',o.get('mask_prompt','face'),'--threshold',str(o.get('sam3_threshold',.5)),
+              '--chunk-frames',str(o.get('mask_chunk_frames',120)),'--grow',str(o.get('mask_grow',16)),'--shrink',str(o.get('mask_shrink',12))]
+        print('Generating face mask with SAM3.1 before loading H3',flush=True)
+        tracked_process(args,folder);prepared['mask_id']=str(mask)
     config['_prepared_media']=prepared
     print('Canvas/mask share cover crop '+str(fw)+'x'+str(fh)+' and padding '+str(px)+','+str(py),flush=True)
 
@@ -321,17 +372,13 @@ def prepare_canvas(config,base,folder):
 def main():
     import argparse
     from long_render import atomic_json
-    from agent import process_stamp
     parser=argparse.ArgumentParser();parser.add_argument('config',type=Path);parser.add_argument('base',type=Path);parser.add_argument('folder',type=Path)
     args=parser.parse_args();config=json.loads(args.config.read_text(encoding='utf-8'))
     prepare_canvas(config,args.base,args.folder)
     command_line,pending=command(config,args.base,args.folder)
     if pending.exists():os.replace(pending,pending.with_name('uncommitted.'+str(os.getpid())+'.'+pending.name))
     print(json.dumps(command_line,ensure_ascii=False),flush=True)
-    with subprocess.Popen(command_line) as child:
-        atomic_json(args.folder/'native-child.json',{'pid':child.pid,'pid_stamp':process_stamp(child.pid)})
-        code=child.wait()
-        if code:raise subprocess.CalledProcessError(code,command_line)
+    tracked_process(command_line,args.folder)
     output=finish(config,args.folder,pending)
     with output.open('rb') as stream:checksum=hashlib.file_digest(stream,'sha256').hexdigest()
     atomic_json(args.folder/'native-state.json',{'sha256':checksum,'bytes':output.stat().st_size})

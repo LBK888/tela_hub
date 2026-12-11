@@ -153,3 +153,9 @@ MODELS = {'fl2va_nvfp4': {'name': 'minimax-h3-fl2va-nvfp4.safetensors',
                 'revision': '4b53a35191437de05370da548e59aeabe2a5a09a',
                 'bytes': 20970379616,
                 'sha256': 'e889202c41dafb67b10d67b97f0d8541508036a6090af23425a5c2615d03c47a'}}
+
+
+# Explicit Sulphur policy never falls back to a lower precision base.
+MODELS['sulphur']={'name':'Sulphur3_10ErosMax_SingularityV2_TriPRISM_TurboFusion_realism_int8_convrot.safetensors','category':'diffusion_models'}
+
+MODELS['sam3']={'name':'sam3.1_multiplex_fp16.safetensors','category':'checkpoints','repo':'Comfy-Org/sam3.1','file':'checkpoints/sam3.1_multiplex_fp16.safetensors','revision':'7bb8374780a725b4353ed31f3a9395c9742b5621','bytes':1745546848,'sha256':'9ba99c92703c2e8b4f47de2d34a539bb8e18923049e238b780d70dbe6368eb03'}

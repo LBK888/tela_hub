@@ -58,6 +58,7 @@ class Service:
             'assets.scan': lambda: h.import_folder(a.get('root') or h.machine('local')['root']),
             'assets.edit': lambda: h.asset_edit(a['id'], a['revision'], a['description'], a.get('scene', '')),
             'assets.rename': lambda: h.asset_rename(a['id'], a['revision'], a['name']),
+            'assets.delete': lambda: h.asset_delete(a['id'],a['revision']),
             'assets.plan_missing_prompts': lambda: h.plan_missing_prompts(a),
             'batches.list': h.batches,
             'batches.plan': lambda: h.plan(a),
@@ -71,6 +72,7 @@ class Service:
             'jobs.edit': lambda: h.job_edit(a['id'], a['revision'], a.get('prompt'), a.get('seed'), a.get('shots')),
             'jobs.retry': lambda: h.retry(a['id']),
             'jobs.import_refmod': lambda: h.import_refmod(a['id'], a.get('name')),
+            'jobs.import_result': lambda: h.import_result(a['id'],a['name'],a.get('category'),a.get('artifact')),
             'jobs.logs': lambda: h.logs(a['id'], a.get('offset', 0)),
             'jobs.results': lambda: {'job': h.job(a['id']), 'files': [
                 str(path) for name in NAMES

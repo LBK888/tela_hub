@@ -87,6 +87,7 @@ def parser():
             check = sub.add_parser('check'); check.add_argument('id')
             pause = sub.add_parser('pause'); pause.add_argument('id'); pause.add_argument('--resume', action='store_true')
         if family == 'assets':
+            remove=sub.add_parser('delete');remove.add_argument('id');remove.add_argument('--revision',type=int,required=True)
             rename=sub.add_parser('rename');rename.add_argument('id');rename.add_argument('--revision',type=int,required=True);rename.add_argument('--name',required=True)
             fill = sub.add_parser('fill-prompts', help='Create drafts for all missing character/scene prompts')
             fill.add_argument('--machine', required=True); fill.add_argument('--cpu', action='store_true')
@@ -102,6 +103,7 @@ def parser():
                 sub.add_parser(name).add_argument('id')
             sub.add_parser('reorder').add_argument('ids', nargs='+')
         if family == 'jobs':
+            result=sub.add_parser('import-result');result.add_argument('id');result.add_argument('--name',required=True);result.add_argument('--category');result.add_argument('--artifact')
             register=sub.add_parser('import-refmod');register.add_argument('id');register.add_argument('--name')
             for name in ('get', 'retry', 'results'):
                 sub.add_parser(name).add_argument('id')
@@ -157,8 +159,11 @@ def main():
                 elif args.action == 'import-refmod':
                     op='jobs.import_refmod'
                     if args.name is not None:payload['name']=args.name
+                elif args.action == 'import-result':
+                    op='jobs.import_result';payload.update(name=args.name,category=args.category,artifact=args.artifact)
                 elif args.action == 'rename':
                     payload.update(name=args.name,revision=args.revision)
+                elif args.action == 'delete' and args.command=='assets':payload['revision']=args.revision
                 elif args.action == 'clear-completed':
                     op = 'batches.clear_completed'
                 elif args.action == 'import':

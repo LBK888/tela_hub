@@ -22,7 +22,7 @@ TASKS = {
  'refmod_render':task('RefMod Render（套用已烘焙的參考生成）',9),
  'storyboard':task('Storyboard（依有序分鏡與提示詞生成）',9,help='選項的 shots 是官方分鏡陣列；素材路徑使用 asset:素材ID。'),
  'inpaint':task('Inpainting（用遮罩局部重繪圖片或影片）',10,help='白色區域重繪、黑色保留；必須指定 canvas_id、mask_id。',defaults={'denoise':1}),
- 'facefix':task('FaceFix（依臉部遮罩重繪並貼回影片）',10,help='需要臉部遮罩，不會自動偵測人臉。',defaults={'denoise':.65}),
+ 'facefix':task('FaceFix（自動追蹤臉部並局部修復）',10,help='可用 SAM3.1 依文字自動偵測、追蹤臉部並產生遮罩，或選擇手動 mask。預設保留原影片音訊；未偵測到臉會停止，不會改成全畫面重繪。',defaults={'denoise':.5,'auto_mask':'sam3','audio':'forced'}),
  'flow_sampler':task('Flow Samplers（使用指定採樣器生成）',11,defaults={'sampler':'euler'}),
  'anyflow_video':task('AnyFlow 2.0（用匹配蒸餾權重快速生成影片）',12,profile='anyflow',minimum='0.5.6',defaults={'steps':4,'cfg':1,'sampler':'euler','shift':'12/3'}),
  'upscale':task('Upscale（用 RelayVSR／SeedVR2 放大圖片或影片）',0,defaults={'upscaler':'relayvsr'},minimum='0.5.19'),
@@ -61,7 +61,7 @@ FORMS = {
  'refmod_render':dict(fields=['resolution','seed','duration','audio','prompt','advanced','refmods'],roles={'image':PICTURES,'source':VIDEOS,'voice':VOICES}),
  'storyboard':dict(fields=['resolution','seed','advanced','shots'],roles={'image':PICTURES,'source':VIDEOS,'voice':VOICES}),
  'inpaint':dict(fields=['resolution','seed','audio','prompt','advanced','canvas'],roles={'image':PICTURES,'voice':VOICES}),
- 'facefix':dict(fields=['resolution','seed','audio','prompt','advanced','canvas'],roles={'image':PICTURES,'voice':VOICES}),
+ 'facefix':dict(fields=['resolution','seed','audio','prompt','advanced','face_mask'],canvas_role='source',roles={'image':role('ref_pics,ref_char','臉部／身份圖片參考（可選）'),'source':role('ref_vids','要修復的參考影片（必選一部）',0,1),'voice':VOICES}),
  'flow_sampler':dict(roles={'image':PICTURES,'source':VIDEOS,'voice':VOICES}),
  'anyflow_video':dict(roles={'image':PICTURES,'source':VIDEOS,'voice':VOICES}),
  'upscale':dict(fields=['advanced'],roles={'image':role('ref_pics,ref_char','待放大的圖片（與影片擇一）',0,1),'source':role('ref_vids','待放大的影片（與圖片擇一）',0,1)}),
@@ -71,6 +71,7 @@ for kind, form in FORMS.items():
     TASKS[kind]['form'].update(form)
 TASKS['refmod_build']['help']='圖片、影片或聲音至少選一項，烘焙為可重用的 RefMod；合計最多256個素材。'
 TASKS['upscale']['help']='選擇一張圖片或一部影片，依倍率放大；保留來源影格率與音軌。'
+for kind in ('viggle_swap','viggle_edit'):TASKS[kind]['help']='Viggle Remake 為獨立模型架構，需要專用權重，無法以 Sulphur 直接替代；Video VAE 編解碼仍共用 INT8 權重。一般換角請選 Character Swap。'
 TASKS['storyboard']['help']='逐鏡指定完整提示詞、長度與素材；共用參考素材可在下方選取。'
 TASKS['keyframe_video']['help']='首幀與尾幀分別多選，依首幀 × 尾幀建立任務；只選一側時，每張各生成一部。可用同圖作循環。'
 TASKS['reference_video']['help']='一般圖片動畫，生成音訊適合環境音、動作音效或配樂；也可鎖定既有音檔。每張圖片 × 每個聲音分別生成。'

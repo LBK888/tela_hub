@@ -86,6 +86,8 @@ class Hub:
             if 'dispatched' not in {r['name'] for r in db.execute('PRAGMA table_info(jobs)')}:
                 db.execute('ALTER TABLE jobs ADD COLUMN dispatched INTEGER DEFAULT 0')
                 db.execute('UPDATE jobs SET dispatched=1 WHERE status NOT IN ("draft","queued")')
+            if 'deleted' not in {r['name'] for r in db.execute('PRAGMA table_info(assets)')}:
+                db.execute('ALTER TABLE assets ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0')
             if not db.execute('SELECT 1 FROM settings WHERE key="token"').fetchone():
                 db.execute('INSERT INTO settings VALUES (?,?)', ('token', secrets.token_urlsafe(32)))
 
@@ -191,11 +193,13 @@ class Hub:
             return side.read_text(encoding='utf-8-sig').strip() if side.is_file() else ''
         key = identifier()
         with self.db(True) as db:
-            old = db.execute('SELECT id FROM assets WHERE category=? AND blob=?', (category, blob)).fetchone()
+            old = db.execute('SELECT id,deleted FROM assets WHERE category=? AND blob=?', (category, blob)).fetchone()
             if old:
-                return self.asset(old['id'])
-            db.execute('INSERT INTO assets(id,category,name,blob,original,info,description,scene,created) VALUES(?,?,?,?,?,?,?,?,?)',
-                       (key, category, name, blob, original or str(path), encode(info), sidecar('description'), sidecar('scene'), time.time()))
+                if old['deleted']:db.execute('UPDATE assets SET deleted=0,name=?,revision=revision+1 WHERE id=?',(name,old['id']))
+                key=old['id']
+            else:
+                db.execute('INSERT INTO assets(id,category,name,blob,original,info,description,scene,created) VALUES(?,?,?,?,?,?,?,?,?)',
+                           (key, category, name, blob, original or str(path), encode(info), sidecar('description'), sidecar('scene'), time.time()))
         return self.asset(key)
 
     def asset_rename(self, key, revision, name):
@@ -206,9 +210,17 @@ class Hub:
         suffix=Path(asset['blob']).suffix
         if not name.lower().endswith(suffix):name+=suffix
         with self.db(True) as db:
-            if not db.execute('UPDATE assets SET name=?,revision=revision+1 WHERE id=? AND revision=?',(name,key,int(revision))).rowcount:
+            if not db.execute('UPDATE assets SET name=?,revision=revision+1 WHERE id=? AND revision=? AND deleted=0',(name,key,int(revision))).rowcount:
                 raise ValueError('Asset changed; reload before renaming')
         return self.asset(key)
+
+    def asset_delete(self,key,revision):
+        # Keep the blob and snapshot metadata for queued jobs and past previews.
+        # Importing the same file again restores this library entry.
+        with self.db(True) as db:
+            if not db.execute('UPDATE assets SET deleted=1,revision=revision+1 WHERE id=? AND revision=? AND deleted=0',(key,int(revision))).rowcount:
+                raise ValueError('Asset changed or was removed; reload before deleting')
+        return {'id':key,'deleted':True,'job_files_preserved':True}
 
     def import_refmod(self, key, name=None, snapshot=None):
         """Register a verified baked result; the library copy survives job cleanup."""
@@ -232,6 +244,29 @@ class Hub:
         if snapshot is None:self.update_job(key,job['status'],remote,job.get('error'))
         return asset
 
+    def import_result(self,key,name,category=None,artifact=None):
+        from .artifacts import result_path,verified
+        job=self.job(key);remote=job.get('remote') or {}
+        artifact=artifact or 'output.'+job['config'].get('output_ext','mp4')
+        choices={'.png':('ref_pics','ref_char','ref_masks'),'.mp4':('ref_vids','ref_masks'),'.wav':('ref_voice',),'.safetensors':('ref_mods',)}
+        categories=choices.get(Path(artifact).suffix,())
+        category=category or next(iter(categories),None)
+        if category not in categories:raise ValueError('Invalid asset category for this output')
+        metadata=remote.get('files',{}).get(artifact)
+        path=result_path(self.data,key,artifact)
+        if job['status'] not in END or not metadata or not verified(path,metadata):
+            raise ValueError('Only a verified, collected final output can be added to the library')
+        label=str(name).strip()
+        if not label or len(label)>180 or any(c in label for c in '<>:"/\\|?*') or any(ord(c)<32 for c in label):raise ValueError('Invalid asset name')
+        suffix=Path(artifact).suffix
+        if not label.lower().endswith(suffix):label+=suffix
+        asset=self.asset_import(path,category,label)
+        if asset['name']!=label:asset=self.asset_rename(asset['id'],asset['revision'],label)
+        remote=dict(remote,result_assets=dict(remote.get('result_assets',{}),**{artifact:asset['id']}))
+        if category=='ref_mods':remote['refmod_asset_id']=asset['id']
+        self.update_job(key,job['status'],remote,job.get('error'))
+        return asset
+
     def import_folder(self, root):
         result = []
         for category, extensions in CATEGORIES.items():
@@ -250,11 +285,11 @@ class Hub:
 
     def assets(self, category=None):
         with self.db() as db:
-            return [self.asset_row(r) for r in db.execute('SELECT * FROM assets WHERE (? IS NULL OR category=?) ORDER BY category,name', (category, category))]
+            return [self.asset_row(r) for r in db.execute('SELECT * FROM assets WHERE deleted=0 AND (? IS NULL OR category=?) ORDER BY category,name', (category, category))]
 
     def asset_counts(self):
         with self.db() as db:
-            return dict.fromkeys(CATEGORIES, 0) | {r['category']: r['n'] for r in db.execute('SELECT category,COUNT(*) n FROM assets GROUP BY category')}
+            return dict.fromkeys(CATEGORIES, 0) | {r['category']: r['n'] for r in db.execute('SELECT category,COUNT(*) n FROM assets WHERE deleted=0 GROUP BY category')}
 
     def asset(self, key):
         with self.db() as db:
@@ -263,7 +298,7 @@ class Hub:
 
     def asset_edit(self, key, revision, description, scene):
         with self.db(True) as db:
-            updated = db.execute('UPDATE assets SET description=?,scene=?,revision=revision+1 WHERE id=? AND revision=?',
+            updated = db.execute('UPDATE assets SET description=?,scene=?,revision=revision+1 WHERE id=? AND revision=? AND deleted=0',
                                  (description, scene, key, int(revision))).rowcount
             if not updated:
                 raise ValueError('Asset was modified; reload before saving')
@@ -279,6 +314,7 @@ class Hub:
         from .transport import freeze_bundle
         machine['bundle'] = freeze_bundle(self.data)
         images = [self.asset(i) for i in dict.fromkeys(request.get('images', []))]
+        if any(a.get('deleted') for a in images):raise ValueError('An image was removed from the library; reimport it before creating a new task')
         category = 'ref_char' if kind in ('swap', 'character_prompt') else 'ref_pics'
         if not images or any(a['category'] != category for a in images):
             raise ValueError(f'Select images from {category}')
@@ -294,6 +330,7 @@ class Hub:
                             cpu=bool(request.get('cpu')), missing_only=missing_only)]
         else:
             sources = [self.asset(i) for i in dict.fromkeys(request.get('sources', []))]
+            if any(a.get('deleted') for a in sources):raise ValueError('A source was removed from the library; reimport it before creating a new task')
             source_category = 'ref_voice' if kind == 'lip' else 'ref_vids'
             if not sources or any(s['category'] != source_category for s in sources):
                 raise ValueError(f'Select sources from {source_category}')
@@ -384,6 +421,9 @@ class Hub:
         images=[self.asset(x) for x in dict.fromkeys(request.get('images',[]))]
         sources=[self.asset(x) for x in dict.fromkeys(request.get('sources',[]))]
         voices=[self.asset(x) for x in dict.fromkeys(request.get('voices',[]))]
+        if definition.get('form',{}).get('canvas_role')=='source' and sources:
+            if options.get('canvas_id') and options['canvas_id']!=sources[0]['id']:raise ValueError('Canvas and selected target video must match')
+            options['canvas_id']=sources[0]['id']
         if any(x['category'] not in ('ref_char','ref_pics') for x in images):raise ValueError('Image references must be character/scene images')
         if any(x['category']!='ref_vids' for x in sources) or any(x['category']!='ref_voice' for x in voices):raise ValueError('Invalid reference category')
         extra_ids=[]
@@ -399,6 +439,7 @@ class Hub:
                 for x in value.values():shot_ids(x)
         shot_ids(options.get('shots',[]))
         extras=[self.asset(x) for x in dict.fromkeys(extra_ids)]
+        if any(a.get('deleted') for a in images+sources+voices+extras):raise ValueError('A selected asset was removed from the library; reimport it before creating a new task')
         for field in ('first_frame_id','last_frame_id'):
             if options.get(field) and self.asset(options[field])['category'] not in ('ref_char','ref_pics'):raise ValueError('Keyframes must be images')
         if options.get('mask_id') and self.asset(options['mask_id'])['category']!='ref_masks':raise ValueError('Import masks under ref_masks')
@@ -407,6 +448,9 @@ class Hub:
         output=definition['output']
         canvas=self.asset(options['canvas_id']) if options.get('canvas_id') else None
         if kind in ('inpaint','facefix') and canvas and canvas['category'] in ('ref_pics','ref_char'):output='png'
+        if kind in ('inpaint','facefix') and output=='png':options.pop('audio',None)
+        if kind=='facefix' and canvas and options.get('audio')=='forced' and not any(s.get('codec_type')=='audio' for s in canvas['info'].get('streams',[])):
+            options['audio']='none'
         if kind=='upscale':output='mp4' if sources else 'png'
         seconds=request.get('seconds',definition.get('form',{}).get('seconds',5))
         if canvas and canvas['category']=='ref_vids' and not request.get('frames') and 'seconds' not in request:
@@ -439,7 +483,8 @@ class Hub:
                 shot['prompt']=fill_prompt(shot['prompt'])
                 shot.setdefault('seed',(seed+index)%(2**32))
         asset_map={x['id']:dict(self.snapshot(x),category=x['category']) for x in images+sources+voices+extras}
-        refs=[dict(self.snapshot(x),size='0.92mp' if x in images else '0.28mp' if x in sources else None) for x in images+sources+voices]
+        reference_sources=[] if definition.get('form',{}).get('canvas_role')=='source' else sources
+        refs=[dict(self.snapshot(x),size='0.92mp' if x in images else '0.28mp' if x in sources else None) for x in images+reference_sources+voices]
         base=dict(kind=kind,adapter='native',machine=machine,images=[self.snapshot(x) for x in images],
                   refs=refs,asset_map=asset_map,options=options,prompt=text,seed=seed,frames=frames,
                   output_ext=output,size='x'.join(map(str,geo['native'])),final_size='x'.join(map(str,geo['final'])),
@@ -530,6 +575,15 @@ class Hub:
         item = dict(row)
         item['config'] = json.loads(item['config'])
         item['remote'] = json.loads(item['remote']) if item['remote'] else None
+        remote=item['remote'] or {};elapsed=remote.get('elapsed_seconds');estimated=False
+        if elapsed is None and item['status'] in END:
+            stamp=str(remote.get('child_pid_stamp',''))
+            if stamp.isdigit() and int(stamp)>10**16:
+                elapsed=max(0,float(remote.get('updated',item['updated']))-(int(stamp)/10_000_000-11644473600))
+            else:
+                elapsed=max(0,float(remote.get('updated',item['updated']))-item['created']);estimated=True
+        item['elapsed_seconds']=round(float(elapsed),2) if elapsed is not None else None
+        item['elapsed_estimated']=estimated or remote.get('elapsed_estimated',False)
         return item
 
     def job(self, key):
@@ -679,6 +733,7 @@ class Hub:
         row = db.execute('SELECT * FROM assets WHERE id=?', (item['id'],)).fetchone()
         if not row:
             return False
+        if row['deleted']:return True
         required = ['description'] + (['scene'] if row['category'] == 'ref_pics' else [])
         if missing_only:
             # The transaction protects a field-level compare-and-set. Editing a

@@ -38,11 +38,15 @@ def blackwell():
 def specifications(machine, ids=None):
     quant = 'nvfp4' if blackwell() else 'int4'
     selected = ids or [key for key in MODELS if not key.endswith(('_nvfp4', '_int4','_int8'))]
+    if not ids and machine.get('model_policy'):
+        selected=[x for x in selected if x not in ('fl2va','ref2va_base','pi_base','image','video_vae_decode','image_vae')]
+    elif not ids:selected=[x for x in selected if x!='sulphur']
     result = []
     for key in dict.fromkeys(selected):
         if key not in MODELS:
             raise ValueError('Unknown model: ' + key)
         entry = dict(MODELS[key])
+        if key=='video_vae' and machine.get('model_policy'):entry=dict(MODELS['video_vae_decode'])
         if entry.get('variant'):
             entry.update(MODELS[entry['variant'][quant]])
         entry['id'] = key
@@ -219,7 +223,7 @@ def _publish(item):
 
 def profiles(machine):
     root = model_root(machine)
-    entries = {x['id']: x for x in specifications(machine)}
+    entries = {x['id']: x for x in specifications(machine,list(MODELS))}
     path = lambda key: str(root / entries[key]['category'] / entries[key]['name'])
     result = dict(machine.get('model_profiles', {}))
     for name, keys in {'image': ('image',), 'fl2va': ('fl2va',), 'viggle_swap': ('viggle_swap',),
@@ -235,6 +239,13 @@ def profiles(machine):
             if name == 'anyflow':
                 settings.setdefault('lora', [path('anyflow_ref') + ':1:branch'])
             result[name] = settings
+    if machine.get('model_policy'):
+        policy=machine['model_policy'];checkpoint=policy.get('checkpoint',MODELS['sulphur']['name'])
+        for name in ('image','fl2va','pi','anyflow'):
+            settings=dict(result.get(name,{}));settings['checkpoint']=checkpoint
+            settings['video_vae']=policy.get('video_vae',MODELS['video_vae_decode']['name']);settings['video_vae_decode']=settings['video_vae']
+            if name in ('image','fl2va'):settings.update(steps=8,cfg=1,sampler='euler',shift='12/3',lora=['none'])
+            result[name]=settings
     return result
 
 

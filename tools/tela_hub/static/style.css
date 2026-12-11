@@ -17,3 +17,9 @@
 .form-grid:has(>.field:only-child){grid-template-columns:1fr}
 
 #dialog[data-preview="true"] #dialog-body video{display:block;width:auto;max-width:100%;max-height:min(720px,70vh);object-fit:contain;margin:auto}#new-task:disabled{opacity:.4;cursor:default}
+
+.asset-drop{border:1px dashed #555;border-radius:12px;padding:22px;margin-bottom:18px}.asset-drop strong,.asset-drop small{display:block}.asset-drop small{margin-top:8px;color:var(--muted)}.asset-drop.dragging{border-color:#fff;background:#222}.elapsed{display:block;margin-top:5px;color:#bbb}
+
+.preview .help{overflow-wrap:anywhere}
+
+.pagination{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:16px 0}.pagination button.active{background:#fff;color:#000}.pagination small{margin-left:auto}

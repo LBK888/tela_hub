@@ -33,17 +33,18 @@ selection, with no autoplay or eager audio downloads.
 ## Model configuration
 
 Use **Machines → Check and Install Models** to inspect and install dedicated
-weights. A Ref2VA checkpoint cannot substitute for an
-H3-Image, FL2VA or Viggle checkpoint. Dedicated distillers should not be stacked
-on an already fused turbo checkpoint without checking model compatibility.
+weights. This installation uses the supplied Sulphur INT8 model for standard
+H3 video and single-frame generation, including first/last-frame conditioning.
+Viggle Remake has a different architecture and keeps its dedicated checkpoint.
+No additional LightX2V/Turbo Fusion LoRA is stacked on the fused Sulphur model.
 
 Use per-task **Native options** or machine **Model profiles**, for example:
 
 ```json
 {
-  "image": {"checkpoint": "minimax_h3_image_pruned_int8_convrot.safetensors", "image_vae": "auto"},
-  "fl2va": {"checkpoint": "minimax_h3_fl2va_pruned_int8_convrot.safetensors"},
-  "pi": {"checkpoint": "minimax_h3_fl2va_pruned_int8_convrot.safetensors", "dwd_adapter": "pi_h3_1_5_4step_dwd_adapter_int8_convrot.safetensors"},
+  "image": {"checkpoint": "Sulphur3_10ErosMax_SingularityV2_TriPRISM_TurboFusion_realism_int8_convrot.safetensors", "image_vae": "none"},
+  "fl2va": {"checkpoint": "Sulphur3_10ErosMax_SingularityV2_TriPRISM_TurboFusion_realism_int8_convrot.safetensors"},
+  "pi": {"checkpoint": "Sulphur3_10ErosMax_SingularityV2_TriPRISM_TurboFusion_realism_int8_convrot.safetensors", "dwd_adapter": "pi_h3_1_5_4step_dwd_adapter_int8_convrot.safetensors"},
   "viggle_swap": {"checkpoint": "viggle_remake_swap_pruned_int8_convrot.safetensors"},
   "viggle_edit": {"checkpoint": "viggle_remake_edit_pruned_int8_convrot.safetensors"}
 }
@@ -55,6 +56,10 @@ name rather than silently using an unrelated checkpoint. Hub does not download
 large model weights without a separate explicit action.
 
 Precedence is catalog defaults, then machine profile, then explicit task options.
+An enabled machine `model_policy` finally fixes the standard H3 checkpoint and
+both Video VAE paths to the selected weights (Sulphur and the same INT8 VAE here);
+it removes additional LightX2V/Turbo Fusion adapters. AnyFlow and pi retain their
+necessary specialized adapters.
 The merged configuration is validated and frozen before dispatch. A locked audio
 track is sent exactly once. AnyFlow loads one matching adapter without also
 loading the preset copy. Inapplicable parameters fail before dispatch. Storyboard
@@ -103,3 +108,16 @@ Validation includes task/media contracts, direct maintenance queues, model resum
 checksums, installed-wheel operation and real GPU outputs on an RTX 5090 with Tela
 0.5.19. This does not claim equivalent quality across samplers or successful
 benchmarking on every machine; GB10 active workloads keep their frozen versions.
+
+
+## Automatic face masks and output reuse
+
+FaceFix defaults to SAM3.1 automatic face tracking and source audio preservation.
+A manual mask remains available. Silent canvases stay silent; still canvases do
+not expose audio settings. The SAM3 worker imports the target machine's existing
+ComfyUI core nodes in a separate process, releases its GPU memory, then runs Tela.
+
+All committed images, videos, audio and RefMods can be named and copied into the
+asset library using `jobs.import_result`. Their archived results stay unchanged.
+New job responses include `elapsed_seconds` and `elapsed_estimated`; UI displays
+the same fields. Assets can be uploaded through either file selection or drag/drop.

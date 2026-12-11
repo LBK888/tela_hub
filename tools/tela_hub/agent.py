@@ -316,6 +316,7 @@ def worker(base, job):
     gpu_lock = Path.home() / '.cache' / 'tela' / 'batch-gpu0.lock'
     descriptor = None
     tree = ProcessTree()
+    run_start=None;elapsed_before=float(state.get('elapsed_seconds',0))
     try:
         machine = config['machine']
         # Own GPU lease for render. VLM writer owns that same lease itself.
@@ -406,6 +407,7 @@ def worker(base, job):
         # Keep child stdout separate. Multiple Windows append handles must not
         # race while mirroring the native log into the durable aggregate.
         with open(folder / 'runner.log', 'ab', buffering=0) as stream:
+            run_start=time.monotonic();state['execution_started']=time.time()
             child = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=stream, stderr=stream,
                                      env=env, start_new_session=os.name != 'nt')
             tree.attach(child)
@@ -417,6 +419,7 @@ def worker(base, job):
                     raise InterruptedError('Cancelled by user')
                 mirror_native(folder, log, state.setdefault('native_cursors', {}))
                 state.update(updated=time.time(), progress=progress(folder))
+                state['elapsed_seconds']=elapsed_before+time.monotonic()-run_start
                 atomic(folder / 'status.json', state)
                 time.sleep(2)
             if child.returncode:
@@ -469,6 +472,7 @@ def worker(base, job):
             traceback.print_exc(file=stream)
         state.update(status='failed', error=str(exc), updated=time.time())
     finally:
+        if run_start is not None:state['elapsed_seconds']=round(elapsed_before+time.monotonic()-run_start,3)
         tree.close()
         mirror_native(folder, log, state.setdefault('native_cursors', {}), drain=True)
         if descriptor is not None:
@@ -508,8 +512,23 @@ def linked(path):
         return False
 
 
+def legacy_elapsed(status):
+    if not status or status.get('status') not in TERMINAL:return None
+    if status.get('elapsed_seconds') is not None:return status['elapsed_seconds']
+    stamp=str(status.get('child_pid_stamp',''));started=None
+    if os.name=='nt' and stamp.isdigit():started=int(stamp)/10_000_000-11644473600
+    elif os.name!='nt' and ':' in stamp:
+        boot,ticks=stamp.rsplit(':',1)
+        if boot==Path('/proc/sys/kernel/random/boot_id').read_text().strip() and ticks.isdigit():
+            boot_time=next(int(line.split()[1]) for line in Path('/proc/stat').read_text().splitlines() if line.startswith('btime '))
+            started=boot_time+int(ticks)/os.sysconf('SC_CLK_TCK')
+    return max(0,status['updated']-started) if started is not None else None
+
+
 def rpc(base, request):
     action = request['action']
+    if action == 'timings':
+        return {key:legacy_elapsed(read(base/'jobs'/safe_id(key)/'status.json')) for key in request['ids']}
     if action == 'maintenance_prepare':
         import maintenance
         return maintenance.prepare(request['kind'],request['machine'],request.get('options',{}),request.get('hub_home'))
@@ -593,6 +612,8 @@ def rpc(base, request):
     if action == 'snapshot':
         if not status:
             return {'status': 'missing'}
+        timing=legacy_elapsed(status)
+        if timing is not None and 'elapsed_seconds' not in status:status=dict(status,elapsed_seconds=timing)
         if not owns_process(status) and not owns_process(status,'child_pid') and owns_process(native_owner):
             status=dict(status,status='orphaned',error='Native process is alive; retaining machine slot')
         elif status['status'] not in TERMINAL and not owns_process(status):

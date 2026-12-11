@@ -121,7 +121,7 @@ Hub 的描述儲存在 SQLite；匯入時讀取既有 `.description.txt`／`.sce
 
 API 入口是 `POST /api/call`，格式 `{"op":"batches.plan","args":{...}}`。與 CLI 共用 `service.py`，不會另開第二個 scheduler。預設 JSON 回應，失敗 exit 1、錯誤 JSON 寫到 stderr；logs --follow 為文字串流，Ctrl+C 只停止觀看。
 
-可用 operations：`state`、`machines.list/save/check/pause`、`assets.list/get/import/scan/edit/plan_missing_prompts`、`batches.list/plan/get/enqueue/reorder/cancel/delete`、`jobs.get/edit/retry/logs/results`、`autostart`。`assets.plan_missing_prompts` 接受 machine（可選 cpu），回傳按角色／場景分組的補缺草稿。所有修改的 asset/job 請傳目前 revision，避免覆寫別人的修改。`batches.reorder` 需傳所有未隱藏 batch ID 的完整順序，執行中組保持優先直到整組完成。
+可用 operations：`state`、`machines.list/save/check/pause`、`assets.list/get/import/scan/edit/rename/delete/plan_missing_prompts`、`batches.list/plan/get/enqueue/reorder/cancel/delete`、`jobs.get/edit/retry/logs/results/import_result/import_refmod`、`autostart`。`assets.plan_missing_prompts` 接受 machine（可選 cpu），回傳按角色／場景分組的補缺草稿。所有修改的 asset/job 請傳目前 revision，避免覆寫別人的修改。`batches.reorder` 需傳所有未隱藏 batch ID 的完整順序，執行中組保持優先直到整組完成。
 
 「機器設定」提供「安裝 Tela」、「更新 Tela」、「檢查與安裝模型」及「更新 Tela Hub」，先檢查並確認確切版本或模型清單，按下確認即直接排入該機器佇列，不建立草稿。模型權重需另外準備；專用模型缺少時會明確報錯。安裝、升級、ARM64 原始碼建置與遠端檔案清理規則見 [MAINTENANCE.md](MAINTENANCE.md)。
 
@@ -191,3 +191,49 @@ tela-hub assets rename ASSET_ID --revision 1 --name "紅外套角色 v2"
 ```
 
 首尾幀的 CLI 批次選項是 `options.first_frame_ids`、`options.last_frame_ids`（素材 ID 陣列）；舊的單張 `first_frame_id`、`last_frame_id` 仍可使用，每側請擇一格式。
+
+
+## 成品入庫、執行耗時與拖曳匯入（0.4）
+
+- 每項成品與執行紀錄會顯示耗時秒數。新工作計算實際執行時間，包含 SAM3 前處理、生成及比較影片，不含排程等待；續跑會累計執行時間。能從舊程序時間戳還原的歷史工作顯示實際耗時，其餘會明確標為估計值（可能含等待）。
+- 在「素材與提示詞」切換到目標分類後，可拖曳多個檔案到頁面加入。匯入按鈕仍可使用，匯入中的檔案數量會顯示在拖曳區。
+- 已完成成品下方的「改名並加入素材庫」支援圖片、影片、音訊及 RefMod。圖片可選場景／人物圖、角色圖或遮罩分類；素材庫保留獨立副本，清除工作紀錄不影響已匯入素材，results 原始成品也保持原檔名。相同內容在同分類會重用同一筆素材。
+
+```powershell
+tela-hub jobs import-result JOB_ID --name "新場景" --category ref_pics
+tela-hub jobs import-result JOB_ID --name "短片範例" --category ref_vids
+tela-hub jobs get JOB_ID
+```
+
+## SAM3.1 自動 FaceFix
+
+1. 選 FaceFix，在「臉部／身份圖片參考」勾選參考圖，在「要修復的參考影片」勾選一部影片。可先預覽，再勾選素材。
+2. 「臉部遮罩來源」預設為 SAM3.1，可直接填 `face`；多人畫面可寫 `face of the woman` 等具體目標。可調整信心門檻，或切換回手動遮罩。
+3. 工作先使用目標機器的 ComfyUI Python 載入 `sam3.1_multiplex_fp16.safetensors`，依文字偵測、追蹤臉部並產生遮罩，再卸載該程序，交由 Tela 局部修復。
+
+實作依附件中的 `SAM3_VideoTrack → SAM3_TrackToMask → 遮罩收縮／擴張 → FaceFix 裁切修復` 流程。影片鏡頭切換會重設追蹤；每次最多處理 120 幀追蹤（可在進階 JSON 設 `mask_chunk_frames`），使用上一批末幀遮罩銜接，避免把整段影片一次載入 RAM。SAM 輸入長邊上限 640，再還原為與生成 Canvas 相同的尺寸和幀率。沒有偵測到臉會停止並留下 log，不會以整張畫面作遮罩。
+
+ComfyUI 需具有核心 `SAM3_VideoTrack`、`SAM3_TrackToMask` 節點及 PyTorch、PyAV、NumPy、OpenCV。權重可透過「檢查與安裝模型」安裝。Hub 本體依然只使用 Python 標準函式庫，不載入 GPU 模型。
+
+進階設定可用 `auto_mask: "sam3"`、`mask_prompt`、`sam3_threshold`、`mask_grow`（預設 16）、`mask_shrink`（預設 12）、`mask_chunk_frames`。手動模式指定 `mask_id`，不可同時要求自動遮罩。
+
+## 本專案的 Sulphur／INT8 模型設定
+
+依本機與 GB10 的 `model_policy`，標準 MiniMax-H3 工作固定使用 `Sulphur3_10ErosMax_SingularityV2_TriPRISM_TurboFusion_realism_int8_convrot.safetensors`。FL2VA、Ref2VA、一般圖像、FaceFix、分鏡、AnyFlow 與 pi-H3 的標準主模型選擇均套用此設定，沒有 NVFP4 主模型自動回退；不額外疊加 LightX2V／Turbo Fusion LoRA。Text encoder 沿用指定 Heretic 模型。
+
+Video VAE 編碼、解碼共用 `minimax_h3_video_vae_int8_convrot.safetensors`，並明確指定 INT8 運算；這也適用於 RefMod 的視覺編碼。Viggle Remake 是獨立架構，仍需專用 checkpoint，介面會清楚說明；其 Video VAE 同樣為 INT8。pi-H3 與 AnyFlow 各自必要的專用 adapter 保留。
+
+舊的執行中任務與其 preset 保持原設定。尚未派送的草稿／排隊工作已改用新設定，prompt 與 seed 保留。舊檔案留作備份，不覆蓋執行中的權重或 worker bundle。
+
+
+## 最近結果分頁與素材刪除
+
+「最近結果」每頁顯示 12 組，可用頁碼或上一頁／下一頁查看全部紀錄。執行中任務與草稿維持原本列表；清除紀錄後頁碼會自動調整。
+
+素材卡片提供「刪除」：從素材庫隱藏這一筆，保留原始檔、共用 blob 與已建立工作的快照，避免破壞排程與過往結果。重新匯入相同檔案可恢復同一筆素材；新建任務不可選用已刪除項目。刪除後尚在執行的 VLM 結果不會把它自動加回素材庫。
+
+```powershell
+tela-hub assets delete ASSET_ID --revision 1
+```
+
+所有用於圖片、影片及手動遮罩的選取區都使用縮圖卡片與預覽按鈕。FaceFix 的圖片區是身份參考，影片區是待修復的目標，目標影片不會同時當成 guide reference 傳給引擎。Inpainting 的原始圖片／影片與遮罩也各有獨立卡片區；每個原始素材／遮罩區只能選一個。FL2VA 首尾幀仍可分別多選。
