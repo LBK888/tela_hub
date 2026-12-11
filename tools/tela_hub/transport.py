@@ -10,6 +10,7 @@ import shlex
 import shutil
 import quiet_process as subprocess
 import sys
+import uuid
 
 from . import agent
 from .artifacts import result_path
@@ -77,11 +78,23 @@ class Transport:
                 target = root / name
                 content = base64.b64decode(raw)
                 if not target.exists() or target.read_bytes() != content:
-                    target.write_bytes(content)
+                    temporary = target.with_name(target.name + '.' + uuid.uuid4().hex + '.tmp')
+                    temporary.write_bytes(content)
+                    os.replace(temporary, target)
         else:
-            script = ('import sys,json,base64,pathlib;d=json.load(sys.stdin);'
-                      'p=pathlib.Path(d["root"]).expanduser()/".hub"/"bin"/d["bundle"];p.mkdir(parents=True,exist_ok=True);'
-                      '[(p/n).write_bytes(base64.b64decode(v)) for n,v in d["files"].items()]')
+            script = '''import sys,json,base64,pathlib,os,uuid
+d=json.load(sys.stdin)
+p=pathlib.Path(d['root']).expanduser()/'.hub'/'bin'/d['bundle']
+p.mkdir(parents=True,exist_ok=True)
+for name,raw in d['files'].items():
+    target=p/name
+    content=base64.b64decode(raw)
+    if target.exists() and target.read_bytes()==content:
+        continue
+    temporary=target.with_name(target.name+'.'+uuid.uuid4().hex+'.tmp')
+    temporary.write_bytes(content)
+    os.replace(temporary,target)
+'''
             command = self.ssh(shlex.join([self.machine['python'], '-c', script]))
             subprocess.run(command, input=json.dumps({'root': self.machine['root'], 'bundle': self.bundle, 'files': payload}).encode(),
                            capture_output=True, check=True, timeout=60)

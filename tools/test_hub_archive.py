@@ -1,6 +1,8 @@
 """Cancellation, artifact migration and durable cleanup regressions."""
 import hashlib
+import io
 import os
+import shlex
 import sys
 from pathlib import Path
 import unittest
@@ -11,6 +13,7 @@ from tela_hub import agent
 from tela_hub.artifacts import result_path, migrate_results
 from tela_hub.dispatch import Dispatcher
 from tela_hub.service import Service
+from tela_hub.transport import Transport, BUNDLE
 
 
 class ArchiveTests(unittest.TestCase):
@@ -146,6 +149,21 @@ class ArchiveTests(unittest.TestCase):
         state=agent.read(folder/'status.json')
         self.assertEqual('cancelled',state['status'])
         self.assertEqual({'output.mp4':self.manifest(raw)},state['files'])
+
+    def test_repeated_remote_deploy_does_not_rewrite_active_bundle_files(self):
+        machine=dict(self.h.machine('local'),transport='ssh',address='user@host',root=str(self.h.data/'remote'))
+        transport=Transport(machine,self.h.data)
+        def run_remote(command,**kwargs):
+            script=shlex.split(command[-1])[-1]
+            with patch('sys.stdin',io.StringIO(kwargs['input'].decode())):
+                exec(script,{})
+        with patch('tela_hub.transport.subprocess.run',side_effect=run_remote):
+            transport.deploy()
+            folder=Path(machine['root'])/'.hub/bin'/transport.bundle
+            for name in BUNDLE:os.utime(folder/name,ns=(1000000000,1000000000))
+            transport.deploy()
+        self.assertTrue(all((folder/name).stat().st_mtime_ns==1000000000 for name in BUNDLE))
+        self.assertEqual([],list(folder.glob('*.tmp')))
 
 
 if __name__=='__main__':unittest.main()
