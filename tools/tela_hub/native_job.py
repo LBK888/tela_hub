@@ -1,6 +1,6 @@
 """Typed native recipes shared by planning, preview and detached execution."""
 from __future__ import annotations
-import json,math,os,re,shutil,struct,sys,hashlib
+import json,math,os,re,shutil,struct,sys,hashlib,copy
 from pathlib import Path
 from fractions import Fraction
 import quiet_process as subprocess
@@ -44,6 +44,27 @@ def merged_options(kind,machine,explicit):
     result.update(machine.get('model_profiles',{}).get(TASKS[kind].get('profile'),{}))
     result.update(explicit)
     return result
+
+
+def expand_requests(request):
+    """Single-subject audio/image tasks expand before prompts and seeds freeze."""
+    if TASKS[request['kind']].get('batch')!='image_voice':
+        yield request
+        return
+    images=list(dict.fromkeys(request.get('images',[]))) or [None]
+    voices=list(dict.fromkeys(request.get('voices',[]))) or [None]
+    if len(images)*len(voices)>10000:raise ValueError('A batch supports at most 10,000 pairs')
+    audio=request.get('options',{}).get('audio')
+    if audio=='selected' and voices==[None]:raise ValueError('Select an audio track to lock')
+    if str(audio).startswith('asset:') and any(v and v!=audio[6:] for v in voices):
+        raise ValueError('A fixed audio track must match the selected voice; use audio=selected for multiple tracks')
+    for voice in voices:
+        for image in images:
+            item=copy.deepcopy(request)
+            item['images']=[image] if image else []
+            item['voices']=[voice] if voice else []
+            if audio=='selected':item.setdefault('options',{})['audio']='asset:'+voice
+            yield item
 
 def validate_roles(kind,images,sources,voices):
     roles=TASKS[kind]['form']['roles']

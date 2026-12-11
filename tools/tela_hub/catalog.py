@@ -11,10 +11,10 @@ TASKS = {
  'multi_reference':task('Multi-Reference（融合多部影片、角色圖與聲音）',2,help='圖片、影片、聲音至少選一種；所選素材共同生成同一部影片，各類依勾選順序編號。',defaults={'audio':'generate'}),
  'native_long_video':task('Long Video（原生重疊視窗生成長影片）',3,defaults={'window_frames':141,'window_overlap':39,'window_blend':'average','window_rope':'local'}),
  'image':task('H3 Image（文字或參考圖生成高解析度靜圖）',4,'png',defaults={'image_vae':'auto'},profile='image'),
- 'reference_video':task('I2V + Audio（把參考圖變成有聲影片）',4,defaults={'audio':'generate'}),
- 'talking_video':task('Talking Head（按完整對白生成說話影片）',5,help='生成對白請用 (S1) 與 <d>[語言]逐字對白</d>；指定音檔則鎖定該聲音。',defaults={'audio':'generate'}),
+ 'reference_video':task('I2V + Audio（把參考圖變成有聲影片）',4,defaults={'audio':'generate'},batch='image_voice'),
+ 'talking_video':task('Talking Head（按完整對白生成說話影片）',5,help='生成對白請用 (S1) 與 <d>[語言]逐字對白</d>；指定音檔則鎖定該聲音。',defaults={'audio':'generate'},batch='image_voice'),
  'pi_video':task('pi-H3 DWD（用蒸餾模型直接解碼影片）',5,profile='pi',defaults={'sampler':'piflow','steps':4,'cfg':1,'shift':'12/3'}),
- 'keyframe_video':task('FL2VA（由首張與尾張影格控制影片）',6,profile='fl2va',help='在選項中指定 first_frame_id、last_frame_id；可用同圖作循環。'),
+ 'keyframe_video':task('FL2VA（由首張與尾張影格控制影片）',6,profile='fl2va',help='在首幀／尾幀圖片區選擇，兩者至少指定一張；可用同圖作循環。'),
  'reference_cache':task('Reference Cache（重用參考編碼以加速生成）',7,help='至少選一種參考；在同一次生成的去噪步驟間重用參考資訊。auto 視參考佔比決定是否啟用，可在進階選項設 ref_cache 為 dna 明確啟用。',defaults={'ref_cache':'auto'}),
  'viggle_swap':task('Viggle Swap（用專用模型替換影片角色）',8,profile='viggle_swap'),
  'viggle_edit':task('Viggle Edit（按提示詞編輯影片內容）',8,profile='viggle_edit'),
@@ -74,6 +74,8 @@ TASKS['upscale']['help']='選擇一張圖片或一部影片，依倍率放大；
 TASKS['storyboard']['help']='逐鏡指定完整提示詞、長度與素材；共用參考素材可在下方選取。'
 for kind in ('motion','swap','lip','character_prompt','motion_prompt'):
     for value in TASKS[kind]['form']['roles'].values():value['max']=10000
+for kind in ('reference_video','talking_video'):
+    TASKS[kind]['form']['roles']={name:dict(value,max=10000) for name,value in TASKS[kind]['form']['roles'].items()}
 
 def catalog():
     return {'tasks':TASKS,'samplers':list(SAMPLERS),'upstream':'https://github.com/sfumato-ai/tela#visual-showcase'}

@@ -328,17 +328,25 @@ class Hub:
     def plan_native(self, request):
         from . import native_job
         from .transport import freeze_bundle
-        from long_render import native_frames
-        kind=request['kind'];definition=TASKS[kind];machine=self.machine(request['machine'])
+        machine=self.machine(request['machine'])
         machine={k:v for k,v in machine.items() if k not in ('checked','paused')}
         machine['bundle']=freeze_bundle(self.data)
+        configs=[]
+        for item in native_job.expand_requests(request):
+            configs.extend(self.native_configs(item,machine))
+        return self.save_native_batch(request,configs)
+
+    def native_configs(self, request, machine):
+        from . import native_job
+        from long_render import native_frames
+        kind=request['kind'];definition=TASKS[kind]
         maintenance=definition.get('adapter')=='maintenance'
         options=native_job.merged_options(kind,machine,request.get('options',{}))
         if maintenance:
             if kind=='update_hub' and machine['transport']!='local':raise ValueError('Hub runs on the local machine')
             config=dict(kind=kind,machine=machine,images=[],adapter='maintenance',options=options,
                         hub_home=str(REPO),hub_data=str(self.data))
-            return self.save_native_batch(request,[config])
+            return [config]
         images=[self.asset(x) for x in dict.fromkeys(request.get('images',[]))]
         sources=[self.asset(x) for x in dict.fromkeys(request.get('sources',[]))]
         voices=[self.asset(x) for x in dict.fromkeys(request.get('voices',[]))]
@@ -375,8 +383,10 @@ class Hub:
         mp=Fraction(str(request.get('megapixels',1.2)))
         if not Fraction(1,10)<=mp<=32:raise ValueError('MP must be 0.1..32')
         aspect=str(request.get('aspect_ratio','9:16'))
-        if aspect=='original' and not(canvas or sources or images):raise ValueError('Original aspect ratio requires an image or video')
-        ratio=batch.display_ratio((canvas or (sources+images)[0])['info']) if aspect=='original' and (canvas or sources+images) else Fraction(aspect.replace(':','/'))
+        frame_id=options.get('first_frame_id') or options.get('last_frame_id')
+        sizing_ref=canvas or next(iter(sources+images),None) or next((a for a in extras if a['id']==frame_id),None)
+        if aspect=='original' and not sizing_ref:raise ValueError('Original aspect ratio requires an image or video')
+        ratio=batch.display_ratio(sizing_ref['info']) if aspect=='original' else Fraction(aspect.replace(':','/'))
         geo=batch.geometry(ratio,math.floor(mp*1_000_000))
         text=request.get('prompt','').strip()
         if not text and kind not in ('upscale','refmod_build','storyboard'):
@@ -403,7 +413,7 @@ class Hub:
             config=dict(base,options=dict(options))
             if sampler:config['options']['sampler']=sampler
             configs.append(config)
-        return self.save_native_batch(request,configs)
+        return configs
 
     def save_native_batch(self,request,configs):
         key=identifier();now=time.time()

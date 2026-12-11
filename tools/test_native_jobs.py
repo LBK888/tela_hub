@@ -56,6 +56,55 @@ class NativeRecipeTests(unittest.TestCase):
         self.assertEqual({42},{j['config']['seed'] for j in b['jobs']})
         self.assertEqual(['euler','er_sde','dpmpp_2m'],[j['config']['options']['sampler'] for j in b['jobs']])
 
+    def test_audio_driven_images_expand_to_each_image_voice_pair(self):
+        second=self.f.add_asset('ref_pics','second.png','1'*64+'.png')
+        voice=self.f.add_asset('ref_voice','second.wav','2'*64+'.wav')
+        self.h.asset_edit(second,1,'A second adult character.','A different room.')
+        for kind in ('reference_video','talking_video'):
+            with self.subTest(kind=kind):
+                b=self.plan(kind,{'audio':'selected'},images=[self.f.image,second],voices=[self.f.voice,voice],prompt='')
+                configs=[j['config'] for j in b['jobs']]
+                self.assertEqual(4,len(configs))
+                self.assertEqual({(i,v) for i in (self.f.image,second) for v in (self.f.voice,voice)},
+                                 {(c['images'][0]['id'],c['options']['audio'][6:]) for c in configs})
+                for c in configs:
+                    self.assertEqual({42},{c['seed']})
+                    own=self.h.asset(c['images'][0]['id'])
+                    self.assertIn(own['description'],c['prompt'])
+                    self.assertEqual(1,len([r for r in c['refs'] if r['id'] in (self.f.voice,voice)]))
+                    self.assertEqual('asset:'+next(r['id'] for r in c['refs'] if r['id'] in (self.f.voice,voice)),c['options']['audio'])
+
+    def test_batch_random_seeds_and_no_audio_images_stay_independent(self):
+        self.assertEqual(16,TASKS['multi_reference']['form']['roles']['image']['max'])
+        self.assertEqual(16,TASKS['multi_reference']['form']['roles']['voice']['max'])
+        self.assertEqual(10000,TASKS['talking_video']['form']['roles']['image']['max'])
+        with patch('tela_hub.core.secrets.randbits',side_effect=[11,22]):
+            b=self.plan('reference_video',images=[self.f.image,self.f.character],seed=None)
+        self.assertEqual([11,22],[j['config']['seed'] for j in b['jobs']])
+        combined=self.plan('multi_reference',images=[self.f.image,self.f.character],voices=[self.f.voice])
+        self.assertEqual(1,len(combined['jobs']))
+        self.assertEqual(2,len(combined['jobs'][0]['config']['images']))
+
+    def test_invalid_audio_batch_is_atomic_and_does_not_mutate_request(self):
+        import copy
+        request=dict(kind='reference_video',machine='local',images=[self.f.image,self.f.character],
+                     voices=[self.f.voice],options={'audio':'selected'},prompt=self.prompt)
+        original=copy.deepcopy(request);self.h.plan(request);self.assertEqual(original,request)
+        before=len(self.h.batches())
+        request['images']=[self.f.image,'missing-image']
+        with self.assertRaises(ValueError):self.h.plan(request)
+        self.assertEqual(before,len(self.h.batches()))
+        with self.assertRaises(ValueError):self.plan('reference_video',{'audio':'selected'},voices=[])
+        with self.assertRaises(ValueError):list(native_job.expand_requests(dict(kind='reference_video',images=list(map(str,range(101))),voices=list(map(str,range(100))))))
+
+    def test_keyframes_can_supply_original_output_aspect(self):
+        for key in ('first_frame_id','last_frame_id'):
+            with self.subTest(key=key):
+                c=self.plan('keyframe_video',{key:self.f.image},images=[],aspect_ratio='original')['jobs'][0]['config']
+                width,height=map(int,c['final_size'].split('x'))
+                self.assertAlmostEqual(9/16,width/height)
+                self.assertEqual(self.f.image,c['options'][key])
+
     def test_invalid_model_combinations_fail_before_dispatch(self):
         for kind,options in [('keyframe_video',{}),('facefix',{}),('refmod_render',{}),
             ('native_long_video',{'sampler':'dpmpp_2m','window_blend':'average'}),

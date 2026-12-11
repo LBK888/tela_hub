@@ -46,6 +46,17 @@ installation/update and model inspection/installation; confirmation queues the
 operation directly. Dedicated models are copied locally or downloaded from pinned
 official sources, separately from this package.
 
+I2V + Audio and Talking Head create one job per image × audio pair. Each job
+uses its own image description when the prompt is left blank, and freezes an
+independent random seed (or the chosen fixed seed). With locked audio, multiple
+selected tracks are used individually. Multi-Reference still combines its inputs.
+
+FL2VA and pi-H3 use separate thumbnail galleries for first and last frames. Each
+gallery selects one image and can be cleared independently; selecting the same
+image in both creates matching endpoints. CLI `first_frame_id` / `last_frame_id`
+options remain unchanged. For batched locked audio, use `options.audio: "selected"`
+with `images` and `voices` arrays in `batches.plan`.
+
 ## Development
 
 ```sh
