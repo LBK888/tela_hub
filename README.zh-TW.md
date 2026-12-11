@@ -43,9 +43,10 @@ workspace/
 以 wheel 安裝時，預設資料位置為 `%LOCALAPPDATA%/TelaHub` 或
 `~/.local/share/tela-hub`；可用 `TELA_HUB_HOME` 或 `--data` 覆寫。
 
-請參閱[使用說明](USER_GUIDE.zh-TW.md)、[功能對照（英文）](FEATURES.md)，以及
-[安裝、維護與遠端儲存（英文）](MAINTENANCE.md)。AI agent 可從
-[CLI 指南（英文）](CLI.md) 與 `tela-hub capabilities` 取得操作和參數的 JSON 清單。
+請參閱[使用說明](USER_GUIDE.zh-TW.md)、[功能對照](FEATURES.zh-TW.md)，以及
+[安裝、維護與遠端儲存](MAINTENANCE.zh-TW.md)。AI agent 可從
+[CLI 指南](CLI.zh-TW.md) 與 `tela-hub capabilities` 取得操作和參數的 JSON 清單。
+可將 [SKILL.md（英文）](SKILL.md) 提供給 AI agent 作為操作指引。
 所有 UI 操作也能透過 `tela-hub call OP JSON` 與具驗證的本機 API 呼叫。
 
 每種生成工作只顯示適用的素材區與參數。選擇參考素材時可預覽影片或播放音訊。

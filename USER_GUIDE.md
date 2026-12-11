@@ -23,6 +23,9 @@ handwritten prompts. Filenames, task names, prompts and logs keep their original
 See [the CLI and AI agent guide](CLI.md) for complete CLI examples. Run
 `tela-hub capabilities` to discover all operations and their arguments.
 
+AI agents can start with [SKILL.md](SKILL.md) for task selection, draft review,
+scheduling and result handling.
+
 ## Workflow
 
 1. In a fresh installation, configure the local machine in **Machines**. Add SSH

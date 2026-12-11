@@ -13,14 +13,16 @@ cd G:\tela\tela_hub
 
 右上角 **繁中／English** 可切換介面語言，瀏覽器會記住選擇。切換保留尚未送出的選圖、設定與手寫 prompt；檔名、任務名稱、prompt 與 log 保持原文。
 
-完整 CLI 操作與 AI agent 範例請見 [CLI 操作與 AI agent 指南（英文）](CLI.md)，可執行 `tela-hub capabilities` 取得所有操作與參數。
+完整 CLI 操作與 AI agent 範例請見 [CLI 操作與 AI agent 指南](CLI.zh-TW.md)，可執行 `tela-hub capabilities` 取得所有操作與參數。
+
+AI agent 可先閱讀 [SKILL.md（英文）](SKILL.md)，了解工作選擇、草稿檢查、排程與結果處理。
 
 ## 工作方式
 
 1. 新安裝的「機器設定」先建立本機；可新增 `user@192.168.1.100` 等 SSH 主機。從既有資料庫升級會保留原機器。按「檢查 Tela／VLM」可檢查原生 Tela、FFmpeg、Python、VLM runtime 與 GPU。檢查不會載入模型。其他 Linux 機器也可透過 SSH 新增；需先完成金鑰登入與 known_hosts。
 2. 「素材與提示詞」可上傳檔案，或按「匯入既有 ref_* 資料夾」掃描 `tela-windows-works`。角色圖放 ref_char；含人物與背景的圖放 ref_pics；動作影片放 ref_vids；長音訊放 ref_voice。重複內容會去重，不重複複製。
 3. 勾選圖片後按「為已選圖片重新生成提示詞」，選擇本機或 GB10 的本地 VLM，建立草稿再排程。「補上所有缺的提示詞」會掃描全部角色圖與場景圖：角色圖需要角色描述，場景圖需要角色描述與場景描述；只填補空白欄位，保留已有人工文字。也可直接編輯描述。一批圖片只載入一次 VLM。重新生成時若使用者又手動改了描述，人工修改優先；VLM 結果保留為可查看、修改與套用的提案。
-4. 「建立任務」包含官方十二節功能與兩種 VLM 工作，選單附簡短中文說明。Motion control、Character Swap、人物圖＋長音訊會展開圖片 × 來源的所有組合；VLM 是一批多圖。其他原生模式會將勾選素材組成同一項任務，依選取順序編號；FL2VA／pi 的首幀與尾幀可分別多選，依首幀 × 尾幀展開；I2V＋Audio／Talking Head 也按圖片 × 聲音分別生成。遮罩、RefMod、分鏡與模型參數依工作型態顯示。完整對照與 JSON 範例見 [功能對照與範例（英文）](FEATURES.md)。
+4. 「建立任務」包含官方十二節功能與兩種 VLM 工作，選單附簡短中文說明。Motion control、Character Swap、人物圖＋長音訊會展開圖片 × 來源的所有組合；VLM 是一批多圖。其他原生模式會將勾選素材組成同一項任務，依選取順序編號；FL2VA／pi 的首幀與尾幀可分別多選，依首幀 × 尾幀展開；I2V＋Audio／Talking Head 也按圖片 × 聲音分別生成。遮罩、RefMod、分鏡與模型參數依工作型態顯示。完整對照與 JSON 範例見 [功能對照與範例](FEATURES.zh-TW.md)。
 5. 先「建立草稿」，每部影片都會列出圖片、來源、解析度、seed 與最終 prompt（可自由編寫，六段格式為選用）。可以逐部修改，確定後再「送入排程」。排隊中但尚未派送的個別工作也可修改；一經派送即固定。隨機 seed 在建立草稿時抽取，重開、重試與分段續跑都沿用原值。
 6. 同台機器一次執行一組，組內每部影片逐一執行。不同機器可並行。可上移／下移尚未開始的組、移除組，或暫停後續派單。暫停會讓目前這部完成，再停止派下一部；移除執行中組則會請求取消自有程序樹。
 7. 影片完成後可播放／下載原始結果，以及 Motion／Swap 的左右比較影片。左邊來源、右邊生成結果；每格寬高各縮成 50%，保留比例補邊，合併後總寬約為原結果寬、高約為原結果高的一半。使用結果的音訊，CPU 單執行緒編碼。原結果保持原尺寸。
@@ -129,7 +131,7 @@ API 入口是 `POST /api/call`，格式 `{"op":"batches.plan","args":{...}}`。�
 
 可用 operations：`capabilities`、`catalog`、`state`、`machines.list/save/check/pause`、`assets.list/get/import/scan/edit/rename/delete/plan_missing_prompts`、`batches.list/plan/get/enqueue/reorder/cancel/delete/clear_completed`、`jobs.get/edit/retry/logs/results/import_result/import_refmod`、`maintenance.prepare/enqueue`、`models.check`、`autostart`。`assets.plan_missing_prompts` 接受 machine（可選 cpu），回傳按角色／場景分組的補缺草稿。編輯、改名或刪除素材，以及編輯 job 時，請傳目前 revision，避免覆寫別人的修改。`batches.reorder` 需傳所有未隱藏 batch ID 的完整順序，執行中組保持優先直到整組完成。
 
-「機器設定」提供「安裝 Tela」、「更新 Tela」、「檢查與安裝模型」及「更新 Tela Hub」，先檢查並確認確切版本或模型清單，按下確認即直接排入該機器佇列，不建立草稿。模型權重需另外準備；專用模型缺少時會明確報錯。安裝、升級、ARM64 原始碼建置與遠端檔案清理規則見 [安裝、維護與儲存說明（英文）](MAINTENANCE.md)。
+「機器設定」提供「安裝 Tela」、「更新 Tela」、「檢查與安裝模型」及「更新 Tela Hub」，先檢查並確認確切版本或模型清單，按下確認即直接排入該機器佇列，不建立草稿。模型權重需另外準備；專用模型缺少時會明確報錯。安裝、升級、ARM64 原始碼建置與遠端檔案清理規則見 [安裝、維護與儲存說明](MAINTENANCE.zh-TW.md)。
 
 遠端 Hub 生成結果位於機器設定的 `<root>/.hub/jobs/<job-id>/`。UI 顯示成功且本機 `hub_data/results/<job-id>.<ext>` 成品已下載後，可刪除該筆已完成工作的遠端副本。請保留執行中工作、共用 `.hub/blobs`、`.hub/bin` 及本機資料庫。
 

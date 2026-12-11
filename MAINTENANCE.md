@@ -1,4 +1,9 @@
+**[English](MAINTENANCE.md)** | [繁體中文](MAINTENANCE.zh-TW.md)
+
 # Installation, updates and remote storage
+
+See [the user guide](USER_GUIDE.md) for the UI workflow and [the CLI guide](CLI.md)
+for complete command examples.
 
 ## Program maintenance
 
@@ -42,12 +47,15 @@ Hugging Face revisions with SHA-256 verification. Large files are streamed throu
 resumable `.partial` files and published only after verification. Per-file leases
 prevent concurrent writers. Conflicting existing files are preserved.
 
-The default model set includes H3 Image, FL2VA, a pure Ref2VA base for AnyFlow,
-Viggle Swap/Edit, pi-H3 DWD, AnyFlow adapters, RelayVSR/SeedVR2 and their VAEs.
-Blackwell uses NVFP4 bases where supported; other GPUs use INT4. **pi-H3 DWD uses
-the compatible INT8 FL2VA base**, because the native DWD folding path rejects a
-self-contained INT4/NVFP4 base. User encoders/codecs remain in use. The custom Heretic
-encoder must be available locally; it is not replaced by a different encoder.
+The generic installation catalog includes H3 Image, FL2VA, Ref2VA bases,
+Viggle Swap/Edit, pi-H3 DWD and AnyFlow adapters, RelayVSR/SeedVR2 and their VAEs.
+Generic candidate selection may depend on GPU capabilities; it is separate from
+the machine's actual generation policy. In this project, the configured local and
+GB10 machines use `model_policy` to fix standard H3 jobs to Sulphur INT8 and the
+same INT8 Video VAE for encoding and decoding, without an NVFP4 main-model
+fallback or extra LightX2V. Viggle keeps its dedicated architecture; pi-H3 and
+AnyFlow retain required adapters. The custom Heretic text encoder must be
+available locally and is not replaced. See [model configuration](FEATURES.md).
 
 The dialog shows installed/copy/download status and required/free space. Select a
 subset if desired. CLI accepts `models` IDs in `models.check`. Successful installs
@@ -70,7 +78,7 @@ On a target machine:
 ```text
 <machine.root>/.hub/
   jobs/<job-id>/
-    output.mp4 / output.png / output.safetensors
+    output.mp4 / output.png / output.wav / output.safetensors
     comparison.mp4              # when a video source comparison applies
     output.work/                # segmented-render intermediate files
     status.json, config.json
@@ -86,12 +94,12 @@ both copies and reporting a conflict if their contents differ. Logical media URL
 and CLI `jobs results <id>` remain compatible. Full logs live at
 `<hub_data>/logs/<job-id>.log`. VLM results are committed to SQLite revisions.
 
-Stopping a running group leaves it in recent results as **已中斷**. Completed pairs
+Stopping a running group leaves it in recent results as **Interrupted**. Completed pairs
 and committed main videos remain viewable even if comparison creation was stopped.
 Stopping does not automatically clear intermediate files needed for an explicit retry.
 
-**清除已完成** / `tela-hub batches clear-completed` requests cleanup of successful
-groups only. Failed/interrupted groups have an individual **清除紀錄** action
+**Clear completed** / `tela-hub batches clear-completed` requests cleanup of successful
+groups only. Failed/interrupted groups have an individual **Clear history** action
 (`batches delete <id>`), which also discards their ability to resume. Cleanup first
 verifies local final artifacts, confirms all remote processes have exited, then
 removes that group's logs and job workspaces. Flat final outputs remain. A durable
@@ -99,7 +107,7 @@ cleanup receipt survives restarts; an offline machine or conflicting artifact
 leaves the record visible with a retry status. Shared blobs, models and bundles
 are retained. Clearing never launches generation or permits retrying a cleared job.
 
-After the UI says **Succeeded** and local files are present, remote copies of
+After the UI says **Completed** and local files are present, remote copies of
 that completed job may be deleted without losing local playback. This removes
 remote segment resume/recovery data. Do not delete running/queued job directories,
 shared blobs or active bundles. Deleting only remote files does not delete local

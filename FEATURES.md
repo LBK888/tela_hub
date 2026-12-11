@@ -1,4 +1,9 @@
+**[English](FEATURES.md)** | [繁體中文](FEATURES.zh-TW.md)
+
 # Official generation features
+
+For request examples and automation, see [the CLI guide](CLI.md). For installation,
+updates and storage, see [maintenance](MAINTENANCE.md).
 
 The catalog tracks the twelve numbered sections in the [upstream showcase](https://github.com/sfumato-ai/tela#visual-showcase).
 Those sections include generation modes and reusable settings; Hub exposes recipes
@@ -9,20 +14,21 @@ for both. Every recipe uses the same queue, frozen seed/prompt, logs and result 
 | 1 | Motion control, Character Swap | Character/scene image × guide video; existing Ref2VA preset |
 | 2 | Multi-Reference | Ordered images, up to 16 videos and 16 voice refs, combined into one output |
 | 3 | Native Long Video | Duration, window frames/overlap, average/pin/warmup blend; separate from segmented legacy jobs |
-| 4 | H3 Image, I2V + Audio | H3-Image checkpoint for stills; Ref2VA for reference video |
-| 5 | Talking Head, pi-H3 DWD, Lip Sync | Exact dialogue or recorded speech; pi requires compatible FL2VA base + DWD adapter |
-| 6 | FL2VA keyframes | First/last image IDs and FL2VA checkpoint |
+| 4 | H3 Image, I2V + Audio | Standard H3 policy for stills/reference video; generic installs can use dedicated H3-Image weights |
+| 5 | Talking Head, pi-H3 DWD, Lip Sync | Exact dialogue or recorded speech; pi requires a compatible base + DWD adapter |
+| 6 | FL2VA keyframes | First frames × last frames; Sulphur policy or a compatible FL2VA checkpoint |
 | 7 | Reference Cache | `ref_cache: auto/off/dna`; not compatible with native windowing |
 | 8 | Viggle Swap, Viggle Edit | Matching dedicated swap/edit checkpoint; pins/knots optional |
 | 9 | RefMod Build/Render, Storyboard | Bake `.safetensors` references; apply ordered RefMods or ordered JSON shots |
-| 10 | Inpainting, FaceFix | Canvas + grayscale mask. White redraws, black preserves. FaceFix needs a supplied face mask |
+| 10 | Inpainting, FaceFix | Canvas + grayscale mask; white redraws, black preserves. FaceFix defaults to SAM3.1 tracking, with manual masks optional |
 | 11 | Flow Samplers | Ten samplers; a sampler list creates comparable jobs with the same seed/inputs |
 | 12 | AnyFlow 2.0 | Compatible base + AnyFlow adapter; Euler/CFG1, usually 4 steps |
 | Extra | Upscale | RelayVSR or SeedVR2 with its own weights; PNG/MP4 |
 
-The two VLM prompt tasks remain available. The generation menu includes short
-Chinese descriptions. In native recipes, selected references form one ordered
-bundle; segmented Motion/Swap/Lip retain their image × source expansion.
+The two VLM prompt tasks remain available. The generation menu includes short explanations in both UI languages. Native
+multi-reference recipes combine selected references into one ordered bundle.
+Motion/Swap/Lip expand images × sources; I2V + Audio/Talking Head expand images ×
+audio; FL2VA/pi expand first frames × last frames.
 Every task declares its applicable controls and media roles. Still images have no
 audio, duration or segmented-render settings. FL2VA/pi use dedicated keyframe
 selectors. Canvas edits use the canvas timeline; Canvas and mask share the same cover crop and padding transform before native
@@ -65,7 +71,7 @@ track is sent exactly once. AnyFlow loads one matching adapter without also
 loading the preset copy. Inapplicable parameters fail before dispatch. Storyboard
 jobs expose per-shot prompts/seeds for editing rather than an unused outer prompt.
 
-Windows Tela 0.5.4 lacks AnyFlow and newer samplers; GB10 0.5.16 supports AnyFlow
+Older Tela 0.5.4 lacks AnyFlow and newer samplers; 0.5.16 supports AnyFlow
 but lacks `res_2s` and the new upscalers. Tela 0.5.19 supports the current catalog.
 Version checks reject known unsupported combinations before dispatch. Model
 presence/compatibility and actual GPU rendering remain separate from CLI support.
@@ -80,7 +86,7 @@ tela-hub batches plan --file plan.json
 `plan.json` for a still:
 
 ```json
-{"kind":"image","machine":"local","images":["IMAGE_ID"],"megapixels":1.2,"aspect_ratio":"9:16","seed":42,"options":{"image_vae":"auto"}}
+{"kind":"image","machine":"local","images":["IMAGE_ID"],"megapixels":1.2,"aspect_ratio":"9:16","seed":42,"options":{"image_vae":"none"}}
 ```
 
 For localized editing:

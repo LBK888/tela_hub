@@ -1,4 +1,9 @@
+**[English](CLI.md)** | [繁體中文](CLI.zh-TW.md)
+
 # CLI and AI agent guide
+
+For agent operating instructions, read [SKILL.md](SKILL.md). See also the
+[feature catalog](FEATURES.md) and [maintenance guide](MAINTENANCE.md).
 
 The CLI, HTML UI and authenticated loopback API use the **same Service operations**,
 validation, catalog and durable queue. No GPU/model is loaded by the CLI itself.
