@@ -165,6 +165,7 @@ class Dispatcher:
                         for name,meta in files.items():
                             path=result_path(self.hub.data,job['id'],name)
                             if not verified(path,meta):
+                                if path.exists():raise ValueError('Local artifact changed after collection; preserving both copies: '+name)
                                 if snapshot['status']=='missing':raise ValueError('Final artifact is missing; cleanup refused')
                                 transport.download(job['id'],name,meta)
                         transport.rpc({'action':'cleanup','id':job['id'],'files':files})

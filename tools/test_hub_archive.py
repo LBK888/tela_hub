@@ -122,6 +122,17 @@ class ArchiveTests(unittest.TestCase):
         self.assertEqual(0,self.h.clear_completed()['requested'])
         self.assertEqual(b['id'],self.h.batches()[0]['id'])
 
+    def test_cleanup_keeps_a_manually_edited_local_final(self):
+        b,j=self.completed();meta=self.manifest()
+        result_path(self.h.data,j['id'],'output.mp4').write_bytes(b'manually edited video')
+        self.h.update_job(j['id'],'succeeded',{'files':{'output.mp4':meta}});self.h.clear_completed()
+        with patch('tela_hub.dispatch.Transport') as factory:
+            factory.return_value.rpc.return_value={'status':'succeeded','files':{'output.mp4':meta}}
+            Dispatcher(self.h).clear_pending('local')
+            factory.return_value.download.assert_not_called()
+        self.assertEqual(b'manually edited video',result_path(self.h.data,j['id'],'output.mp4').read_bytes())
+        self.assertIn('Local artifact changed',self.h.batches()[0]['cleanup']['error'])
+
     def test_worker_cancel_during_comparison_publishes_committed_main(self):
         from tela_hub import native_job
         base=self.h.data/'worker';folder=base/'jobs'/'cancelcomparison';folder.mkdir(parents=True)
