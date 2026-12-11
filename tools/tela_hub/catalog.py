@@ -15,7 +15,7 @@ TASKS = {
  'talking_video':task('Talking Head（按完整對白生成說話影片）',5,help='生成對白請用 (S1) 與 <d>[語言]逐字對白</d>；指定音檔則鎖定該聲音。',defaults={'audio':'generate'}),
  'pi_video':task('pi-H3 DWD（用蒸餾模型直接解碼影片）',5,profile='pi',defaults={'sampler':'piflow','steps':4,'cfg':1,'shift':'12/3'}),
  'keyframe_video':task('FL2VA（由首張與尾張影格控制影片）',6,profile='fl2va',help='在選項中指定 first_frame_id、last_frame_id；可用同圖作循環。'),
- 'reference_cache':task('Reference Cache（重用參考編碼以加速生成）',7,help='至少選一張圖、一部影片或一個聲音作參考；自動重用編碼，減少重複處理。',defaults={'ref_cache':'auto'}),
+ 'reference_cache':task('Reference Cache（重用參考編碼以加速生成）',7,help='至少選一種參考；在同一次生成的去噪步驟間重用參考資訊。auto 視參考佔比決定是否啟用，可在進階選項設 ref_cache 為 dna 明確啟用。',defaults={'ref_cache':'auto'}),
  'viggle_swap':task('Viggle Swap（用專用模型替換影片角色）',8,profile='viggle_swap'),
  'viggle_edit':task('Viggle Edit（按提示詞編輯影片內容）',8,profile='viggle_edit'),
  'refmod_build':task('RefMod Build（把角色或場景烘焙為可重用參考）',9,'safetensors',defaults={'concept':'character','dtype':'f16'}),
