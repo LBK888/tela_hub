@@ -52,6 +52,15 @@ class ArchiveTests(unittest.TestCase):
         self.assertEqual('succeeded',self.h.batch(b['id'])['jobs'][0]['status'])
         self.assertIsNone(self.h.claim('local'))
 
+    def test_stopping_a_group_with_an_earlier_failure_shows_interrupted(self):
+        other=self.f.add_asset('ref_pics','other.png','f'*64+'.png')
+        b=self.f.plan(images=[self.f.image,other]);self.h.enqueue(b['id']);first=self.h.claim('local')
+        self.h.update_job(first['id'],'failed',error='Earlier render failed')
+        second=self.h.claim('local');self.h.cancel(b['id'],delete=True)
+        self.h.update_job(second['id'],'cancelled');self.h.claim('local')
+        self.assertEqual('cancelled',self.h.batch(b['id'])['status'])
+        self.assertEqual('failed',self.h.job(first['id'])['status'])
+
     def test_cancelled_comparison_collects_committed_main_video(self):
         b=self.f.plan();self.h.enqueue(b['id']);j=self.h.claim('local')
         self.h.cancel(b['id'],True)

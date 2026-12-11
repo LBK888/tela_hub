@@ -601,7 +601,8 @@ class Hub:
                 return dict(self.job_row(queued), status='starting', dispatched=1)
             if not queued:
                 statuses = {r[0] for r in db.execute('SELECT status FROM jobs WHERE batch=?', (row['id'],))}
-                final = 'failed' if 'failed' in statuses else 'cancelled' if 'cancelled' in statuses else 'succeeded'
+                stopped = row['status']=='cancelling' and statuses!={'succeeded'}
+                final = 'cancelled' if stopped else 'failed' if 'failed' in statuses else 'cancelled' if 'cancelled' in statuses else 'succeeded'
                 db.execute('UPDATE batches SET status=? WHERE id=?', (final, row['id']))
         return None
 
