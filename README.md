@@ -1,3 +1,5 @@
+**[English](README.md)** | [繁體中文](README.zh-TW.md)
+
 # Tela Hub
 
 A lightweight HTML UI and CLI for scheduling Tela generation on a local Windows
@@ -43,8 +45,7 @@ An installed wheel stores data in `%LOCALAPPDATA%/TelaHub` or
 
 See [the user guide](USER_GUIDE.md), [feature catalog](FEATURES.md), and
 [maintenance and remote storage](MAINTENANCE.md). AI agents can start with
-[the CLI guide](CLI.md) and `tela-hub capabilities` for a JSON operation manifest. All UI operations are also
-available through `tela-hub call OP JSON` and the authenticated loopback API.
+[the CLI guide](CLI.md) and `tela-hub capabilities` for a JSON operation manifest. All UI operations are also available through `tela-hub call OP JSON` and the authenticated loopback API.
 
 Each generation mode shows only its applicable media and settings. Videos/audio
 can be previewed while choosing references. Machines includes version-confirmed

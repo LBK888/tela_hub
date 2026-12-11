@@ -1,66 +1,156 @@
-# Tela Hub 使用說明
+**[English](USER_GUIDE.md)** | [繁體中文](USER_GUIDE.zh-TW.md)
 
-在 Windows 雙擊 `G:\tela\tela_hub\tela_hub.bat`，或在 PowerShell 執行：
+# Tela Hub user guide
+
+On Windows, double-click `G:\tela\tela_hub\tela_hub.bat`, or run in PowerShell:
 
 ```powershell
-cd G:\tela
+cd G:\tela\tela_hub
 .\tela_hub.bat
 ```
 
-會開啟 <http://127.0.0.1:8765>。這是有後端的本機 HTML 應用，請用啟動檔開啟，不要直接雙擊 index.html。關閉瀏覽器不會停止工作。後端需要 Python 3.11 以上，使用 Python 標準庫、SQLite 與原生 JavaScript；不需要 npm、Node、Flask、PyTorch 或常駐模型服務。VLM 與 Tela 只在執行對應任務時由子程序載入。
+This opens <http://127.0.0.1:8765>. Hub is a local HTML application with a backend;
+use the launcher rather than opening index.html directly. Closing the browser does
+not stop work. The backend requires Python 3.11+ and uses the Python standard
+library, SQLite and native JavaScript. It needs no npm, Node, Flask, PyTorch or
+persistent model service. VLM and Tela load only in external worker processes
+when their tasks run.
 
-右上角 **繁中／English** 可切換介面語言，瀏覽器會記住選擇。切換保留尚未送出的選圖、設定與手寫 prompt；檔名、任務名稱、prompt 與 log 保持原文。
+Use **繁中 / English** at the top right to change the UI language. The browser
+remembers your choice. Switching preserves selected images, unsent settings and
+handwritten prompts. Filenames, task names, prompts and logs keep their original text.
 
-完整 CLI 操作與 AI agent 範例請見 [CLI.md](CLI.md)，可執行 `tela-hub capabilities` 取得所有操作與參數。
+See [the CLI and AI agent guide](CLI.md) for complete CLI examples. Run
+`tela-hub capabilities` to discover all operations and their arguments.
 
-## 工作方式
+## Workflow
 
-1. 新安裝的「機器設定」先建立本機；可新增 `user@192.168.1.100` 等 SSH 主機。從既有資料庫升級會保留原機器。按「檢查 Tela／VLM」可檢查原生 Tela、FFmpeg、Python、VLM runtime 與 GPU。檢查不會載入模型。其他 Linux 機器也可透過 SSH 新增；需先完成金鑰登入與 known_hosts。
-2. 「素材與提示詞」可上傳檔案，或按「匯入既有 ref_* 資料夾」掃描 `tela-windows-works`。角色圖放 ref_char；含人物與背景的圖放 ref_pics；動作影片放 ref_vids；長音訊放 ref_voice。重複內容會去重，不重複複製。
-3. 勾選圖片後按「為已選圖片重新生成提示詞」，選擇本機或 GB10 的本地 VLM，建立草稿再排程。「補上所有缺的提示詞」會掃描全部角色圖與場景圖：角色圖需要角色描述，場景圖需要角色描述與場景描述；只填補空白欄位，保留已有人工文字。也可直接編輯描述。一批圖片只載入一次 VLM。重新生成時若使用者又手動改了描述，人工修改優先；VLM 結果保留為可查看、修改與套用的提案。
-4. 「建立任務」包含官方十二節功能與兩種 VLM 工作，選單附簡短中文說明。Motion control、Character Swap、人物圖＋長音訊會展開圖片 × 來源的所有組合；VLM 是一批多圖。其他原生模式會將勾選素材組成同一項任務，依選取順序編號；FL2VA／pi 的首幀與尾幀可分別多選，依首幀 × 尾幀展開；I2V＋Audio／Talking Head 也按圖片 × 聲音分別生成。遮罩、RefMod、分鏡與模型參數依工作型態顯示。完整對照與 JSON 範例見 [FEATURES.md](FEATURES.md)。
-5. 先「建立草稿」，每部影片都會列出圖片、來源、解析度、seed 與最終 prompt（可自由編寫，六段格式為選用）。可以逐部修改，確定後再「送入排程」。排隊中但尚未派送的個別工作也可修改；一經派送即固定。隨機 seed 在建立草稿時抽取，重開、重試與分段續跑都沿用原值。
-6. 同台機器一次執行一組，組內每部影片逐一執行。不同機器可並行。可上移／下移尚未開始的組、移除組，或暫停後續派單。暫停會讓目前這部完成，再停止派下一部；移除執行中組則會請求取消自有程序樹。
-7. 影片完成後可播放／下載原始結果，以及 Motion／Swap 的左右比較影片。左邊來源、右邊生成結果；每格寬高各縮成 50%，保留比例補邊，合併後總寬約為原結果寬、高約為原結果高的一半。使用結果的音訊，CPU 單執行緒編碼。原結果保持原尺寸。
+1. In a fresh installation, configure the local machine in **Machines**. Add SSH
+   hosts such as `user@192.168.1.100` as needed. Upgrades preserve existing machine
+   records. **Check Tela / VLM** checks native Tela, FFmpeg, Python, VLM runtime and
+   GPU connectivity without loading models. Configure SSH keys and known_hosts
+   before adding GB10 or other Linux machines.
+2. In **Assets & prompts**, upload files or choose **Import existing ref_* folders**
+   to scan `tela-windows-works`. Use ref_char for character images, ref_pics for
+   people with backgrounds, ref_vids for motion videos and ref_voice for long
+   audio. Identical content is deduplicated rather than copied again.
+3. Select images and choose **Regenerate prompts for selected images**, select a
+   machine with a local VLM, then create and enqueue the draft. **Fill all missing
+   prompts** scans every character and scene image: character images need a
+   character description; scene images need character and scene descriptions.
+   Only empty fields are filled; existing manual text is preserved. Descriptions
+   can also be edited directly. A batch loads the VLM once. If a manual edit occurs
+   during regeneration, that edit takes priority; the VLM output remains available
+   as a proposal to review, edit and apply.
+4. **Create task** includes the upstream's twelve showcase sections and two VLM
+   tasks, with brief explanations in the mode menu. Motion control, Character Swap
+   and Lip Sync expand every image × source combination; VLM handles multiple
+   images in one batch. Other native modes generally combine references into one
+   job, numbered by selection order. FL2VA / pi expand first frames × last frames;
+   I2V + Audio / Talking Head also generate separately for each image × audio pair.
+   Masks, RefMods, shots and model settings appear only where applicable. See
+   [the feature catalog and JSON examples](FEATURES.md).
+5. Choose **Create draft & review settings**. Each output lists its images, source,
+   resolution, seed and final prompt. Prompts are free-form; the six-section format
+   is optional. Edit individual jobs, then **Enqueue**. Queued jobs remain editable
+   until dispatch; dispatch freezes their settings. Random seeds are drawn when
+   the draft is created and remain the same after restarts, retries and segment
+   recovery.
+6. Each machine runs one group at a time, with its videos processed sequentially.
+   Different machines can run in parallel. Move waiting groups up or down, remove
+   groups, or pause dispatch. Pause lets the current video finish before stopping
+   further dispatch. Removing an active group requests cancellation of its owned
+   process tree.
+7. Play or download finished outputs. Motion / Swap also produce side-by-side
+   comparisons: source on the left, result on the right. Each frame is scaled to
+   50% width and height, with aspect-preserving padding. The combined video is
+   approximately the result's original width and half its height. It uses the
+   result's audio and single-threaded CPU encoding. The original output retains
+   its full dimensions.
 
-## 解析度、姿勢與提示詞
+## Resolution, poses and prompts
 
-- 三種影片工作均預設 **1.2 MP 像素上限、9:16 直式**；也可選 16:9、1:1、3:4、4:3、2:3、3:2、21:9，或原始比例。影片工作取來源影片比例；Lip 的原始比例取人物圖。MP 可自訂 0.1–16。畫布會按模型需求對齊且不超過像素上限，再裁成所選比例，不拉伸；預設原生 832×1440、最終 810×1440（約 1.17 MP）。草稿列出實際尺寸與 MP。
-- 圖片編碼預算 `0.92mp`、動作影片編碼預算 `0.28mp`，與輸出解析度分開。既有草稿與已派送工作保留原尺寸。
-- 「每段主體長度」預設 10 秒；「多段重疊秒數」預設 **3 秒**，對應前後各 1.5 秒上下文。重疊部分在拼接時裁掉，不會延長成片，也不是 crossfade；原生補幀可能增加實際讀取的重疊。既有 long_render 會處理幀數對齊、分段接續、保留來源聲音與最終拼接。
-- Motion 預設在 `retention_analysis` 強調：第一幀與全程以 `<Video 1>` 的身體姿勢、肢體、頭部方向、視線、表情表演、動作節奏與攝影角度為主；`<Picture 1>` 只提供角色、服裝、物種、風格與場景。這是引導，無法保證模型克服極大的姿勢／身材落差。
-- 「動作來源的人物」可指定如 `the woman in the center of <Video 1>`。草稿最終 prompt 可進一步逐部調整。
-- 素材描述變更只影響新草稿；已建立的草稿有自己的完整 prompt，不會被後續 VLM 或 sidecar 改寫。
+- The three segmented video modes default to a **1.2 MP pixel cap and 9:16 portrait**.
+  Other ratios include 16:9, 1:1, 3:4, 4:3, 2:3, 3:2, 21:9 and original. Original
+  uses the source video ratio, or the character image ratio for Lip Sync. The MP
+  cap supports 0.1–16. Dimensions are aligned for the model, kept below the cap,
+  then cropped to the chosen ratio without stretching. The default native size is
+  832×1440 and the final size is 810×1440, approximately 1.17 MP. Drafts list actual
+  dimensions and MP.
+- Reference image encoding uses `0.92mp`; motion video encoding uses `0.28mp`.
+  These budgets are separate from output resolution. Existing drafts and
+  dispatched jobs retain their recorded dimensions.
+- **Segment core length** defaults to 10 seconds. **Segment overlap** defaults to
+  **3 seconds**, corresponding to 1.5 seconds of context on each side. Context is
+  trimmed when joining; it neither extends the final video nor creates a
+  crossfade. Native frame alignment may increase the context actually read.
+  long_render handles frame alignment, segment continuation, original audio and
+  final joining.
+- Motion's default `retention_analysis` emphasizes matching `<Video 1>` from the
+  first frame onward: body and limb pose, head direction, gaze, facial performance,
+  timing and camera viewpoint. `<Picture 1>` supplies identity, outfit, species,
+  style and environment. This guidance cannot guarantee that the model will
+  overcome large differences in pose or body shape.
+- **Source performer** can identify a particular person, for example
+  `the woman in the center of <Video 1>`. Refine each final prompt in the draft.
+- Asset description changes affect new drafts only. Existing drafts keep their
+  complete prompts and are not rewritten by later VLM results or sidecar edits.
 
-## 斷線、重開與保存
+## Disconnections, restarts and storage
 
-在左下角開啟「登入 Windows 後自動續跑」，或使用下面的 CLI。Windows 重開後，**登入同一帳號**會隱藏啟動調度器；不需重新開瀏覽器。不是登入前的 Windows 系統服務。
+Enable **Resume automatically at Windows login** in the lower left, or use the
+CLI below. After a Windows restart, signing in to the **same account** starts the
+scheduler invisibly; reopening the browser is unnecessary. This is a login startup
+entry, not a Windows service that runs before login.
 
-遠端代理獨立於 SSH 與瀏覽器運行。Hub 重啟後會查詢同一 job ID；SSH 失聯時保留機器 slot，不會因逾時而重複派送。目標機器重開後，確認舊程序已不存在才接續相同工作；已完成片段由原 long_render manifest 驗證、重用。失敗工作可按「續跑重試」。
+Remote agents run independently of SSH and the browser. After restarting, Hub
+queries the same job ID. Losing SSH does not free the machine slot or cause a
+second dispatch. After the target machine restarts, Hub confirms the old process
+is gone before continuing the job. The original long_render manifest verifies
+and reuses completed segments. Choose **Resume / retry** for failed work.
 
-**續跑固定在原機器、原資料夾、原模型與原工具版本。** Hub 會保留每項工作的程式 bundle；不會因部署新版 helper 而覆寫舊工作程式。改解析度、prompt、preset 或模型後，應建立新草稿。若 renderer 已發布 MP4 但來不及提交 complete，且全部分段已提交，Hub 會把該 MP4 保存為 output.uncommitted.<id>.mp4，再交回原 renderer 驗證輸入與所有片段、重新拼接。若分段不完整或內容變更，會保留並報錯，不會靜默刪除檔案。agent-only 崩潰留下的 Linux 子程序會占住 slot，直到確認終止或取消。
+**Resume stays on the original machine, directory, models and tool version.**
+Hub preserves the helper bundle for each job. Deploying newer helpers does not
+overwrite old jobs' tools. Create a new draft to change resolution, prompts,
+presets or models. If a renderer publishes an MP4 before recording completion and
+all segments are committed, Hub preserves that MP4 as
+`output.uncommitted.<id>.mp4`, then lets the original renderer verify inputs and
+segments and join them again. Incomplete or changed segments are preserved and
+reported as errors, never silently deleted. Linux child processes left by an
+agent-only crash continue occupying the slot until confirmed stopped or cancelled.
 
-預設會等待另一個既有 GPU 工作完成（GPU utilization ≤20% 才開始）；GPU lock 也與原 01–05 腳本相容。ComfyUI 閒置但仍占大量記憶體時，仍需使用者釋放模型記憶體，VLM 的原有記憶體檢查會另外生效。
+By default, Hub waits for existing GPU work to finish, using GPU utilization ≤20%
+as its start threshold. The GPU lock also coordinates with the original 01–05
+scripts. If an idle ComfyUI still holds substantial GPU memory, release its models;
+the VLM worker also applies its own memory checks.
 
-本地資料在 `G:\tela\tela_hub\hub_data`：
+In this checkout, local data lives in `G:\tela\tela_hub\hub_data`:
 
-| 路徑 | 內容 |
+| Path | Contents |
 |---|---|
-| `hub.sqlite3` | 機器設定、素材描述 revisions、草稿、排程、狀態與 API token |
-| `blobs` | 依 SHA-256 去重的素材副本 |
-| `bundles` | 每項工作固定使用的 Python helper 版本 |
-| `logs/<job-id>.log` | 自動回收的完整執行 log，包含原生 Tela 分段 log |
-| `results/<job-id>.<ext>`、`results/<job-id>_compare.mp4` | 平放的最終輸出與比較影片 |
-| `server.log`、`bootstrap.log` | 調度器與啟動錯誤 |
+| `hub.sqlite3` | Machines, asset description revisions, drafts, queue, status and API token |
+| `blobs` | SHA-256-deduplicated asset copies |
+| `bundles` | Frozen Python helper versions for individual jobs |
+| `logs/<job-id>.log` | Collected execution log, including native Tela segment logs |
+| `results/<job-id>.<ext>`, `results/<job-id>_compare.mp4` | Flat final outputs and comparison videos |
+| `server.log`, `bootstrap.log` | Scheduler and startup errors |
 
-目標機器的 `<工作資料夾>/.hub` 保存遠端素材快取、固定工具 bundle、job 狀態與分段檔。中斷執行中工作會保留「已中斷」紀錄與部分成品；清除完成紀錄會清除 log 與中間檔，保留 results 中的最終輸出。這些資料可能很大，需自行備份／規劃磁碟空間；不要在活躍工作中清理 `.hub` 或 hub_data。
+The target machine's `<working directory>/.hub` stores remote asset caches,
+frozen helper bundles, job state and segments. Interrupting active work preserves
+an **Interrupted** history and any partial final results. Clearing completed
+history removes logs and intermediates while keeping final outputs in results.
+These files can be large; plan backups and disk space. Do not clean `.hub` or
+hub_data while their jobs are active.
 
-Hub 的描述儲存在 SQLite；匯入時讀取既有 `.description.txt`／`.scene.txt`，之後以 Hub 為準。原始圖片、舊腳本的 sidecar 與舊輸出不會被修改。繼續使用舊 BAT／SH 時仍會讀取原 sidecar；要使用 Hub 內的編輯請用 Hub UI 或 CLI 執行。
+Hub stores descriptions in SQLite. On import it reads existing `.description.txt`
+and `.scene.txt` sidecars, then uses its database as the source of truth. Original
+images, legacy sidecars and old outputs are not modified. Old BAT / SH scripts
+still read their sidecars; use the Hub UI or CLI to render with Hub-edited descriptions.
 
-## CLI：所有 UI 功能都可呼叫
+## CLI: every UI operation is callable
 
 ```powershell
-# 開背景調度器，不開瀏覽器；檢查狀態
+# Start the background scheduler without opening a browser; inspect status
 .\tela_hub.bat start
 .\tela_hub.bat status
 .\tela_hub.bat machines list
@@ -68,18 +158,18 @@ Hub 的描述儲存在 SQLite；匯入時讀取既有 `.description.txt`／`.sce
 .\tela_hub.bat machines pause gb10
 .\tela_hub.bat machines pause gb10 --resume
 
-# 自動登入啟動（enable / disable / status）
+# Windows login startup: enable / disable / status
 .\tela_hub.bat autostart enable
 
-# 匯入／列出素材，讀取 ID 與 revision
+# Import/list assets; read their IDs and revisions
 .\tela_hub.bat assets scan
-.\tela_hub.bat assets import 'G:\素材\新圖.png' --category ref_pics
+.\tela_hub.bat assets import 'G:\assets\new-image.png' --category ref_pics
 .\tela_hub.bat assets list
 .\tela_hub.bat assets get ASSET_ID
 .\tela_hub.bat assets edit ASSET_ID --revision 1 --description-file .\character.txt --scene-file .\scene.txt
 .\tela_hub.bat assets fill-prompts --machine gb10
 
-# JSON 設定建立草稿，再查看、修改個別 prompt 後才 enqueue
+# Create a draft from JSON, inspect/edit individual prompts, then enqueue
 .\tela_hub.bat batches plan --file .\plan.json
 .\tela_hub.bat batches get BATCH_ID
 .\tela_hub.bat jobs edit JOB_ID --revision 1 --prompt-file .\final-prompt.txt --seed 42
@@ -92,11 +182,11 @@ Hub 的描述儲存在 SQLite；匯入時讀取既有 `.description.txt`／`.sce
 .\tela_hub.bat batches delete BATCH_ID
 ```
 
-`plan.json` 範例（ID 由 assets list 取得）：
+Example `plan.json` (obtain IDs from assets list):
 
 ```json
 {
-  "name": "舞蹈測試 2 × 5",
+  "name": "Motion tests 2 × 5",
   "kind": "motion",
   "machine": "gb10",
   "images": ["IMAGE_ID_1", "IMAGE_ID_2"],
@@ -111,9 +201,15 @@ Hub 的描述儲存在 SQLite；匯入時讀取既有 `.description.txt`／`.sce
 }
 ```
 
-`seed: null` 表示每部獨立隨機；數字表示固定 seed。Swap 使用 `kind: "swap"`、ref_char 的 images，若要維持影片比例可設 `aspect_ratio: "original"`。Lip 使用 `kind: "lip"`、ref_pics 的 images、ref_voice 的 sources。VLM 使用 `kind: "character_prompt"` 或 `"motion_prompt"`、images；不需要 sources，可選 `cpu: true`、`missing_only: true`。舊的 `size`／`context_seconds` 仍可使用，但不可分別與新 MP／比例或 overlap 欄位一起指定。
+`seed: null` means independent random seeds; an integer fixes the seed. Swap uses
+`kind: "swap"` and ref_char `images`; set `aspect_ratio: "original"` to keep the
+source video ratio. Lip uses `kind: "lip"`, ref_pics `images` and ref_voice
+`sources`. VLM uses `kind: "character_prompt"` or `"motion_prompt"` and `images`,
+without `sources`; optional settings include `cpu: true` and `missing_only: true`.
+Legacy `size` / `context_seconds` remain supported, but must not be combined with
+MP / aspect-ratio fields or overlap fields, respectively.
 
-完整 JSON API 也直接提供 CLI：
+The full JSON API is also available through the CLI:
 
 ```powershell
 .\tela_hub.bat call machines.list
@@ -123,121 +219,232 @@ Hub 的描述儲存在 SQLite；匯入時讀取既有 `.description.txt`／`.sce
 .\tela_hub.bat machines save --file .\machine.json
 ```
 
-API 入口是 `POST /api/call`，格式 `{"op":"batches.plan","args":{...}}`。與 CLI 共用 `service.py`，不會另開第二個 scheduler。預設 JSON 回應，失敗 exit 1、錯誤 JSON 寫到 stderr；logs --follow 為文字串流，Ctrl+C 只停止觀看。
+The API endpoint is `POST /api/call`, with
+`{"op":"batches.plan","args":{...}}`. It shares `service.py` with the CLI and
+does not start a second scheduler. Normal output is JSON; failures exit 1 and
+write JSON errors to stderr. `logs --follow` streams text; Ctrl+C stops viewing only.
 
-可用 operations：`state`、`machines.list/save/check/pause`、`assets.list/get/import/scan/edit/rename/delete/plan_missing_prompts`、`batches.list/plan/get/enqueue/reorder/cancel/delete`、`jobs.get/edit/retry/logs/results/import_result/import_refmod`、`autostart`。`assets.plan_missing_prompts` 接受 machine（可選 cpu），回傳按角色／場景分組的補缺草稿。所有修改的 asset/job 請傳目前 revision，避免覆寫別人的修改。`batches.reorder` 需傳所有未隱藏 batch ID 的完整順序，執行中組保持優先直到整組完成。
+Operations include `capabilities`, `catalog`, `state`, `machines.list/save/check/pause`,
+`assets.list/get/import/scan/edit/rename/delete/plan_missing_prompts`,
+`batches.list/plan/get/enqueue/reorder/cancel/delete/clear_completed`,
+`jobs.get/edit/retry/logs/results/import_result/import_refmod`,
+`maintenance.prepare/enqueue`, `models.check` and `autostart`.
+`assets.plan_missing_prompts` accepts a machine and optional cpu flag, returning
+missing-prompt drafts grouped by character / scene category. Pass the current
+revision when editing, renaming or deleting an asset, or editing a job, to prevent
+overwriting another edit. `batches.reorder` requires the complete order of all
+visible batch IDs. An active group keeps priority until its group finishes.
 
-「機器設定」提供「安裝 Tela」、「更新 Tela」、「檢查與安裝模型」及「更新 Tela Hub」，先檢查並確認確切版本或模型清單，按下確認即直接排入該機器佇列，不建立草稿。模型權重需另外準備；專用模型缺少時會明確報錯。安裝、升級、ARM64 原始碼建置與遠端檔案清理規則見 [MAINTENANCE.md](MAINTENANCE.md)。
+**Machines** provides **Install Tela**, **Update Tela**, **Check & install models**
+and **Update Tela Hub**. Inspect the exact version or model list, then confirm to
+queue the operation directly, without creating a draft. Model weights are separate
+from the package; missing specialized models are reported explicitly. See
+[installation, maintenance and storage](MAINTENANCE.md) for updates, ARM64 source
+builds and remote cleanup rules.
 
-遠端 Hub 生成結果位於機器設定的 `<root>/.hub/jobs/<job-id>/`。UI 顯示成功且本機 `hub_data/results/<job-id>` 檔案已下載後，可刪除該筆已完成工作的遠端副本。請保留執行中工作、共用 `.hub/blobs`、`.hub/bin` 及本機資料庫。
+Remote generated files live in the machine's configured `<root>/.hub/jobs/<job-id>/`.
+After the UI reports success and the local `hub_data/results/<job-id>.<ext>` final
+file has been downloaded, that completed job's remote copy can be deleted.
+Preserve active jobs, shared `.hub/blobs`, `.hub/bin` and the local database.
 
-HTTP 僅綁 127.0.0.1，寫入請求需 `X-Hub-Token`。同一使用者的本機程式可從 `GET /api/bootstrap` 取得 token；請勿將服務反向代理到公開網路。影片支援 HEAD／Range，觀看不需把整檔載入記憶體。瀏覽器沒有 autoplay；背景分頁暫停 polling。
+HTTP binds only to 127.0.0.1. Writes require `X-Hub-Token`; local programs running
+as the same user can retrieve it from `GET /api/bootstrap`. Do not reverse-proxy
+Hub to the public internet. Video supports HEAD / Range, so viewing does not load
+the whole file into memory. The browser does not autoplay; background tabs pause polling.
 
-自訂資料夾／port 的全域參數放在子命令之前：
+Put global data-directory / port flags before the subcommand:
 
 ```powershell
-python .\tools\hub.py --data G:\my_hub_data --port 8766 open
+tela-hub --data G:\my_hub_data --port 8766 open
 ```
 
-## 驗證範圍
+## Validation coverage
 
-77 項 CPU／整合測試（Windows 跳過 2 項不適用測試）涵蓋佇列、斷線、續跑、HTTP 權限與 Range、隱藏視窗、提示詞 revision、各模式素材與參數契約、維護直接排程與重複點擊去重、固定版本安裝、不同 CUDA 版本並存、模型分段下載／校驗與衝突保留。wheel 會在 checkout 外測試安裝。
+Version 0.5.0 has 124 CPU / integration tests, with two conditionally skipped in
+the local environment. They cover queueing, disconnections, recovery, HTTP access
+and Range, hidden processes, prompt revisions, task-specific media and parameter
+contracts, direct maintenance queueing and duplicate confirmation, pinned-version
+installation, parallel CUDA versions, resumable downloads, verification and
+conflict preservation. Wheels are also installed and checked outside the checkout.
 
-實際瀏覽器驗證 23 種生成工作的欄位與素材區塊、影片／音訊播放、隱藏欄位不送出、分鏡逐鏡編輯，以及模型維護確認後直接排隊。390px 手機版沒有橫向溢出，無 console error。介面沿用 True-black flat（seed 1424358451），使用真實素材與進度；沒有示意完成紀錄。
+Browser validation covers all 23 generation forms, media panels, video / audio
+playback, omission of hidden fields, per-shot storyboard edits and direct
+maintenance queueing after confirmation. The 390px mobile layout has no horizontal
+overflow or console errors. The UI shows actual assets, execution state and progress.
 
-本機 GPU 實測使用 RTX 5090、Tela 0.5.19、現有素材、1.2 MP 與 seed 42；涵蓋新增原生模式、原生長片、專用模型及圖片／影片放大。個別結果、原生尺寸、影格數與 log 由 Hub 保存。GB10 原有工作保留原版本與 frozen bundle，不中斷其代理程序。
+GPU testing has used RTX 5090 and GB10, Tela 0.5.19 and existing assets, including
+new native modes, native long video, specialized models and image / video
+upscaling. Test resolutions and durations vary; Hub retains individual outputs,
+dimensions, frame counts, elapsed time and logs. Short-clip timings should not be
+treated as 1.2 MP long-video performance. Existing work keeps its original runtime
+and frozen bundle.
 
-## 任務欄位與預覽
+## Task fields and previews
 
-- 只有 Motion／Swap／Lip 顯示分段長度與重疊秒數。
-- H3 Image 只顯示圖片、解析度、seed 與提示詞；沒有影片、音訊或秒數。
-- FL2VA／pi 使用首尾幀選擇器；Viggle 需要一部動作影片與角色／固定影格圖。
-- Inpainting／FaceFix 選 Canvas 與遮罩；影片長度沿用 Canvas，選靜圖時隱藏音訊。Canvas 與遮罩會同步裁切／補邊，成品依所選 MP 與比例輸出。
-- RefMod Build 只顯示烘焙素材與設定。Upscale 只選一張圖或一部影片及放大設定，沿用來源影格率／音軌。
-- 多參考模式的圖片、影片、聲音標為可選；素材順序會保存。播放影片會開啟播放器，音訊可直接播放；預覽不會勾選素材，也不會自動播放。
+- Only Motion / Swap / Lip show segment length and overlap controls.
+- H3 Image shows images, resolution, seed and prompts; no video, audio or duration.
+- FL2VA / pi use first/last-frame galleries. Viggle requires one motion video and
+  character / fixed-frame images.
+- Inpainting selects an original image / video (Canvas) and a manual mask. FaceFix
+  selects identity images, a target video and an automatic / manual mask. Video
+  duration follows the source. Canvas and mask share crop / padding transforms;
+  outputs use the chosen MP cap and ratio. Legacy CLI still-image Canvas inputs
+  remain supported; audio is hidden for still images.
+- RefMod Build shows baking references and settings only. Upscale takes one image
+  or one video and upscale settings, preserving the source frame rate / audio.
+- Multi-reference modes label image, video and audio inputs as optional. Selection
+  order is preserved. Video opens in a player; audio plays directly. Previewing
+  does not select an asset or autoplay it.
 
-## 模型檢查與直接維護排程
+## Model checks and direct maintenance queueing
 
-「機器設定 → 檢查與安裝模型」列出已安裝、可從該機 ComfyUI 複製及需要下載的權重，並顯示空間。確認後直接排程執行；每台機器仍一次執行一組。模型使用固定官方版本、SHA-256 與可續傳暫存檔，已有衝突檔案會保留。成功後只更新未來工作使用的模型設定。
+**Machines → Check & install models** lists installed weights, files available to
+copy from that machine's ComfyUI, downloads and disk space. Confirmation queues the
+operation directly; each machine still runs one group at a time. Downloads use
+pinned official revisions, SHA-256 verification and resumable temporary files.
+Existing conflicting files are preserved. Successful installation affects future
+jobs' model settings only.
 
-Blackwell 優先使用相容的 NVFP4 基底；pi-H3 DWD 配 INT8 FL2VA，避免原生 DWD 折疊與 NVFP4 不相容。AnyFlow 使用純基底與單一匹配適配器，避免重複載入或疊在已融合的 turbo 模型。自訂 Heretic text encoder 沿用本機來源。
+The generic installation catalog is separate from each machine's actual generation
+policy. This project's configured local and GB10 machines use `model_policy` to
+force the Sulphur main model and a shared INT8 Video VAE for encoding and decoding.
+Viggle still needs specialized weights; pi-H3 / AnyFlow keep their required adapters.
+See **This project's Sulphur / INT8 model configuration** below.
 
-CLI 與 UI 相同：
+CLI and UI use the same flow:
 
 ```powershell
 .\tela_hub.bat call models.check '{"machine":"local"}'
 .\tela_hub.bat call maintenance.prepare '{"kind":"install_tela","machine":"local","options":{"version":"latest","cuda":"cu128"}}'
-# 查看回應中的確切版本／清單後，用其 id 直接排程：
+# Review the returned exact version / list, then enqueue using its id:
 .\tela_hub.bat call maintenance.enqueue '{"id":"INSPECTION_ID"}'
 ```
 
+## Free-form prompts, first/last-frame batches and RefMods
 
-## 自由提示詞、首尾幀批次與 RefMod
+- First and last frames have separate multi-select galleries. Two first frames ×
+  three last frames create six jobs. With only one side selected, each image
+  generates separately. FL2VA needs at least one endpoint; pi can omit both.
+  Each pairing and seed is frozen in the draft.
+- Generation and storyboard prompts can use natural language without six section
+  headings. Empty prompts and invalid asset references are still checked. Edit or
+  reapply templates as needed. `{{character}}` and `{{scene}}` resolve to each
+  image's descriptions when its draft is created; later description edits do not
+  change existing drafts.
+- RefMod Build accepts a name and automatically adds successful results to
+  **Assets & prompts → RefMod references** after collection. Older results can be
+  named and added to the library, where names remain editable. Select them in
+  RefMod Render. The library keeps an independent copy after history is cleared.
+- Source-video previews are capped at 720px high and constrained by the viewport.
+  Click outside the preview dialog to close it and stop playback.
 
-- 首幀與尾幀各有圖片勾選區。2 張首幀 × 3 張尾幀會建立 6 項工作；只選一側時逐張生成。FL2VA 至少需要一張，pi 可不指定首尾幀。每項的最終配對與 seed 在草稿中固定。
-- 一般生成及分鏡的 prompt 可以是自然語言，不必包含六段標題。空白內容與無效素材引用仍會檢查。通用模板可編輯或重新套用；`{{character}}`、`{{scene}}` 在每項草稿建立時換成該圖片的描述，之後修改圖片描述不會改動既有草稿。
-- RefMod Build 可先填名稱；成功收集結果後自動加入「素材與提示詞 → RefMod 參考檔」。舊結果使用「命名／加入素材庫」，素材庫也能修改名稱。之後在 RefMod Render 勾選即可使用。素材庫保留獨立副本，清除工作紀錄不會移除它。
-- 來源影片預覽最高 720px，高度也受視窗限制；點彈窗外側可關閉，播放會停止。
-
-| 工作 | 適合用途 | 聲音方式 |
+| Mode | Best suited to | Audio |
 |---|---|---|
-| Lip Sync | 圖片＋既有長音檔，切段生成再拼接 | 使用所選音檔 |
-| Talking Head | 人物對鏡說話；可直接從對白文字生成聲音 | 生成對白，或鎖定既有音檔 |
-| I2V＋Audio | 一般圖片動畫，包含動作聲、環境音等 | 生成音訊，或鎖定既有音檔 |
+| Lip Sync | An image and existing long audio, generated in segments and joined | Uses the selected audio |
+| Talking Head | A person speaking to camera; can generate speech from dialogue text | Generate dialogue or lock existing audio |
+| I2V + Audio | General image animation, including action sounds and ambience | Generate audio or lock existing audio |
 
-後兩者是原生生成的用途模板，並非各自獨立的模型。Talking Head 的範例對白請換成實際台詞；生成模式中的聲音參考用於條件參考，鎖定模式才保留原音檔內容。三者的 UI 均不提供「無音訊」。I2V 生成音訊對環境聲／音效有用途，已有完整配音時建議鎖定音檔。
+The latter two are native generation templates rather than separate models.
+Replace Talking Head's example dialogue with your own lines. In generation mode,
+selected audio provides conditioning; locked mode preserves the original track.
+None of these three UI modes offers **No audio**. I2V audio generation is useful
+for ambience and effects; lock audio when you already have a complete voice track.
 
-CLI 與 UI 使用同一組操作：
+CLI and UI share the same operations:
 
 ```powershell
-tela-hub jobs import-refmod JOB_ID --name "紅外套角色"
-tela-hub assets rename ASSET_ID --revision 1 --name "紅外套角色 v2"
+tela-hub jobs import-refmod JOB_ID --name "Red coat character"
+tela-hub assets rename ASSET_ID --revision 1 --name "Red coat character v2"
 ```
 
-首尾幀的 CLI 批次選項是 `options.first_frame_ids`、`options.last_frame_ids`（素材 ID 陣列）；舊的單張 `first_frame_id`、`last_frame_id` 仍可使用，每側請擇一格式。
+The first/last-frame CLI batch options are `options.first_frame_ids` and
+`options.last_frame_ids` (asset ID arrays). Legacy single-image `first_frame_id` /
+`last_frame_id` remain available; use only one format per side.
 
+## Library imports, elapsed time and drag-and-drop (0.4)
 
-## 成品入庫、執行耗時與拖曳匯入（0.4）
-
-- 每項成品與執行紀錄會顯示耗時秒數。新工作計算實際執行時間，包含 SAM3 前處理、生成及比較影片，不含排程等待；續跑會累計執行時間。能從舊程序時間戳還原的歷史工作顯示實際耗時，其餘會明確標為估計值（可能含等待）。
-- 在「素材與提示詞」切換到目標分類後，可拖曳多個檔案到頁面加入。匯入按鈕仍可使用，匯入中的檔案數量會顯示在拖曳區。
-- 已完成成品下方的「改名並加入素材庫」支援圖片、影片、音訊及 RefMod。圖片可選場景／人物圖、角色圖或遮罩分類；素材庫保留獨立副本，清除工作紀錄不影響已匯入素材，results 原始成品也保持原檔名。相同內容在同分類會重用同一筆素材。
+- Finished outputs and job records show elapsed seconds. New jobs measure actual
+  execution time, including SAM3 preprocessing, generation and comparison, but
+  excluding queue wait. Resumed execution time accumulates. Historical jobs use
+  actual process timestamps where available; other values are explicitly marked
+  as estimates and may include waiting.
+- In **Assets & prompts**, choose a category and drop multiple files onto the page.
+  The import button remains available. The drop area shows import progress.
+- **Name & add to library** supports finished images, video, audio and RefMods.
+  Images can be classified as scene / person images, character images or masks.
+  The library keeps independent copies after task history is cleared; original
+  files in results keep their filenames. Identical content in the same category
+  reuses the existing asset record.
 
 ```powershell
-tela-hub jobs import-result JOB_ID --name "新場景" --category ref_pics
-tela-hub jobs import-result JOB_ID --name "短片範例" --category ref_vids
+tela-hub jobs import-result JOB_ID --name "New scene" --category ref_pics
+tela-hub jobs import-result JOB_ID --name "Example clip" --category ref_vids
 tela-hub jobs get JOB_ID
 ```
 
-## SAM3.1 自動 FaceFix
+## Automatic SAM3.1 FaceFix
 
-1. 選 FaceFix，在「臉部／身份圖片參考」勾選參考圖，在「要修復的參考影片」勾選一部影片。可先預覽，再勾選素材。
-2. 「臉部遮罩來源」預設為 SAM3.1，可直接填 `face`；多人畫面可寫 `face of the woman` 等具體目標。可調整信心門檻，或切換回手動遮罩。
-3. 工作先使用目標機器的 ComfyUI Python 載入 `sam3.1_multiplex_fp16.safetensors`，依文字偵測、追蹤臉部並產生遮罩，再卸載該程序，交由 Tela 局部修復。
+1. Select FaceFix, choose reference images in **Face / identity images**, and select
+   one video in **Video to repair**. Preview assets before selecting them if needed.
+2. **Face mask source** defaults to SAM3.1. Use `face`, or identify a target in a
+   multi-person scene with text such as `face of the woman`. Adjust the confidence
+   threshold or switch to a manual mask as needed.
+3. The worker uses the target machine's ComfyUI Python to load
+   `sam3.1_multiplex_fp16.safetensors`, detect and track the face, and generate the
+   mask. That process exits before Tela performs local repair.
 
-實作依附件中的 `SAM3_VideoTrack → SAM3_TrackToMask → 遮罩收縮／擴張 → FaceFix 裁切修復` 流程。影片鏡頭切換會重設追蹤；每次最多處理 120 幀追蹤（可在進階 JSON 設 `mask_chunk_frames`），使用上一批末幀遮罩銜接，避免把整段影片一次載入 RAM。SAM 輸入長邊上限 640，再還原為與生成 Canvas 相同的尺寸和幀率。沒有偵測到臉會停止並留下 log，不會以整張畫面作遮罩。
+The implementation follows the supplied ComfyUI workflow:
+`SAM3_VideoTrack → SAM3_TrackToMask → mask shrink / grow → FaceFix crop repair`.
+Shot changes reset tracking. Tracking runs in chunks of at most 120 frames by
+default (`mask_chunk_frames` in advanced JSON), carrying the previous chunk's last
+mask forward rather than loading the entire video into RAM. SAM input's long edge
+is capped at 640, then masks are restored to the generation Canvas dimensions and
+frame rate. If no face is detected, the job stops with a log instead of using a
+full-frame mask.
 
-ComfyUI 需具有核心 `SAM3_VideoTrack`、`SAM3_TrackToMask` 節點及 PyTorch、PyAV、NumPy、OpenCV。權重可透過「檢查與安裝模型」安裝。Hub 本體依然只使用 Python 標準函式庫，不載入 GPU 模型。
+ComfyUI needs the core `SAM3_VideoTrack` and `SAM3_TrackToMask` nodes, plus PyTorch,
+PyAV, NumPy and OpenCV. Install weights through **Check & install models**. Hub
+itself still uses only the Python standard library and does not load GPU models.
 
-進階設定可用 `auto_mask: "sam3"`、`mask_prompt`、`sam3_threshold`、`mask_grow`（預設 16）、`mask_shrink`（預設 12）、`mask_chunk_frames`。手動模式指定 `mask_id`，不可同時要求自動遮罩。
+Advanced settings include `auto_mask: "sam3"`, `mask_prompt`, `sam3_threshold`,
+`mask_grow` (default 16), `mask_shrink` (default 12) and `mask_chunk_frames`.
+Manual mode specifies `mask_id` and must not also request automatic masking.
 
-## 本專案的 Sulphur／INT8 模型設定
+## This project's Sulphur / INT8 model configuration
 
-依本機與 GB10 的 `model_policy`，標準 MiniMax-H3 工作固定使用 `Sulphur3_10ErosMax_SingularityV2_TriPRISM_TurboFusion_realism_int8_convrot.safetensors`。FL2VA、Ref2VA、一般圖像、FaceFix、分鏡、AnyFlow 與 pi-H3 的標準主模型選擇均套用此設定，沒有 NVFP4 主模型自動回退；不額外疊加 LightX2V／Turbo Fusion LoRA。Text encoder 沿用指定 Heretic 模型。
+With the local and GB10 machines' `model_policy`, standard MiniMax-H3 jobs use
+`Sulphur3_10ErosMax_SingularityV2_TriPRISM_TurboFusion_realism_int8_convrot.safetensors`.
+The policy applies to FL2VA, Ref2VA, image generation, FaceFix, storyboards, AnyFlow
+and pi-H3. There is no automatic fallback to an NVFP4 main model and no extra
+LightX2V / Turbo Fusion LoRA. The configured Heretic text encoder remains in use.
 
-Video VAE 編碼、解碼共用 `minimax_h3_video_vae_int8_convrot.safetensors`，並明確指定 INT8 運算；這也適用於 RefMod 的視覺編碼。Viggle Remake 是獨立架構，仍需專用 checkpoint，介面會清楚說明；其 Video VAE 同樣為 INT8。pi-H3 與 AnyFlow 各自必要的專用 adapter 保留。
+Video VAE encoding and decoding share
+`minimax_h3_video_vae_int8_convrot.safetensors`, with INT8 computation explicitly
+selected. This also applies to RefMod visual encoding. Viggle Remake uses a
+separate architecture and still requires its specialized checkpoint, as explained
+in the UI; its Video VAE is also INT8. Required pi-H3 and AnyFlow adapters remain enabled.
 
-舊的執行中任務與其 preset 保持原設定。尚未派送的草稿／排隊工作已改用新設定，prompt 與 seed 保留。舊檔案留作備份，不覆蓋執行中的權重或 worker bundle。
+Machine model settings apply to newly created jobs. Existing jobs retain their
+recorded settings; create a new draft to use a new model configuration. Updating
+does not overwrite running jobs, presets, weights or frozen worker bundles.
 
+## Recent results pagination and asset deletion
 
-## 最近結果分頁與素材刪除
+**Recent results** shows 12 groups per page. Use page numbers or Previous / Next
+to view all history. Active tasks and drafts keep their original lists. Page
+numbers adjust automatically after history is cleared.
 
-「最近結果」每頁顯示 12 組，可用頁碼或上一頁／下一頁查看全部紀錄。執行中任務與草稿維持原本列表；清除紀錄後頁碼會自動調整。
-
-素材卡片提供「刪除」：從素材庫隱藏這一筆，保留原始檔、共用 blob 與已建立工作的快照，避免破壞排程與過往結果。重新匯入相同檔案可恢復同一筆素材；新建任務不可選用已刪除項目。刪除後尚在執行的 VLM 結果不會把它自動加回素材庫。
+Each asset card has **Delete**. It hides the record from the library while
+preserving original files, shared blobs and existing job snapshots. Reimporting
+the same file can restore the same asset record. New jobs cannot select deleted
+assets. A VLM job still running when an asset is deleted will not add it back automatically.
 
 ```powershell
 tela-hub assets delete ASSET_ID --revision 1
 ```
 
-所有用於圖片、影片及手動遮罩的選取區都使用縮圖卡片與預覽按鈕。FaceFix 的圖片區是身份參考，影片區是待修復的目標，目標影片不會同時當成 guide reference 傳給引擎。Inpainting 的原始圖片／影片與遮罩也各有獨立卡片區；每個原始素材／遮罩區只能選一個。FL2VA 首尾幀仍可分別多選。
+All image, video and manual-mask inputs use thumbnail cards and preview buttons.
+FaceFix image inputs are identity references; its video input is the repair target,
+which is not duplicated as a guide reference. Inpainting has separate Canvas and
+mask galleries, each allowing one selection. FL2VA first and last frames remain
+independently multi-selectable.
