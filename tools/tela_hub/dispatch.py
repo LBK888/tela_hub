@@ -10,6 +10,7 @@ import time
 
 from .core import Hub, END
 from .transport import Transport
+from .artifacts import NAMES, result_path, verified
 
 
 class Dispatcher:
@@ -35,6 +36,7 @@ class Dispatcher:
         while not self.stop.is_set():
             job = None
             try:
+                self.clear_pending(key)
                 job = self.hub.claim(key)
                 if job:
                     self.tick(job)
@@ -76,9 +78,7 @@ class Dispatcher:
             if previous.get('status') in END:
                 # Deleting remote artifacts must never silently rerender a known
                 # completed task. Validate recovered copies or report the loss.
-                from .agent import digest
-                valid=all((self.hub.data/'results'/job['id']/name).is_file() and
-                          digest(self.hub.data/'results'/job['id']/name)==meta['sha256']
+                valid=all(verified(result_path(self.hub.data,job['id'],name),meta)
                           for name,meta in previous.get('files',{}).items())
                 if valid:
                     snapshot=dict(previous,log='',offset=offset,log_bytes=offset,remote_removed=True)
@@ -102,10 +102,11 @@ class Dispatcher:
             # Drain it before releasing this job, including failure/cancel logs.
             self.hub.update_job(job['id'], 'collecting', snapshot, snapshot.get('error'))
             return
-        if status == 'succeeded':
+        if status in END and snapshot.get('files'):
             self.hub.update_job(job['id'], 'collecting', snapshot)
             for name, metadata in snapshot.get('files', {}).items():
                 transport.download(job['id'], name, metadata)
+        if status == 'succeeded':
             if snapshot.get('activation'):
                 with self.hub.db(True) as db:
                     receipt='activation:'+job['id']
@@ -138,6 +139,47 @@ class Dispatcher:
         if status == 'missing':
             status = 'starting'
         self.hub.update_job(job['id'], status, snapshot, snapshot.get('error'))
+
+    def clear_pending(self, machine):
+        with self.hub.db() as db:
+            rows=list(db.execute('SELECT c.batch FROM cleanups c JOIN batches b ON b.id=c.batch WHERE b.machine=? AND c.status="pending" ORDER BY c.updated',(machine,)))
+        for row in rows[:1]:
+            key=row['batch']
+            try:
+                batch=self.hub.batch(key)
+                if batch['status'] not in END or any(j['status'] not in END for j in batch['jobs']):
+                    raise ValueError('Group is still active; cleanup refused')
+                for job in batch['jobs']:
+                    if job['dispatched']:
+                        # Use a new management bundle, never overwrite the worker's frozen code.
+                        machine=dict(job['config']['machine']);machine.pop('bundle',None)
+                        transport=Transport(machine,self.hub.data);transport.deploy()
+                        snapshot=transport.rpc({'action':'snapshot','id':job['id']})
+                        if snapshot['status'] not in (*END,'missing'):
+                            raise ValueError('Remote worker has not stopped; cleanup will retry')
+                        files=dict((job.get('remote') or {}).get('files',{}))
+                        for name,meta in snapshot.get('files',{}).items():
+                            if name in files and files[name]!=meta:
+                                raise ValueError('Remote artifact changed after collection; preserving both copies: '+name)
+                        files.update(snapshot.get('files',{}))
+                        for name,meta in files.items():
+                            path=result_path(self.hub.data,job['id'],name)
+                            if not verified(path,meta):
+                                if snapshot['status']=='missing':raise ValueError('Final artifact is missing; cleanup refused')
+                                transport.download(job['id'],name,meta)
+                        transport.rpc({'action':'cleanup','id':job['id'],'files':files})
+                    # Resolve legacy results before discarding any workspace.
+                    for name in NAMES:result_path(self.hub.data,job['id'],name)
+                    (self.hub.data/'logs'/(job['id']+'.log')).unlink(missing_ok=True)
+                with self.hub.db(True) as db:
+                    db.execute('UPDATE batches SET deleted=1 WHERE id=?',(key,))
+                    for job in batch['jobs']:
+                        remote=dict(job.get('remote') or {});remote.pop('progress',None)
+                        db.execute('UPDATE jobs SET remote=? WHERE id=?',(json.dumps(remote),job['id']))
+                    db.execute('UPDATE cleanups SET status="done",error=NULL,updated=? WHERE batch=?',(time.time(),key))
+            except Exception as exc:
+                with self.hub.db(True) as db:
+                    db.execute('UPDATE cleanups SET error=?,updated=? WHERE batch=?',(str(exc),time.time(),key))
 
     @staticmethod
     def agent_config(config):

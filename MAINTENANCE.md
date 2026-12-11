@@ -79,8 +79,25 @@ On a target machine:
   bin/<bundle-hash>/            # immutable worker code
 ```
 
-Hub downloads and checksums results to `<hub_data>/results/<job-id>` and full logs
-to `<hub_data>/logs/<job-id>.log`. VLM results are committed to SQLite revisions.
+Hub downloads and checksums final results directly into `<hub_data>/results/`:
+`<job-id>.mp4`, `<job-id>_compare.mp4`, `<job-id>.png`, `<job-id>.wav`, or
+`<job-id>.safetensors`. Old per-job result folders migrate automatically, retaining
+both copies and reporting a conflict if their contents differ. Logical media URLs
+and CLI `jobs results <id>` remain compatible. Full logs live at
+`<hub_data>/logs/<job-id>.log`. VLM results are committed to SQLite revisions.
+
+Stopping a running group leaves it in recent results as **已中斷**. Completed pairs
+and committed main videos remain viewable even if comparison creation was stopped.
+Stopping does not automatically clear intermediate files needed for an explicit retry.
+
+**清除已完成** / `tela-hub batches clear-completed` requests cleanup of successful
+groups only. Failed/interrupted groups have an individual **清除紀錄** action
+(`batches delete <id>`), which also discards their ability to resume. Cleanup first
+verifies local final artifacts, confirms all remote processes have exited, then
+removes that group's logs and job workspaces. Flat final outputs remain. A durable
+cleanup receipt survives restarts; an offline machine or conflicting artifact
+leaves the record visible with a retry status. Shared blobs, models and bundles
+are retained. Clearing never launches generation or permits retrying a cleared job.
 
 After the UI says **Succeeded** and local files are present, remote copies of
 that completed job may be deleted without losing local playback. This removes

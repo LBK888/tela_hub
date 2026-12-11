@@ -17,6 +17,7 @@ import uuid
 from .core import Hub
 from .dispatch import Dispatcher
 from .service import Service
+from .artifacts import result_path
 
 STATIC = Path(__file__).with_name('static')
 THUMB_LOCK = threading.Semaphore(1)
@@ -127,7 +128,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.hub.job(parts[2])
                 if parts[3] not in ('output.mp4','output.png','output.wav','output.safetensors','comparison.mp4'):
                     raise ValueError('Unknown result')
-                return self.file(self.hub.data / 'results' / parts[2] / parts[3], cache=True)
+                return self.file(result_path(self.hub.data, parts[2], parts[3]), cache=True)
             names = {'/': 'index.html', '/index.html': 'index.html', '/app.js': 'app.js', '/style.css': 'style.css', '/Inter.ttf': 'Inter.ttf'}
             if url.path in names:
                 return self.file(STATIC / names[url.path])
@@ -207,6 +208,8 @@ def serve(data, port):
         fcntl.flock(guard.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
     server = Server(('127.0.0.1', port), Handler)
     server.service = Service(hub, port)
+    from .artifacts import migrate_results
+    migrate_results(hub.data)
     dispatch = Dispatcher(hub)
     dispatch.start()
     def restart_watch():

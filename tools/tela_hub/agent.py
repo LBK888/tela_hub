@@ -253,6 +253,8 @@ def preserve_uncommitted(folder, log):
 
 
 def comparison(source, output, destination, log, cancel=None, tree=None):
+    destination=Path(destination)
+    pending=destination.with_name(destination.stem+'.pending'+destination.suffix)
     info = json.loads(subprocess.check_output(['ffprobe', '-v', 'error', '-show_streams',
                                                '-of', 'json', str(output)]))
     video = next(s for s in info['streams'] if s['codec_type'] == 'video')
@@ -263,7 +265,7 @@ def comparison(source, output, destination, log, cancel=None, tree=None):
                '-filter_complex', f'[0:v]{panel}[a];[1:v]{panel}[b];[a][b]hstack=inputs=2:shortest=1[v]',
                '-map', '[v]', '-map', '1:a?', '-c:v', 'libx264', '-threads', '1',
                '-preset', 'veryfast', '-crf', '26', '-c:a', 'aac', '-b:a', '128k',
-               '-pix_fmt', 'yuv420p', '-shortest', '-movflags', '+faststart', str(destination)]
+               '-pix_fmt', 'yuv420p', '-shortest', '-movflags', '+faststart', str(pending)]
     with open(log, 'ab') as stream:
         if tree is None:
             subprocess.run(command, stdout=stream, stderr=stream, check=True)
@@ -279,6 +281,7 @@ def comparison(source, output, destination, log, cancel=None, tree=None):
                 time.sleep(.3)
             if child.returncode:
                 raise RuntimeError(f'Comparison failed with code {child.returncode}')
+    os.replace(pending,destination)
 
 
 def wait_gpu_idle(folder, state):
@@ -431,6 +434,12 @@ def worker(base, job):
             rendered = read(folder / 'output.work/state.json', {})
             if rendered.get('status') != 'complete' or not (folder / 'output.mp4').is_file():
                 raise RuntimeError('Renderer exited without a committed complete output; resume required')
+        # Publish only the validated, committed main output. A cancelled comparison
+        # must not discard the complete video, and pending files are never artifacts.
+        state['files'] = {name: {'bytes':(folder/name).stat().st_size,'sha256':digest(folder/name)}
+                          for name in ('output.mp4','output.png','output.wav','output.safetensors')
+                          if (folder/name).is_file()}
+        atomic(folder/'status.json',state)
         if config['kind'].endswith('_prompt'):
             results = []
             for item in config['images']:
@@ -467,6 +476,36 @@ def worker(base, job):
             if owner.get('pid') == os.getpid():
                 gpu_lock.unlink(missing_ok=True)
         atomic(folder / 'status.json', state)
+
+
+def committed_files(folder, status):
+    files=dict(status.get('files',{}))
+    config=read(folder/'config.json',{})
+    if config.get('adapter')=='native':
+        receipt=read(folder/'native-state.json',{})
+        name='output.'+config.get('output_ext','mp4')
+        if name not in ('output.mp4','output.png','output.wav','output.safetensors'):
+            raise ValueError('Invalid committed output name')
+        path=folder/name
+        if name not in files and receipt.get('sha256') and path.is_file() and digest(path)==receipt['sha256']:
+            files[name]={'bytes':path.stat().st_size,'sha256':receipt['sha256']}
+    elif config.get('kind') in ('motion','swap','lip'):
+        rendered=read(folder/'output.work/state.json',{})
+        path=folder/'output.mp4'
+        receipt=rendered.get('output',{})
+        if ('output.mp4' not in files and rendered.get('status')=='complete' and receipt.get('sha256')
+                and path.is_file() and path.stat().st_size==receipt.get('size') and digest(path)==receipt['sha256']):
+            files['output.mp4']={'bytes':path.stat().st_size,'sha256':receipt['sha256']}
+    return files
+
+
+def linked(path):
+    # Python 3.11 has no Path.is_junction(). The reparse bit also covers Windows
+    # directory junctions so cleanup never follows an edited workspace boundary.
+    try:
+        return path.is_symlink() or bool(getattr(path.lstat(),'st_file_attributes',0) & 0x400)
+    except FileNotFoundError:
+        return False
 
 
 def rpc(base, request):
@@ -508,6 +547,8 @@ def rpc(base, request):
     status = read(status_path)
     native_owner=read(folder/'native-child.json',{})
     if action == 'launch':
+        if (base/'cleaned'/safe_id(request['id'])).exists():
+            raise ValueError('Job workspace was cleared; create a new job instead')
         folder.mkdir(parents=True, exist_ok=True)
         config = request['config']
         key = hashlib.sha256(json.dumps(config, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
@@ -574,8 +615,35 @@ def rpc(base, request):
         if status['status']=='succeeded' and (folder / 'activation.json').exists():
             try:status['activation'] = read(folder / 'activation.json')
             except (OSError,ValueError):status.update(status='failed',error='Invalid activation receipt; inspect the maintenance log')
-        status['files'] = status.get('files', {}) if status['status'] == 'succeeded' else {}
+        status['files'] = committed_files(folder,status) if status['status'] in TERMINAL else {}
         return status
+    if action == 'cleanup':
+        # Cleanup is a management operation, not launch/retry. Check live ownership
+        # even for a terminal status (the worker may still be exiting).
+        jobs=(base/'jobs').resolve()
+        if linked(base/'jobs') or linked(folder) or folder.resolve().parent!=jobs:
+            raise ValueError('Unsafe job directory')
+        if status and status['status'] not in TERMINAL:
+            raise ValueError('Cannot clean an active job')
+        if owns_process(status or {}) or owns_process(status or {},'child_pid') or owns_process(native_owner):
+            raise ValueError('Job processes are still alive')
+        if (folder/'launch.lock').exists() and not clean_dead_lock(folder/'launch.lock'):
+            raise ValueError('Job launch is still active')
+        expected=request.get('files',{})
+        for name,meta in committed_files(folder,status or {}).items():
+            if expected.get(name)!=meta:raise ValueError('Archive manifest does not match remote artifacts')
+        for name in ('output.mp4','output.png','output.wav','output.safetensors','comparison.mp4'):
+            path=folder/name
+            if path.is_file() and (name not in expected or digest(path)!=expected[name]['sha256']):
+                raise ValueError('Unarchived output file; cleanup refused: '+name)
+        atomic(base/'cleaned'/safe_id(request['id']),{'files':expected,'cleared':time.time()})
+        if folder.exists():
+            # Reject links/junctions rather than follow a user-modified workspace.
+            for path in folder.rglob('*'):
+                if linked(path) or not path.resolve().is_relative_to(folder.resolve()):
+                    raise ValueError('Job workspace contains a link; cleanup refused')
+            shutil.rmtree(folder)
+        return {'cleaned':True}
     if action == 'cancel':
         if not status:
             return {'status': 'cancelled'}

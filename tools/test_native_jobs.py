@@ -74,7 +74,7 @@ class NativeRecipeTests(unittest.TestCase):
             Dispatcher(self.h).tick(self.h.job(j['id']))
             self.assertFalse(any(c.args[0].get('action')=='launch' for c in factory.return_value.rpc.call_args_list))
         self.assertEqual('succeeded',self.h.job(j['id'])['status'])
-        (root/'output.mp4').unlink();self.h.update_job(j['id'],'collecting',previous)
+        (self.h.data/'results'/(j['id']+'.mp4')).unlink();self.h.update_job(j['id'],'collecting',previous)
         with patch('tela_hub.dispatch.Transport') as factory:
             factory.return_value.rpc.return_value={'status':'missing'}
             Dispatcher(self.h).tick(self.h.job(j['id']))
@@ -96,7 +96,7 @@ class NativeRecipeTests(unittest.TestCase):
         for name in names + ['run.log', 'output.uncommitted.mp4']:
             (folder / name).write_bytes(b'collected fixture')
         result = Service(self.h).call('jobs.results', {'id': job['id']})
-        self.assertEqual(set(names), {Path(p).name for p in result['files']})
+        self.assertEqual({job['id']+'.png',job['id']+'.wav',job['id']+'.safetensors',job['id']+'_compare.mp4'}, {Path(p).name for p in result['files']})
         self.assertEqual(job['id'], result['job']['id'])
 
 if __name__=='__main__':unittest.main()

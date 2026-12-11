@@ -103,7 +103,7 @@ class HubTests(unittest.TestCase):
         self.h.pause('local', False); j = self.h.claim('local')
         self.h.cancel(b['id'], True)
         self.assertEqual('cancelling', Hub(self.h.data).claim('local')['status'])
-        self.assertEqual([], self.h.batches())
+        self.assertEqual(b['id'], self.h.batches()[0]['id'])
         self.h.update_job(j['id'], 'cancelled'); self.h.claim('local')
         self.assertEqual('cancelled', self.h.batch(b['id'])['status'])
 

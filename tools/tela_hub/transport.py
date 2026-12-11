@@ -12,6 +12,7 @@ import quiet_process as subprocess
 import sys
 
 from . import agent
+from .artifacts import result_path
 
 BUNDLE = ('agent.py', 'long_render.py', 'batch_render.py', 'vlm_prompts.py', 'quiet_process.py', 'catalog.py', 'native_job.py', 'maintenance.py', 'model_store.py', 'model_catalog.py')
 
@@ -108,12 +109,11 @@ class Transport:
                 raise RuntimeError(result.stderr.decode('utf-8', 'replace')[-2000:] or result.stdout.decode('utf-8', 'replace'))
 
     def download(self, job, name, metadata):
-        root = self.data / 'results' / agent.safe_id(job)
-        root.mkdir(parents=True, exist_ok=True)
-        target = root / name
+        target = result_path(self.data, job, name)
+        target.parent.mkdir(parents=True, exist_ok=True)
         if target.exists() and target.stat().st_size == metadata['bytes'] and agent.digest(target) == metadata['sha256']:
             return str(target)
-        temp = target.with_suffix('.download')
+        temp = target.with_name(target.name + '.download')
         try:
             with temp.open('wb') as stream:
                 result = subprocess.run(self.command('--get', job, name), stdout=stream, stderr=subprocess.PIPE, timeout=3600)

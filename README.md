@@ -27,7 +27,7 @@ Portable layout:
 workspace/
   tela/                  # upstream Tela checkout and versioned native runtimes
   tela_hub/              # this repository
-    hub_data/            # private database, blobs, logs, downloaded results
+    hub_data/            # private database, blobs, logs; flat final files in results/
     tela-windows-works/  # private legacy scripts and references
     my_asset/            # private input materials
     local_config/       # private machine presets

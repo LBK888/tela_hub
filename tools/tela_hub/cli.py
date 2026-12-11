@@ -95,6 +95,7 @@ def parser():
             edit = sub.add_parser('edit'); edit.add_argument('id'); edit.add_argument('--revision', type=int, required=True)
             edit.add_argument('--description-file', type=Path, required=True); edit.add_argument('--scene-file', type=Path)
         if family == 'batches':
+            sub.add_parser('clear-completed', help='Clear terminal history, logs and work files; keep flat final outputs')
             plan = sub.add_parser('plan'); plan.add_argument('--file', type=Path, required=True)
             for name in ('get', 'enqueue', 'cancel', 'delete'):
                 sub.add_parser(name).add_argument('id')
@@ -151,6 +152,8 @@ def main():
                 elif args.action == 'fill-prompts':
                     op = 'assets.plan_missing_prompts'
                     payload.update(machine=args.machine, cpu=args.cpu)
+                elif args.action == 'clear-completed':
+                    op = 'batches.clear_completed'
                 elif args.action == 'import':
                     payload.update(path=str(Path(args.path).resolve()), category=args.category)
                 elif args.action == 'reorder':

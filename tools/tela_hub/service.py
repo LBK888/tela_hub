@@ -8,6 +8,7 @@ import sys
 
 from .core import Hub, REPO
 from .transport import check_machine
+from .artifacts import NAMES, result_path
 
 
 def startup_file():
@@ -64,13 +65,14 @@ class Service:
             'batches.reorder': lambda: h.reorder(a['ids']),
             'batches.cancel': lambda: h.cancel(a['id']),
             'batches.delete': lambda: h.cancel(a['id'], delete=True),
+            'batches.clear_completed': h.clear_completed,
             'jobs.get': lambda: h.job(a['id']),
             'jobs.edit': lambda: h.job_edit(a['id'], a['revision'], a.get('prompt'), a.get('seed'), a.get('shots')),
             'jobs.retry': lambda: h.retry(a['id']),
             'jobs.logs': lambda: h.logs(a['id'], a.get('offset', 0)),
             'jobs.results': lambda: {'job': h.job(a['id']), 'files': [
-                str(path) for name in ('output.mp4', 'output.png', 'output.wav', 'output.safetensors', 'comparison.mp4')
-                if (path := h.data / 'results' / a['id'] / name).is_file()]},
+                str(path) for name in NAMES
+                if (path := result_path(h.data, a['id'], name)).is_file()]},
             'autostart': lambda: autostart(a.get('action', 'status'), h.data, self.port),
         }
         if op not in operations:

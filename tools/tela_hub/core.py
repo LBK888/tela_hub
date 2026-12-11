@@ -13,6 +13,7 @@ import shutil
 import sqlite3
 import quiet_process as subprocess
 import sys
+import threading
 import time
 import uuid
 
@@ -58,6 +59,7 @@ def media_info(path):
 class Hub:
     def __init__(self, data):
         self.data = Path(data).resolve()
+        self.lifecycle_lock = threading.RLock()
         self.data.mkdir(parents=True, exist_ok=True)
         for name in ('blobs', 'logs', 'results', 'thumbs'):
             (self.data / name).mkdir(exist_ok=True)
@@ -78,6 +80,8 @@ class Hub:
                     created REAL NOT NULL, updated REAL NOT NULL);
                 CREATE INDEX IF NOT EXISTS job_batch ON jobs(batch, position);
                 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS cleanups (
+                    batch TEXT PRIMARY KEY, status TEXT NOT NULL, error TEXT, updated REAL NOT NULL);
             ''')
             if 'dispatched' not in {r['name'] for r in db.execute('PRAGMA table_info(jobs)')}:
                 db.execute('ALTER TABLE jobs ADD COLUMN dispatched INTEGER DEFAULT 0')
@@ -487,7 +491,8 @@ class Hub:
 
     def batches(self):
         with self.db() as db:
-            return [dict(r, counts={s['status']: s['n'] for s in db.execute('SELECT status,COUNT(*) n FROM jobs WHERE batch=? GROUP BY status', (r['id'],))})
+            return [dict(r, cleanup=dict(c) if (c := db.execute('SELECT status,error FROM cleanups WHERE batch=?',(r['id'],)).fetchone()) else None,
+                         counts={s['status']: s['n'] for s in db.execute('SELECT status,COUNT(*) n FROM jobs WHERE batch=? GROUP BY status', (r['id'],))})
                     for r in db.execute('SELECT * FROM batches WHERE deleted=0 ORDER BY position,created')]
 
     def batch(self, key):
@@ -542,13 +547,32 @@ class Hub:
         return self.batches()
 
     def cancel(self, key, delete=False):
-        with self.db(True) as db:
-            if not db.execute('SELECT 1 FROM batches WHERE id=?', (key,)).fetchone():
-                self._missing('batch')
-            db.execute('UPDATE jobs SET status="cancelled",updated=? WHERE batch=? AND status IN ("draft","queued")', (time.time(), key))
-            db.execute('UPDATE jobs SET status="cancelling",updated=? WHERE batch=? AND status IN ("starting","running","waiting","comparing","orphaned")', (time.time(), key))
-            db.execute('UPDATE batches SET status="cancelling",deleted=MAX(deleted,?) WHERE id=?', (int(delete), key))
+        with self.lifecycle_lock, self.db(True) as db:
+            row=db.execute('SELECT * FROM batches WHERE id=?',(key,)).fetchone()
+            if not row:self._missing('batch')
+            if row['status'] in END:
+                if delete:self._request_clear(db,key)
+            else:
+                started=db.execute('SELECT 1 FROM jobs WHERE batch=? AND dispatched=1',(key,)).fetchone()
+                db.execute('UPDATE jobs SET status="cancelled",updated=? WHERE batch=? AND status IN ("draft","queued")', (time.time(), key))
+                db.execute('UPDATE jobs SET status="cancelling",updated=? WHERE batch=? AND status NOT IN ("succeeded","failed","cancelled")', (time.time(), key))
+                # A stopped running group remains in history, including its successful pairs.
+                db.execute('UPDATE batches SET status=?,deleted=? WHERE id=?',
+                           ('cancelling' if started else 'cancelled',int(delete and not started),key))
         return self.batch(key)
+
+    @staticmethod
+    def _request_clear(db,key):
+        if db.execute('SELECT 1 FROM jobs WHERE batch=? AND status NOT IN ("succeeded","failed","cancelled")',(key,)).fetchone():
+            raise ValueError('Wait for the job to stop and finish collecting before clearing it')
+        db.execute('INSERT INTO cleanups VALUES(?,"pending",NULL,?) ON CONFLICT(batch) DO UPDATE SET status="pending",error=NULL,updated=excluded.updated',
+                   (key,time.time()))
+
+    def clear_completed(self):
+        with self.lifecycle_lock, self.db(True) as db:
+            keys=[r[0] for r in db.execute('SELECT id FROM batches WHERE deleted=0 AND status="succeeded"')]
+            for key in keys:self._request_clear(db,key)
+        return {'requested':len(keys),'ids':keys}
 
     def pause(self, key, paused):
         with self.db(True) as db:
@@ -621,7 +645,14 @@ class Hub:
         return True
 
     def retry(self, key):
+        with self.lifecycle_lock:
+            return self._retry(key)
+
+    def _retry(self, key):
         job = self.job(key)
+        with self.db() as db:
+            if db.execute('SELECT 1 FROM cleanups WHERE batch=?',(job['batch'],)).fetchone():
+                raise ValueError('This group is being cleared or was cleared; create a new task instead')
         if job['status'] not in ('failed', 'cancelled'):
             raise ValueError('Only failed/cancelled jobs can be retried')
         from .transport import Transport
