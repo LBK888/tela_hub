@@ -162,6 +162,14 @@ def mode_for(item, counts):
     return 'Ref2VA' if any(counts.values()) or item['refmods'] else 'T2VA'
 
 
+def reference_rules(counts):
+    labels = [f'<{kind} {n}>' for kind, total in counts.items() for n in range(1, total+1)]
+    return ('Allowed media labels: '+(', '.join(labels) or 'none')+'. '
+            'Frames sampled from a single video all use its one Video label. '
+            'Do not assign Picture labels to video frames, people, poses or background elements. '
+            'Multiple subjects may come from the same picture. Never invent another media label.')
+
+
 def instructions(mode, counts, seconds):
     if mode in ('Edit','T2I'):
         return ('Write only one finished image prompt in English except visible text. '
@@ -334,6 +342,8 @@ def enhance_one(engine,item,config,root,progress):
             if prompts:
                 task+='\nMatch this previous end state without repeating its dialogue: '+prompts[-1][-1400:]
         task+='\n'+instructions(current,local_counts,length)
+        if current=='Ref2VA':
+            task+='\n'+reference_rules(local_counts)
         # For very large sets use the full visual inventory instead of dropping references.
         pictures=local_media if len(local_media)<=16 else []
         for attempt,budget in enumerate((2304,768)):
@@ -346,7 +356,9 @@ def enhance_one(engine,item,config,root,progress):
                 if attempt:
                     raise
                 progress('repair',i+1)
-                task+='\nCorrect this output: '+str(exc)+'\n'+answer
+                task+='\nPrevious attempt:\n'+answer+'\nRewrite the entire prompt. Correct this error: '+str(exc)
+                if current=='Ref2VA':
+                    task+='\n'+reference_rules(local_counts)
                 pictures=[]
         prompts.append(prompt)
         modes.append(current)
@@ -361,7 +373,10 @@ def main(folder,root):
     config=json.loads((folder/'config.json').read_text(encoding='utf-8'))
     items=config['items']
     results=[]
+    stage_name='loading'
     def progress(stage,shot=0):
+        nonlocal stage_name
+        stage_name=stage
         print(f'{len(results)+1}/{len(items)} {stage} {shot or ""}',flush=True)
         save(folder/'enhance-progress.json',dict(done=len(results),total=len(items),stage=stage,shot=shot))
     progress('loading')
@@ -376,7 +391,7 @@ def main(folder,root):
                 result=enhance_one(engine,item,config,root,progress)
             except Exception as exc:
                 print(f'Item failed: {type(exc).__name__}: {exc}',flush=True)
-                result=dict(id=item['id'],error=str(exc) or type(exc).__name__)
+                result=dict(id=item['id'],error=f'{stage_name}: {str(exc) or type(exc).__name__}')
             results.append(result)
             save(folder/'suggestions.json',results)
             save(folder/'enhance-progress.json',dict(done=len(results),total=len(items),stage='complete'))

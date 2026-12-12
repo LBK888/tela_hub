@@ -11,7 +11,7 @@ from tela_hub.core import Hub
 from tela_hub.service import Service
 from tela_hub.story_skills import ROUTES
 from tela_hub.transport import BUNDLE
-from vlm_prompts import LocalVLM,settings,bounded_tokens
+from vlm_prompts import LocalVLM,settings,bounded_tokens,visible_answer
 
 
 class EnhancementTests(unittest.TestCase):
@@ -147,6 +147,57 @@ class EnhancementTests(unittest.TestCase):
 
 
 class PromptTests(unittest.TestCase):
+    def test_multiple_reasoning_boundaries_never_return_intermediate_text(self):
+        model=Mock()
+        for text in ('hidden</think>more</think>result',
+                     '<think>hidden</think> <think>more</think> result',
+                     'hidden</think>\n</THINK>\nresult'):
+            self.assertEqual('result',visible_answer(model,dict(content=text),'stop'))
+        for text in ('hidden</think>more</think>', 'hidden</think> <think>open'):
+            with self.assertRaises(ValueError):
+                visible_answer(model,dict(content=text),'stop')
+
+    def test_token_fallback_and_separate_channel(self):
+        model=Mock()
+        model.answer_tokens=[2,3,4]
+        model.detokenize.return_value=b'extra</think>answer'
+        self.assertEqual('answer',visible_answer(model,dict(content='unverified'),'stop'))
+        self.assertEqual('final',visible_answer(model,dict(content='final',reasoning_content='separate'),'stop'))
+        model.detokenize.assert_called_once()
+
+    def test_retry_only_incomplete_stage_once_with_a_fresh_seed(self):
+        engine=LocalVLM.__new__(LocalVLM)
+        engine.config=settings(Path('missing'),'motion',False)
+        engine.model=Mock()
+        chat=engine.model.create_chat_completion
+        def answer(text,reason):
+            return {'choices':[dict(message=dict(content=text),finish_reason=reason)]}
+        chat.side_effect=[answer('hidden</think>cut','length'),answer('hidden</think>complete','stop')]
+        self.assertEqual(('complete','stop'),engine.complete('x',[],1024))
+        self.assertEqual([42,43],[call.kwargs['seed'] for call in chat.call_args_list])
+        self.assertEqual(2,engine.model.reset.call_count)
+        chat.reset_mock()
+        chat.side_effect=[answer('unverified','stop')]*2
+        engine.model.answer_tokens=[1,2]
+        with self.assertRaisesRegex(ValueError,'after one retry'):
+            engine.complete('x',[],1024)
+        self.assertEqual(2,chat.call_count)
+        engine.model.detokenize.assert_not_called()
+        chat.reset_mock()
+        chat.side_effect=[answer('','abort')]
+        with self.assertRaisesRegex(ValueError,'interrupted'):
+            engine.complete('x',[],1024)
+        self.assertEqual(1,chat.call_count)
+
+    def test_video_samples_do_not_add_extra_picture_labels(self):
+        counts=dict(Picture=1,Video=1,Audio=0)
+        rules=w.reference_rules(counts)
+        self.assertIn('<Picture 1>, <Video 1>',rules)
+        self.assertNotIn('<Picture 2>',rules)
+        self.assertNotIn('<Audio 1>',rules)
+        with self.assertRaisesRegex(ValueError,'Unavailable Picture 2'):
+            w.normalize('bad <Picture 2>','Ref2VA',counts,4,'')
+
     def test_alignment_and_cuts(self):
         text='integrated_multimodal_description: [Shot 1] Cat. [Shot 2] At 00:02.000, turn.\noverall_soundscape: Outside.\nnon_diegetic_music: N/A'
         result=w.normalize(text,'FL2VA',{},5.1667,'')
@@ -175,6 +226,9 @@ class PromptTests(unittest.TestCase):
         self.assertEqual([3,4],m.answer_tokens)
         self.assertEqual([1,20,2,3],list(bounded_tokens(m,iter([1,20,2,3]),5)))
         self.assertEqual([2,3],m.answer_tokens)
+        repeated=[1,20,2,20,3,4]
+        self.assertEqual(repeated,list(bounded_tokens(m,iter(repeated),5)))
+        self.assertEqual([3,4],m.answer_tokens)
 
     def test_thinking_bounds_and_truncation(self):
         engine=LocalVLM.__new__(LocalVLM)

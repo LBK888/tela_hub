@@ -437,5 +437,12 @@
   "檢查故事連戲": "Checking continuity",
   "撰寫提示詞": "Writing prompt",
   "修正格式": "Repairing format",
-  "處理完畢": "Finished processing"
+  "處理完畢": "Finished processing",
+  "強化失敗": "Enhancement failed",
+  "重新強化此項": "Retry this enhancement",
+  "回草稿重試失敗項目": "Retry failed items in draft",
+  "可查看或複製強化提案，已送出的工作會保留原設定。": "View or copy suggestions here. Submitted jobs retain their original settings.",
+  "查看原工作": "View original batch",
+  "複製提示詞": "Copy prompt",
+  "已複製": "Copied"
 }

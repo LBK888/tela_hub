@@ -308,11 +308,50 @@ def bounded_tokens(model, tokens, budget):
     else:
         return
     # Some bindings omit special tokens when converting the reply to text.
-    # Retain only tokens after the observed boundary, never the reasoning.
+    # Keep the fallback in sync with the last boundary even if detokenize
+    # hides all special tokens.
     model.answer_tokens = []
     for token in tokens:
-        model.answer_tokens.append(token)
+        if token == end[0]:
+            model.answer_tokens.clear()
+        else:
+            model.answer_tokens.append(token)
         yield token
+
+
+class VLMResponseError(ValueError):
+    """A malformed completion may be retried without reloading the model."""
+
+
+THINK_END = re.compile(r'</think\s*>', re.I)
+THINK_START = re.compile(r'<think\s*>', re.I)
+
+
+def visible_answer(model, message, reason):
+    """Read only the final answer, including after a forced and a natural close."""
+    if reason != 'stop':
+        raise VLMResponseError(f'VLM stopped before completing the answer (finish={reason})')
+    raw = message.get('content') or ''
+    ends = list(THINK_END.finditer(raw))
+    if not ends and not message.get('reasoning_content'):
+        # Some wheels hide the special delimiter from the chat message.
+        tokens = getattr(model, 'answer_tokens', None)
+        if not isinstance(tokens, list) or not tokens:
+            raise VLMResponseError('No verified end of VLM thinking')
+        raw = model.detokenize(tokens).decode('utf-8')
+        ends = list(THINK_END.finditer(raw))
+    if ends:
+        # Qwen can continue a thought after the worker-injected delimiter.
+        # Discard everything through the last closing tag, not just the first.
+        used = model.tokenize(raw[:ends[0].start()].encode(), add_bos=False)
+        raw = raw[ends[-1].end():]
+        if isinstance(used, list):
+            print(f'VLM thinking={len(used)} tokens; closing_tags={len(ends)}; answer={len(raw)} chars', flush=True)
+    if THINK_START.search(raw):
+        raise VLMResponseError('VLM reopened thinking without closing it')
+    if not raw.strip():
+        raise VLMResponseError('VLM returned no answer after thinking')
+    return raw.strip()
 
 
 class LocalVLM:
@@ -347,36 +386,34 @@ class LocalVLM:
             {'type': 'image_url', 'image_url': {'url': url}}], self.config['reasoning_budget'])
 
     def complete(self, system, content, budget):
+        for attempt in range(2):
+            try:
+                return self._complete_once(system, content, budget, seed=self.config['seed'] + attempt)
+            except VLMResponseError as exc:
+                if attempt:
+                    raise VLMResponseError(f'{exc} after one retry; no changes saved') from exc
+                print(f'{exc}; retrying this stage once with a different seed', flush=True)
+
+    def _complete_once(self, system, content, budget, seed):
         model = self.model
         # The installed Qwen hybrid backend needs both token and recurrent-state
         # clearing; Llama.reset() alone only changes n_tokens in this version.
         model.reset()
+        model.answer_tokens = None
         model._ctx.memory_clear(True)
         if model.is_hybrid and model._hybrid_cache_mgr is not None:
             model._hybrid_cache_mgr.clear()
         # Qwen35 puts the opening reasoning tag in the template. Count immediately.
         started = time.monotonic()
         result = model.create_chat_completion(messages=[{'role': 'system', 'content': system},
-            {'role': 'user', 'content': content}], seed=42, reasoning_budget=budget,
+            {'role': 'user', 'content': content}], seed=seed, reasoning_budget=budget,
             reasoning_start_in_prompt=True, max_tokens=self.config['max_tokens'], **self.config['sampling'])
         choice = result['choices'][0]
         reason = choice.get('finish_reason')
         print(f"VLM {time.monotonic()-started:.1f}s budget={budget} finish={reason} usage={result.get('usage')}", flush=True)
-        message = choice['message']
-        raw = message.get('content') or ''
-        if '</think>' in raw:
-            hidden, raw = raw.split('</think>', 1)
-            if hasattr(model,'tokenize'):
-                used = model.tokenize(hidden.encode(), add_bos=False)
-                if isinstance(used,list):
-                    print(f'VLM thinking={len(used)} tokens; answer={len(raw)} chars', flush=True)
-        elif isinstance(getattr(model,'answer_tokens',None), list) and model.answer_tokens:
-            raw = model.detokenize(model.answer_tokens).decode('utf-8').strip()
-        elif not message.get('reasoning_content'):
-            raise ValueError('VLM thinking did not terminate; check llama-cpp-python reasoning budget support')
-        if not raw.strip() or '<think>' in raw or '</think>' in raw or reason != 'stop':
-            raise ValueError('Incomplete VLM response; no changes saved')
-        return raw.strip(), reason
+        if reason not in ('stop', 'length'):
+            raise ValueError(f'VLM request interrupted (finish={reason}); no changes saved')
+        return visible_answer(model, choice['message'], reason), reason
 
     def close(self):
         try:

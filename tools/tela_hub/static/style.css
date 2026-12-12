@@ -34,3 +34,4 @@
 
 .batch-resources{margin-bottom:14px}.batch-resources h2{margin-bottom:12px}.batch-resources .field{margin:0;width:min(250px,100%)}.batch-resources .inline-form{align-items:flex-end;margin-bottom:12px}.job-row .job-controls{max-width:220px;justify-content:flex-end}
 .enhance-panel{margin-bottom:14px}.enhance-panel .section-head{flex-wrap:wrap;gap:12px}.enhance-panel .help{margin:10px 0}.proposal-text{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.55}.enhance-panel h2{margin:0}.job-row .job-controls{flex-wrap:wrap}
+.enhance-result{overflow-wrap:anywhere;margin-block:12px}.enhance-result .field{margin-top:12px}.enhance-result textarea{width:100%;min-width:0;resize:vertical}.enhance-result button{align-self:start}
