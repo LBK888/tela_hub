@@ -317,6 +317,9 @@ class Hub:
         return self.asset(key)
 
     def plan(self, request):
+        if 'files' in request:
+            from .external_inputs import import_files
+            request=import_files(self,request)
         kind = request['kind']
         if kind not in KINDS:
             raise ValueError('Unsupported job kind')

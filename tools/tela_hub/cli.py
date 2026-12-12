@@ -81,6 +81,35 @@ def vram_flags(parser, required=False):
     group.add_argument('--unlimited-vram',dest='vram_gb',action='store_const',const=None,default=argparse.SUPPRESS,help='Remove an explicit cap; use Tela automatic memory management')
 
 
+def plan_request(args):
+    from .external_inputs import normalize_cli_files
+    request=read_json('@'+str(args.file)) if args.file else {}
+    if not isinstance(request,dict):raise ValueError('Plan JSON must be an object')
+    request=normalize_cli_files(request,args.file.resolve().parent if args.file else Path.cwd())
+    for key in ('kind','machine','name','seconds','megapixels','aspect_ratio','seed','chunk_seconds','overlap_seconds'):
+        value=getattr(args,key,None)
+        if value is not None:request[key]=value
+    for key in ('cpu','vram_gb'):
+        if hasattr(args,key):request[key]=getattr(args,key)
+    if args.prompt is not None:request['prompt']=args.prompt
+    if args.prompt_file:request['prompt']=args.prompt_file.read_text(encoding='utf-8-sig')
+    if args.options_file:
+        options=read_json('@'+str(args.options_file))
+        if not isinstance(options,dict) or not isinstance(request.get('options',{}),dict):raise ValueError('Native options must be an object')
+        request['options']=dict(request.get('options',{}),**options)
+    if args.audio_mode:
+        if not isinstance(request.get('options',{}),dict):raise ValueError('Native options must be an object')
+        request.setdefault('options',{})['audio']=args.audio_mode
+    for flag,field in (('image','images'),('video','videos'),('audio','audio'),('first_frame','first_frames'),('last_frame','last_frames'),('canvas','canvas'),('mask','mask')):
+        values=getattr(args,flag,None)
+        if values:
+            if not isinstance(request.get('files',{}),dict):raise ValueError('files must be an object')
+            request.setdefault('files',{}).setdefault(field,[])
+            request['files'][field].extend(str(Path(value).expanduser().resolve()) for value in values)
+    if not request.get('kind') or not request.get('machine'):raise ValueError('Specify --kind and --machine, or include kind/machine in --file')
+    return request
+
+
 def parser():
     p = JsonArgumentParser(description='Tela Hub: UI + durable local/GB10 queue. JSON output (except help/log streaming); errors exit 1.')
     p.add_argument('--data', type=Path, default=REPO / 'hub_data')
@@ -130,7 +159,19 @@ def parser():
         if family == 'batches':
             sub.add_parser('clear-completed', help='Clear terminal history, logs and work files; keep flat final outputs')
             resources=sub.add_parser('resources');resources.add_argument('id');vram_flags(resources,required=True)
-            plan = sub.add_parser('plan'); plan.add_argument('--file', type=Path, required=True)
+            plan = sub.add_parser('plan',help='Plan from JSON and/or external file paths; imports are automatic')
+            plan.add_argument('--file',type=Path)
+            for key in ('kind','machine','name'):plan.add_argument('--'+key)
+            for key in ('image','video','audio','first-frame','last-frame','canvas','mask'):
+                plan.add_argument('--'+key,action='append',help='One external file path' if key in ('canvas','mask') else 'External file path; repeat for multiple references')
+            for key in ('seconds','megapixels','chunk-seconds','overlap-seconds'):plan.add_argument('--'+key,type=float)
+            plan.add_argument('--aspect-ratio');plan.add_argument('--seed',type=int)
+            prompt=plan.add_mutually_exclusive_group();prompt.add_argument('--prompt');prompt.add_argument('--prompt-file',type=Path)
+            plan.add_argument('--options-file',type=Path,help='JSON native options merged over --file options')
+            plan.add_argument('--audio-mode',choices=('selected','generate','none','forced'))
+            plan.add_argument('--cpu',action='store_true',default=argparse.SUPPRESS)
+            plan.add_argument('--enqueue',action='store_true',help='Submit the created draft after planning')
+            vram_flags(plan)
             for name in ('get', 'enqueue', 'cancel', 'delete'):
                 sub.add_parser(name).add_argument('id')
             sub.add_parser('reorder').add_argument('ids', nargs='+')
@@ -176,6 +217,10 @@ def main():
                 if args.file and args.args != '{}': raise ValueError('Use positional JSON or --file, not both')
                 payload = read_json('@'+str(args.file) if args.file else args.args)
                 if not isinstance(payload, dict): raise ValueError('Request arguments must be a JSON object')
+                if op=='batches.plan':
+                    from .external_inputs import normalize_cli_files
+                    base=args.file.resolve().parent if args.file else Path(args.args[1:]).resolve().parent if args.args.startswith('@') and args.args!='@-' else Path.cwd()
+                    payload=normalize_cli_files(payload,base)
             elif args.command in ('catalog','capabilities'):
                 op = args.command
             elif args.command == 'maintenance':
@@ -191,10 +236,8 @@ def main():
                 if args.action == 'list':
                     for key in ('offset','limit','search','category','status','machine','newest'):
                         if getattr(args,key,None) is not None: payload[key] = getattr(args,key)
-                elif args.action in ('save', 'plan'):
-                    payload = json.loads(args.file.read_text(encoding='utf-8-sig'))
-                    if args.action == 'save':
-                        payload = {'config': payload}
+                elif args.action=='plan':payload=plan_request(args)
+                elif args.action=='save':payload={'config':read_json('@'+str(args.file))}
                 elif args.action in ('resources','skip','cancel') and (args.command=='jobs' or args.action=='resources'):
                     if args.action=='resources':payload['vram_gb']=args.vram_gb
                     else:payload['revision']=args.revision
@@ -245,6 +288,11 @@ def main():
                         return 1 if state['status'] == 'failed' else 0
                     time.sleep(2)
             result = call(data, args.port, op, payload)
+            if args.command=='batches' and args.action=='plan' and args.enqueue:
+                try:result=call(data,args.port,'batches.enqueue',{'id':result['id']})
+                except Exception as exc:
+                    print(json.dumps({'error':str(exc),'batch_id':result['id'],'phase':'enqueue','hint':'Inspect this batch before retrying; do not create a duplicate plan.'},ensure_ascii=False),file=sys.stderr)
+                    return 1
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0
     except KeyboardInterrupt:

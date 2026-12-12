@@ -263,7 +263,7 @@ tela-hub --data G:\my_hub_data --port 8766 open
 
 ## Validation coverage
 
-Version 0.6.0 has 136 CPU / integration tests, with two conditionally skipped in
+Version 0.7.0 has 151 CPU / integration tests, with two conditionally skipped in
 the local environment. They cover queueing, disconnections, recovery, HTTP access
 and Range, hidden processes, prompt revisions, task-specific media and parameter
 contracts, direct maintenance queueing and duplicate confirmation, pinned-version
@@ -457,4 +457,20 @@ independently multi-selectable.
 
 Set a VRAM cap on the draft review page; leave blank for Tela automatic management. Apply it to all undispatched jobs or set individual values in the job editor. Enqueueing also saves an edited group value. This budget excludes SAM3 preprocessing.
 
-Use Skip job or Interrupt job in the item list to continue other jobs while retaining history and partial finals. Undispatched skipped jobs can be restored. The CLI supports the same operations, and external files can be imported before planning; see [the CLI guide](CLI.md).
+Use Skip job or Interrupt job in the item list to continue other jobs while retaining history and partial finals. Undispatched skipped jobs can be restored. The CLI supports the same operations, and external paths can be passed directly for automatic import and planning; see [the CLI guide](CLI.md).
+
+
+## Plan directly from file paths (0.7)
+
+Pass external images, videos and audio in one invocation, without importing or looking up IDs first:
+
+```powershell
+tela-hub batches plan --kind motion --machine gb10 --image "D:\incoming\person.png" --video "D:\incoming\motion.mp4" --prompt "Follow the source motion."
+tela-hub batches plan --kind lip --machine local --image "D:\incoming\person.png" --audio "D:\incoming\speech.wav" --prompt "Speak in sync with the supplied audio." --enqueue
+```
+
+The default is a draft; `--enqueue` submits it immediately. Repeat file flags for
+multiple inputs, and use `--first-frame` / `--last-frame` for endpoints. JSON accepts
+a `files` object mixed with existing asset IDs. Inputs must be readable on the Hub
+host. Relative JSON paths resolve from the JSON directory; flag paths resolve
+from the current directory. See [the CLI guide](CLI.md) for examples, locked audio and options.

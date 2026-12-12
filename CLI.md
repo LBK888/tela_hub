@@ -260,8 +260,9 @@ Interrupting a dispatched item preserves partial committed outputs for viewing.
 
 ## Use files outside the asset library
 
-Files do not need to exist in the library beforehand. Import any readable local
-or shared-folder file on the Hub host, then use the returned IDs. Imports make
+Files do not need to exist in the library beforehand. Version 0.7 supports direct
+paths through the flags or `files` object below. The two-step `assets import`
+workflow remains available when you want to manage library entries explicitly. Imports make
 managed, deduplicated copies, so later moving the originals does not break frozen
 jobs. Hub uploads those copies when dispatching to an SSH machine.
 
@@ -285,7 +286,78 @@ import; an explicit prompt can also be supplied as above. For `lip`, import audi
 with category `ref_voice` and place its ID in `sources`. Native Talking Head uses
 `voices` instead.
 
-Planning consumes asset IDs, not raw paths or HTTP URLs. A path that exists only
-on the GPU machine must first be made readable to the Hub host; `assets import`
-does not download arbitrary URLs. Repeat custom `--data` / `--port` flags on every
+The `images` / `sources` / `voices` arrays still contain asset IDs; external paths
+belong in the CLI flags or `files`. A file that exists only on the GPU machine
+must first be made readable to the Hub host. HTTP URLs are not downloaded. Repeat custom `--data` / `--port` flags on every
 command. See [SKILL.md](SKILL.md) for the agent workflow.
+
+
+## Direct external paths (0.7)
+
+No preliminary import command or ID lookup is required:
+
+```powershell
+tela-hub batches plan --kind motion --machine gb10 --image "D:\incoming\person.png" --video "D:\incoming\motion.mp4" --prompt "Follow the source pose and timing." --vram-gb 16
+tela-hub batches plan --kind lip --machine local --image "D:\incoming\speaker.png" --audio "D:\incoming\long speech.wav" --prompt "Speak in sync with the supplied audio."
+tela-hub batches plan --kind talking_video --machine local --image "D:\incoming\speaker.png" --audio "D:\incoming\speech.wav" --audio-mode selected --seconds 10 --prompt "One speaker facing the camera."
+tela-hub batches plan --kind keyframe_video --machine local --first-frame "D:\incoming\start.png" --last-frame "D:\incoming\end.png" --seconds 5
+```
+
+By default these commands import inputs and return a **draft**. Add `--enqueue`
+to submit it in the same invocation. If submission fails after planning, the JSON
+error includes `batch_id` and `phase: "enqueue"`; inspect that batch instead of
+rerunning the plan and creating duplicates.
+
+| Flag | Automatic destination |
+|---|---|
+| `--image PATH` | ref_char for Swap / character VLM; ref_pics otherwise |
+| `--video PATH` | Video sources, or the Inpainting canvas |
+| `--audio PATH` | Lip Sync audio sources; other applicable modes' voice references |
+| `--first-frame PATH`, `--last-frame PATH` | FL2VA / pi-H3 keyframes |
+| `--canvas PATH`, `--mask PATH` | One original image/video and one mask |
+
+Repeat image/video/audio/keyframe flags for multiple files; existing Cartesian
+rules still apply. The task catalog decides which inputs are applicable.
+`--audio-mode selected` preserves a track; `generate` uses it as conditioning.
+Motion / Swap need image descriptions, sidecars or an explicit `--prompt` /
+`--prompt-file`. VLM prompt tasks accept image paths too.
+
+Use `--name`, `--seed`, `--megapixels`, `--aspect-ratio`, `--seconds`,
+`--chunk-seconds`, `--overlap-seconds`, `--vram-gb` / `--unlimited-vram` and
+`--options-file OPTIONS.json` as applicable. Flag values override matching values
+in `--file`; extra file flags append to its file lists. The options file is a
+native-options object, not a full plan.
+
+The shared `batches.plan` API accepts the same paths in `files`:
+
+```json
+{
+  "kind": "talking_video",
+  "machine": "local",
+  "seconds": 10,
+  "files": {
+    "images": ["./speaker.png", "./second speaker.png"],
+    "audio": ["./speech.wav"]
+  },
+  "options": {"audio": "selected"}
+}
+```
+
+```powershell
+tela-hub batches plan --file .\incoming\plan.json --enqueue
+tela-hub call batches.plan --file .\incoming\plan.json
+```
+
+CLI flag paths resolve from the current directory. Relative `files` paths in a
+JSON file resolve from that JSON file's directory (also for generic `call`);
+inline JSON/stdin use the current directory. Direct HTTP/API callers must supply
+absolute paths on the **Hub host**. Each `files` field accepts a path or a list;
+`canvas` and `mask` allow exactly one. Valid fields are `images`, `videos`, `audio`,
+`first_frames`, `last_frames`, `canvas` and `mask`. They may be mixed with existing
+ID arrays in the same request, with those IDs placed before imported references.
+
+All paths and role types are checked before imports. A later decode or task
+validation error may leave successfully imported, deduplicated assets available
+for reuse, but creates no batch and dispatches no work. Imports preserve existing
+manual descriptions. Frozen jobs reference managed copies, and SSH dispatch
+uploads those copies. `capabilities.external_files` exposes this contract to agents.

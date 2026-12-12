@@ -244,7 +244,8 @@ tela-hub jobs cancel RUNNING_JOB_ID --revision 1
 
 ## 使用素材庫以外的檔案
 
-檔案不必預先存在素材庫。可匯入 Hub 主機能讀取的本機或共享資料夾檔案，再使用回傳 ID。
+檔案不必預先存在素材庫。0.7 版可使用下方的旗標或 `files` 物件直接傳入路徑；
+若要明確管理素材紀錄，仍可沿用 `assets import` 的兩步流程。
 匯入會建立去重的受管理副本，因此之後移動原始檔不會破壞已固定的工作。
 派送到 SSH 機器時，Hub 上傳的是這些副本。
 
@@ -266,7 +267,72 @@ tela-hub batches plan --file .\external-plan.json
 匯入會讀取角色／場景描述 sidecar，也可如上提供明確 prompt。
 `lip` 的音訊匯入分類是 `ref_voice`，ID 放在 `sources`；原生 Talking Head 則使用 `voices`。
 
-規劃工作使用素材 ID，不直接接受原始路徑或 HTTP URL。
-只存在 GPU 機器的路徑，需先讓 Hub 主機能讀取；`assets import` 不會下載任意 URL。
+`images`／`sources`／`voices` 陣列仍放素材 ID；外部路徑請放 CLI 旗標或 `files`。
+只存在 GPU 機器的檔案，需先讓 Hub 主機能讀取；HTTP URL 不會自動下載。
 使用自訂資料目錄／連接埠時，每個命令都需加上相同的 `--data`／`--port`。
 AI agent 流程請見 [SKILL.md（英文）](SKILL.md)。
+
+
+## 直接傳入外部路徑（0.7）
+
+不必先執行匯入指令或查素材 ID：
+
+```powershell
+tela-hub batches plan --kind motion --machine gb10 --image "D:\incoming\person.png" --video "D:\incoming\motion.mp4" --prompt "Follow the source pose and timing." --vram-gb 16
+tela-hub batches plan --kind lip --machine local --image "D:\incoming\speaker.png" --audio "D:\incoming\long speech.wav" --prompt "Speak in sync with the supplied audio."
+tela-hub batches plan --kind talking_video --machine local --image "D:\incoming\speaker.png" --audio "D:\incoming\speech.wav" --audio-mode selected --seconds 10 --prompt "One speaker facing the camera."
+tela-hub batches plan --kind keyframe_video --machine local --first-frame "D:\incoming\start.png" --last-frame "D:\incoming\end.png" --seconds 5
+```
+
+預設會自動匯入並回傳**草稿**；加上 `--enqueue` 可在同一次呼叫提交排程。
+若草稿建立後提交失敗，JSON 錯誤會包含 `batch_id` 與 `phase: "enqueue"`；
+請檢查該批次，不要重跑規劃而建立重複工作。
+
+| 旗標 | 自動匯入位置 |
+|---|---|
+| `--image PATH` | Swap／角色 VLM 使用 ref_char，其餘使用 ref_pics |
+| `--video PATH` | 影片來源，或 Inpainting 的 Canvas |
+| `--audio PATH` | Lip Sync 的說話來源，其餘適用模式的聲音參考 |
+| `--first-frame PATH`、`--last-frame PATH` | FL2VA／pi-H3 首尾幀 |
+| `--canvas PATH`、`--mask PATH` | 各一個原始圖片／影片與遮罩 |
+
+圖片、影片、音訊及首尾幀旗標可重複，仍依原本規則展開排列組合。
+各工作接受哪些素材，由工作目錄定義決定。`--audio-mode selected` 保留原音軌，
+`generate` 則把聲音作為生成條件。Motion／Swap 需要圖片描述、sidecar，或明確的
+`--prompt`／`--prompt-file`；VLM 提示詞工作也接受圖片路徑。
+
+可依工作使用 `--name`、`--seed`、`--megapixels`、`--aspect-ratio`、`--seconds`、
+`--chunk-seconds`、`--overlap-seconds`、`--vram-gb`／`--unlimited-vram` 與
+`--options-file OPTIONS.json`。旗標覆寫 `--file` 中的對應值，額外檔案旗標則附加到原檔案清單。
+options 檔是原生選項物件，不是完整 plan。
+
+共用的 `batches.plan` API 也接受 `files`：
+
+```json
+{
+  "kind": "talking_video",
+  "machine": "local",
+  "seconds": 10,
+  "files": {
+    "images": ["./speaker.png", "./second speaker.png"],
+    "audio": ["./speech.wav"]
+  },
+  "options": {"audio": "selected"}
+}
+```
+
+```powershell
+tela-hub batches plan --file .\incoming\plan.json --enqueue
+tela-hub call batches.plan --file .\incoming\plan.json
+```
+
+CLI 旗標路徑以目前目錄解析。JSON 檔的 `files` 相對路徑以該 JSON 所在目錄解析，
+通用 `call` 亦同；行內 JSON／stdin 則以目前目錄解析。
+直接 HTTP／API 呼叫必須提供 **Hub 主機**上的絕對路徑。
+各 `files` 欄位可為單一路徑或清單；`canvas` 與 `mask` 各限一個。
+合法欄位為 `images`、`videos`、`audio`、`first_frames`、`last_frames`、`canvas`、`mask`。
+可與既有 ID 陣列混用，原有 ID 會排在新匯入參考之前。
+
+匯入前會先檢查所有路徑與素材角色。之後若媒體解碼或工作驗證失敗，成功匯入的去重素材可保留供重用，
+但不會建立批次或派送工作。匯入不覆寫既有人工描述，固定工作使用受管理副本，SSH 派送也上傳這些副本。
+AI agent 可讀取 `capabilities.external_files` 取得這份契約。

@@ -55,11 +55,22 @@ in the repository. If only this file was supplied, resolve references under
 
 ## External files and per-job controls
 
-Inputs need not already exist in the library. Use `assets import ABSOLUTE_PATH
---category CATEGORY`, parse the returned `id`, then reference it in `images`,
-`sources` or `voices`. Readable local/shared paths belong to the Hub host, not the
-remote GPU filesystem. Imports preserve managed copies; Hub uploads those copies
-for SSH jobs. See the external-file PowerShell recipe in [CLI.md](CLI.md).
+For external files, prefer direct planning: `batches plan --kind motion
+--machine MACHINE_ID --image IMAGE_PATH --video VIDEO_PATH --prompt-file final.txt`.
+Use `--audio` for audio; Lip routes it to sources, other applicable modes to voices.
+Repeat flags for multiple inputs. Swap/character VLM images automatically become
+ref_char. FL2VA/pi use `--first-frame` / `--last-frame`; edits use `--canvas` / `--mask`.
+Default output is a draft; add `--enqueue` only when execution is requested.
+
+JSON/API uses `files` with images/videos/audio/first_frames/last_frames/canvas/mask.
+Existing ID arrays can be mixed with these paths. Flag paths resolve from cwd;
+relative JSON paths resolve from the JSON file's directory. Direct HTTP requires
+absolute Hub-host paths, not paths existing only on the GPU machine. Imports keep
+managed copies without overwriting manual descriptions. Read
+`capabilities.external_files` and the direct-path recipes in [CLI.md](CLI.md).
+A submission error containing `batch_id` refers to an existing draft/queue entry;
+inspect it before replanning. Media/task validation failures may leave reusable
+imports but no draft. `assets import` remains useful for explicit library management.
 
 The draft review page and CLI share resource controls. `batches resources ID
 --vram-gb 16` changes undispatched jobs only; `--unlimited-vram` selects automatic

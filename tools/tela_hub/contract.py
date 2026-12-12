@@ -33,7 +33,7 @@ OPERATIONS={
  'assets.plan_missing_prompts':operation('Draft VLM jobs only for missing fields; preserve manual text',optional={'machine':'string; default local','cpu':'boolean'},mutates=True),
  'batches.list':operation('List batch summaries',optional=dict(PAGE,status='batch status',machine='machine id',newest='boolean')),
  'batches.plan':operation('Create reviewable jobs with frozen seeds and expanded Cartesian inputs',{'kind':'task kind from catalog','machine':'machine id'},
-   {'name':'string','images':'array of asset ids','sources':'array of video ids (audio ids for lip)','voices':'array of audio ids',
+   {'files':'object of external paths: images, videos, audio, first_frames, last_frames, canvas, mask; paths on Hub host','name':'string','images':'array of asset ids','sources':'array of video ids (audio ids for lip)','voices':'array of audio ids',
     'prompt':'string (any format)','seed':'integer 0..4294967295 or null for random','megapixels':'number; default 1.2','aspect_ratio':'ratio e.g. 9:16, or original',
     'size':'legacy WxH; alternative to megapixels/aspect_ratio','seconds':'number','chunk_seconds':'number; segmented tasks, default 10',
     'overlap_seconds':'number; default 3','performer':'string','pose_priority':'boolean; default true','cpu':'boolean; VLM only','vram_gb':'positive number in GiB or null; applicable render modes only',

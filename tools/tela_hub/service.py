@@ -86,8 +86,9 @@ class Service:
     def capabilities(self):
         from .contract import OPERATIONS
         from .catalog import catalog
+        from .external_inputs import FILE_FIELDS
         return {'schema_version':1, 'operations':{name:OPERATIONS[name] for name in self.operations({})},
-                'catalog':catalog(), 'transport':{'cli':'tela-hub call OP --file request.json',
+                'catalog':catalog(), 'external_files':{'operation':'batches.plan','fields':FILE_FIELDS,'path_base':'absolute paths on the Hub host; CLI JSON paths resolve relative to the request file','imports':'managed, deduplicated copies; existing asset ID arrays can be mixed with files'}, 'transport':{'cli':'tela-hub call OP --file request.json',
                 'stdin':'tela-hub call OP @-', 'http':'POST /api/call',
                 'authentication':'X-Hub-Token from loopback /api/bootstrap'},
                 'errors':{'cli_exit':1,'format':{'error':'message'},'optimistic_lock':'Use the latest revision when editing assets/jobs'}}

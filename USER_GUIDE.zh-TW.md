@@ -145,7 +145,7 @@ tela-hub --data G:\my_hub_data --port 8766 open
 
 ## 驗證範圍
 
-0.6.0 的 136 項 CPU／整合測試（本機 2 項依條件略過）涵蓋佇列、斷線、續跑、HTTP 權限與 Range、隱藏視窗、提示詞 revision、各模式素材與參數契約、維護直接排程與重複點擊去重、固定版本安裝、不同 CUDA 版本並存、模型分段下載／校驗與衝突保留。wheel 會在 checkout 外測試安裝。
+0.7.0 的 151 項 CPU／整合測試（本機 2 項依條件略過）涵蓋佇列、斷線、續跑、HTTP 權限與 Range、隱藏視窗、提示詞 revision、各模式素材與參數契約、維護直接排程與重複點擊去重、固定版本安裝、不同 CUDA 版本並存、模型分段下載／校驗與衝突保留。wheel 會在 checkout 外測試安裝。
 
 實際瀏覽器驗證 23 種生成工作的欄位與素材區塊、影片／音訊播放、隱藏欄位不送出、分鏡逐鏡編輯，以及模型維護確認後直接排隊。390px 手機版沒有橫向溢出，無 console error。介面使用真實素材、執行狀態與進度。
 
@@ -251,4 +251,19 @@ tela-hub assets delete ASSET_ID --revision 1
 
 草稿確認頁可設定 VRAM 上限，留空由 Tela 自動管理。可套用到所有尚未派送項目，或在逐項編輯器設定不同值；送入排程也會保存尚未套用的輸入值。此預算不包含 SAM3 前處理。
 
-逐項列表可「跳過此項」或「中斷此項」，其他項目繼續執行，紀錄與部分成品保留。未派送的跳過項目可恢復。CLI 同樣支援；外部素材可先匯入再以 ID 建立工作，詳見 [CLI 指南](CLI.zh-TW.md)。
+逐項列表可「跳過此項」或「中斷此項」，其他項目繼續執行，紀錄與部分成品保留。未派送的跳過項目可恢復。CLI 同樣支援；可直接傳入外部素材路徑，自動匯入並建立工作，詳見 [CLI 指南](CLI.zh-TW.md)。
+
+
+## 直接路徑建立任務（0.7）
+
+CLI 現在可一次傳入外部圖片、影片及音訊，省略匯入與查 ID 步驟：
+
+```powershell
+tela-hub batches plan --kind motion --machine gb10 --image "D:\incoming\person.png" --video "D:\incoming\motion.mp4" --prompt "Follow the source motion."
+tela-hub batches plan --kind lip --machine local --image "D:\incoming\person.png" --audio "D:\incoming\speech.wav" --prompt "Speak in sync with the supplied audio." --enqueue
+```
+
+預設建立草稿，加 `--enqueue` 才直接提交。相同旗標可重複以選多個素材；
+首尾幀另有 `--first-frame`／`--last-frame`。JSON 也能用 `files` 物件，並與既有素材 ID 混用。
+路徑必須由 Hub 主機讀取；JSON 內相對路徑以該 JSON 目錄解析，CLI 旗標則以目前目錄解析。
+完整範例、音訊鎖定與參數說明見 [CLI 指南](CLI.zh-TW.md)。

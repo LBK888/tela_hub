@@ -1,0 +1,140 @@
+"""External input routing, stable copies and CLI compound planning without GPU work."""
+import base64,contextlib,copy,io,json,os,shutil,struct,subprocess,sys,tempfile,unittest,wave,zlib
+from pathlib import Path
+from unittest.mock import patch
+import test_tela_hub as fixtures
+from tela_hub import cli
+from tela_hub.service import Service
+
+
+def png(path,color):
+    def chunk(kind,data):return struct.pack('>I',len(data))+kind+data+struct.pack('>I',zlib.crc32(kind+data)&0xffffffff)
+    path.write_bytes(b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',16,16,8,2,0,0,0))+chunk(b'IDAT',zlib.compress((b'\0'+bytes(color)*16)*16))+chunk(b'IEND',b''))
+
+
+@unittest.skipUnless(shutil.which('ffmpeg') and shutil.which('ffprobe'),'Media import requires FFmpeg/FFprobe')
+class ExternalPlanningTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.media=tempfile.TemporaryDirectory(prefix='tela-external-');cls.root=Path(cls.media.name)/'external spaces 測試';cls.root.mkdir()
+        cls.images=[];cls.videos=[];cls.audio=[]
+        for i,color in enumerate(((255,0,0),(0,0,255))):
+            picture=cls.root/f'person {i}.png';png(picture,color);picture.with_name(picture.name+'.description.txt').write_text('An adult performer in a red coat.',encoding='utf-8');cls.images.append(str(picture))
+            video=cls.root/f'motion {i}.mp4'
+            subprocess.run(['ffmpeg','-nostdin','-v','error','-y','-f','lavfi','-i',f'color=c={"red" if i else "black"}:s=16x16:r=8:d=1','-c:v','libx264','-threads','1','-pix_fmt','yuv420p',str(video)],check=True,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0));cls.videos.append(str(video))
+            audio=cls.root/f'voice {i}.wav'
+            with wave.open(str(audio),'wb') as stream:
+                stream.setnchannels(1);stream.setsampwidth(2);stream.setframerate(16000);stream.writeframes(bytes((i,0))*16000)
+            cls.audio.append(str(audio))
+
+    @classmethod
+    def tearDownClass(cls):cls.media.cleanup()
+
+    def setUp(self):
+        self.f=fixtures.HubTests();self.f.setUp();self.addCleanup(self.f.doCleanups);self.h=self.f.h
+
+    def plan(self,kind,files,**rest):return self.h.plan(dict(kind=kind,machine='local',files=files,seed=42,**rest))
+
+    def test_motion_paths_expand_all_pairs_and_keep_request_unchanged(self):
+        request=dict(kind='motion',machine='local',files={'images':self.images,'videos':self.videos},seed=42)
+        before=copy.deepcopy(request);batch=self.h.plan(request)
+        self.assertEqual(request,before);self.assertEqual(4,len(batch['jobs']))
+        for j in batch['jobs']:
+            self.assertNotIn('files',j['config']);self.assertTrue((self.h.data/'blobs'/j['config']['images'][0]['blob']).is_file());self.assertEqual(42,j['config']['seed'])
+        again=self.h.plan(request);self.assertEqual(4,len(again['jobs']))
+        self.assertEqual(2,len([a for a in self.h.assets('ref_pics') if a['original']]))
+
+    def test_lip_audio_routes_to_sources_and_talking_audio_to_voices(self):
+        lip=self.plan('lip',{'images':self.images,'audio':self.audio})
+        self.assertEqual(4,len(lip['jobs']))
+        self.assertTrue(all(self.h.asset(j['config']['source']['id'])['category']=='ref_voice' for j in lip['jobs']))
+        talk=self.plan('talking_video',{'images':self.images,'audio':self.audio},options={'audio':'selected'})
+        self.assertEqual(4,len(talk['jobs']))
+        self.assertEqual(2,len({j['config']['options']['audio'] for j in talk['jobs']}))
+        self.assertTrue(all(j['config']['options']['audio'].startswith('asset:') for j in talk['jobs']))
+
+    def test_swap_and_character_vlm_import_into_ref_char(self):
+        swap=self.plan('swap',{'images':self.images[0],'videos':self.videos[0]})
+        self.assertEqual('ref_char',self.h.asset(swap['jobs'][0]['config']['images'][0]['id'])['category'])
+        vlm=self.plan('character_prompt',{'images':self.images})
+        self.assertEqual(1,len(vlm['jobs']));self.assertEqual(2,len(vlm['jobs'][0]['config']['images']))
+
+    def test_native_multi_reference_combines_files_and_existing_ids(self):
+        batch=self.plan('multi_reference',{'images':self.images,'videos':self.videos,'audio':self.audio},images=[self.f.image])
+        self.assertEqual(1,len(batch['jobs']));c=batch['jobs'][0]['config']
+        self.assertEqual(7,len(c['refs']));self.assertEqual(self.f.image,c['images'][0]['id'])
+
+    def test_keyframes_mix_legacy_id_and_paths(self):
+        batch=self.plan('keyframe_video',{'first_frames':self.images,'last_frames':self.images},options={'first_frame_id':self.f.image})
+        self.assertEqual(6,len(batch['jobs']))
+        self.assertTrue(all('first_frame_id' in j['config']['options'] and 'last_frame_id' in j['config']['options'] for j in batch['jobs']))
+
+    def test_canvas_mask_facefix_and_upscale_roles(self):
+        paint=self.plan('inpaint',{'videos':self.videos[0],'mask':self.images[0]},prompt='Repair the masked area.')
+        c=paint['jobs'][0]['config'];self.assertEqual('ref_masks',self.h.asset(c['options']['mask_id'])['category']);self.assertEqual('ref_vids',self.h.asset(c['options']['canvas_id'])['category'])
+        face=self.plan('facefix',{'images':self.images[0],'videos':self.videos[0]})['jobs'][0]['config'];self.assertEqual(face['source']['id'],face['options']['canvas_id']);self.assertEqual('sam3',face['options']['auto_mask'])
+        up=self.plan('upscale',{'images':self.images[0]});self.assertEqual('png',up['jobs'][0]['config']['output_ext'])
+
+    def test_deduplicated_paths_preserve_existing_manual_description(self):
+        first=self.plan('image',{'images':[self.images[0],self.images[0]]})
+        image=self.h.asset(first['jobs'][0]['config']['images'][0]['id']);self.h.asset_edit(image['id'],image['revision'],'Manually edited.','Studio.')
+        second=self.plan('image',{'images':self.images[0]})
+        self.assertEqual(image['id'],second['jobs'][0]['config']['images'][0]['id']);self.assertEqual('Manually edited.',self.h.asset(image['id'])['description'])
+
+    def test_preflight_rejects_missing_path_before_any_import(self):
+        with patch.object(self.h,'asset_import') as importing,self.assertRaises(FileNotFoundError):self.plan('motion',{'images':self.images,'videos':str(self.root/'missing.mp4')})
+        importing.assert_not_called();self.assertEqual([],self.h.batches())
+
+    def test_invalid_schema_roles_and_urls_do_not_import(self):
+        cases=[('motion',{'audio':self.audio}),('pi_video',{'images':self.images}),('motion',{'canvas':self.images[0]}),('image',{'typo':self.images}),('image',{'images':'https://example.invalid/a.png'}),('image',{'images':'relative.png'}),('inpaint',{'canvas':self.videos}),('motion',{'images':self.audio})]
+        for kind,files in cases:
+            with self.subTest(kind=kind,files=files),patch.object(self.h,'asset_import') as importing,self.assertRaises((ValueError,FileNotFoundError)):self.plan(kind,files)
+            importing.assert_not_called()
+        self.assertEqual([],self.h.batches())
+
+    def test_json_relative_files_use_request_directory_and_flags_append(self):
+        request=self.root/'plan.json';request.write_text(json.dumps({'kind':'motion','machine':'local','images':[self.f.image],'files':{'images':['person 0.png'],'videos':['motion 0.mp4']}}),encoding='utf-8')
+        args=cli.parser().parse_args(['batches','plan','--file',str(request),'--image',self.images[1],'--vram-gb','8'])
+        payload=cli.plan_request(args);self.assertEqual(list(map(Path,self.images)),list(map(Path,payload['files']['images'])));self.assertEqual(8,payload['vram_gb'])
+        batch=self.h.plan(payload);self.assertEqual(3,len(batch['jobs']))
+        self.assertEqual({'8gb'},{j['config']['vram_budget'] for j in batch['jobs']})
+        request.unlink()
+
+    def test_missing_prompt_never_creates_or_enqueues_a_batch(self):
+        image=self.root/'without-description.png';png(image,(0,128,0))
+        with self.assertRaises(ValueError):self.plan('motion',{'images':str(image),'videos':self.videos[0]})
+        self.assertEqual([],self.h.batches())
+        batch=self.plan('motion',{'images':str(image),'videos':self.videos[0]},prompt='An adult follows the motion reference.')
+        self.assertEqual('draft',batch['status'])
+
+
+class DirectCliTests(unittest.TestCase):
+    def invoke(self,argv,effects=None):
+        out,err=io.StringIO(),io.StringIO()
+        with patch.object(sys,'argv',['tela-hub',*argv]),contextlib.redirect_stdout(out),contextlib.redirect_stderr(err),patch.object(cli,'call',side_effect=effects,return_value={'id':'batch','status':'draft'}) as calling:
+            code=cli.main()
+        return code,out.getvalue(),err.getvalue(),calling
+
+    def test_flags_plan_without_ids_or_json_file(self):
+        code,out,err,calling=self.invoke(['batches','plan','--kind','lip','--machine','gb10','--image','person.png','--audio','speech.wav','--prompt','Speak naturally.'])
+        self.assertEqual((0,''),(code,err));op,payload=calling.call_args.args[2:]
+        self.assertEqual('batches.plan',op);self.assertEqual('lip',payload['kind'])
+        self.assertEqual(str(Path('person.png').resolve()),payload['files']['images'][0]);self.assertNotIn('images',payload)
+
+    def test_enqueue_is_opt_in_and_failure_reports_existing_batch_id(self):
+        argv=['batches','plan','--kind','image','--machine','local','--prompt','A landscape.','--enqueue']
+        code,out,err,calling=self.invoke(argv,[{'id':'created','status':'draft'},{'id':'created','status':'queued'}])
+        self.assertEqual(0,code);self.assertEqual('queued',json.loads(out)['status']);self.assertEqual(('batches.enqueue',{'id':'created'}),calling.call_args.args[2:])
+        code,out,err,calling=self.invoke(argv,[{'id':'created','status':'draft'},RuntimeError('Connection lost')])
+        self.assertEqual((1,''),(code,out));self.assertEqual('created',json.loads(err)['batch_id']);self.assertEqual(2,calling.call_count)
+
+    def test_generic_call_resolves_json_file_paths(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path=Path(temp)/'plan.json';path.write_text(json.dumps({'kind':'image','machine':'local','files':{'images':'relative.png'}}),encoding='utf-8-sig')
+            for argv in (['call','batches.plan','--file',str(path)],['call','batches.plan','@'+str(path)]):
+                code,_,err,calling=self.invoke(argv);self.assertEqual((0,''),(code,err));self.assertEqual(Path(temp)/'relative.png',Path(calling.call_args.args[-1]['files']['images'][0]))
+
+    def test_missing_kind_and_machine_are_json_errors_without_dispatch(self):
+        code,out,err,calling=self.invoke(['batches','plan','--image','a.png']);self.assertEqual((1,''),(code,out));self.assertIn('kind',json.loads(err)['error']);calling.assert_not_called()
+
+if __name__=='__main__':unittest.main()

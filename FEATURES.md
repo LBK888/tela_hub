@@ -129,4 +129,4 @@ New job responses include `elapsed_seconds` and `elapsed_estimated`; UI displays
 the same fields. Assets can be uploaded through either file selection or drag/drop.
 
 
-Draft review supports a VRAM cap (automatic by default), and individual jobs can be skipped or interrupted. CLI users can import external files before planning; see [the CLI guide](CLI.md).
+Draft review supports a VRAM cap (automatic by default), and individual jobs can be skipped or interrupted. CLI users can pass external file paths directly when planning; see [the CLI guide](CLI.md).
