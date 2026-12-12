@@ -35,3 +35,12 @@
 .batch-resources{margin-bottom:14px}.batch-resources h2{margin-bottom:12px}.batch-resources .field{margin:0;width:min(250px,100%)}.batch-resources .inline-form{align-items:flex-end;margin-bottom:12px}.job-row .job-controls{max-width:220px;justify-content:flex-end}
 .enhance-panel{margin-bottom:14px}.enhance-panel .section-head{flex-wrap:wrap;gap:12px}.enhance-panel .help{margin:10px 0}.proposal-text{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.55}.enhance-panel h2{margin:0}.job-row .job-controls{flex-wrap:wrap}
 .enhance-result{overflow-wrap:anywhere;margin-block:12px}.enhance-result .field{margin-top:12px}.enhance-result textarea{width:100%;min-width:0;resize:vertical}.enhance-result button{align-self:start}
+
+.task-drop{display:grid;grid-template-columns:1fr auto;gap:6px 10px;align-items:center;position:relative;padding:16px;cursor:pointer;background:#161616}
+.task-drop input{position:absolute;width:1px;height:1px;opacity:0}
+.task-drop:focus-within{outline:2px solid #eee}
+.task-drop strong{font-weight:500}
+.task-drop span{border:1px solid #555;border-radius:24px;font-size:13px;padding:7px 12px}
+.task-drop small{grid-column:1/-1;overflow-wrap:anywhere;margin:0}
+.task-drop small:empty{display:none}
+.task-drop.dragging,.task-drop:hover{border-color:#eee;background:#212121}

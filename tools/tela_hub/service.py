@@ -114,6 +114,10 @@ def filter_list(items, args):
     if args.get('search'):
         term=str(args['search']).casefold()
         items=[x for x in items if term in x.get('name','').casefold() or term in x['id'].casefold()]
-    if args.get('newest'): items=list(reversed(items))
+    if args.get('newest'):
+        if items and 'completed_at' in items[0]:
+            items=sorted(items,key=lambda b:(b['completed_at'] or b['created'],b['created']),reverse=True)
+        else:
+            items=list(reversed(items))
     offset=args.get('offset') or 0
     return items[offset:None if args.get('limit') is None else offset+args['limit']]

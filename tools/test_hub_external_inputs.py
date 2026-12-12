@@ -35,6 +35,54 @@ class ExternalPlanningTests(unittest.TestCase):
 
     def plan(self,kind,files,**rest):return self.h.plan(dict(kind=kind,machine='local',files=files,seed=42,**rest))
 
+    def test_task_only_face_cartesian_and_mixed_upscale(self):
+        before=self.h.asset_counts()
+        face=self.plan('facefix',dict(images=self.images,videos=self.videos),task_only=True)
+        pairs=set()
+        for job in face['jobs']:
+            c=job['config']
+            self.assertEqual(len(c['refs']),1)
+            self.assertEqual(c['source']['id'],c['options']['canvas_id'])
+            pairs.add((c['images'][0]['id'],c['source']['id']))
+        self.assertEqual(len(pairs),4)
+        up=self.plan('upscale',dict(images=self.images,videos=self.videos),task_only=True)
+        self.assertEqual([j['config']['output_ext'] for j in up['jobs']],['png','png','mp4','mp4'])
+        self.assertEqual(before,self.h.asset_counts())
+        key=up['jobs'][0]['config']['images'][0]['id']
+        self.assertTrue(self.h.asset(key)['task_only'])
+        self.assertEqual(self.h.asset_import(self.images[0],'ref_pics')['id'],key)
+        self.h.asset_import(self.images[0],'ref_pics',task_only=True)
+        self.assertFalse(self.h.asset(key)['task_only'])
+        self.assertIn(key,[a['id'] for a in self.h.assets()])
+
+    def test_inpaint_keyword_canvas_batch_and_cli(self):
+        args=cli.parser().parse_args(['batches','plan','--kind','inpaint','--machine','local',
+            '--canvas',self.images[0],'--canvas',self.videos[0],'--task-only','--mask-prompt','red coat'])
+        q=self.h.plan(cli.plan_request(args))
+        self.assertEqual(['png','mp4'],[j['config']['output_ext'] for j in q['jobs']])
+        for j in q['jobs']:
+            o=j['config']['options']
+            self.assertEqual('sam3',o['auto_mask'])
+            self.assertEqual('red coat',o['mask_prompt'])
+            self.assertNotIn('mask_id',o)
+        for options in [dict(mask_prompt='  '),dict(auto_mask='sam3',mask_prompt='car',sam3_threshold=2),
+                        dict(auto_mask='sam3',mask_prompt='dog',mask_id='invalid')]:
+            with self.assertRaises(ValueError):
+                self.plan('inpaint',{'canvas':self.images[0]},options=options)
+
+    def test_completion_survives_later_result_updates(self):
+        q=self.plan('upscale',{'images':self.images[0]})
+        self.h.enqueue(q['id'])
+        j=self.h.claim('local')
+        self.h.update_job(j['id'],'succeeded',{})
+        self.h.claim('local')
+        stamp=self.h.batch(q['id'])['completed_at']
+        self.assertGreaterEqual(stamp,q['created'])
+        self.h.update_job(j['id'],'succeeded',{'imported':True})
+        self.assertEqual(stamp,self.h.batches()[0]['completed_at'])
+        other=self.plan('upscale',{'images':self.images[1]})
+        self.assertIsNotNone(self.h.cancel(other['id'])['completed_at'])
+
     def test_motion_paths_expand_all_pairs_and_keep_request_unchanged(self):
         request=dict(kind='motion',machine='local',files={'images':self.images,'videos':self.videos},seed=42)
         before=copy.deepcopy(request);batch=self.h.plan(request)

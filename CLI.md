@@ -137,9 +137,9 @@ Not every mode accepts every option; use the catalog's form metadata and default
 | `refmod_build` | Any images/videos/audio, up to 256 combined; `options.name` names the auto-imported RefMod |
 | `refmod_render` | `options.refmods: ["asset:REFMOD_ID"]`, optional media references |
 | `storyboard` | `options.shots` array or object with a shots array; optional shared references |
-| `inpaint` | `options.canvas_id` and `options.mask_id`, optional identity references |
-| `facefix` | One `sources` video, optional face `images`; automatic SAM3.1 or manual mask |
-| `upscale` | One image or one video; e.g. `options.upscaler: "relayvsr:x2"` |
+| `inpaint` | `options.canvas_id` or `options.canvas_ids`, plus a mask ID or SAM3.1 keyword |
+| `facefix` | Each face in `images` × each video in `sources`. Face images are optional |
+| `upscale` | One job per image or video, e.g. `options.upscaler: "relayvsr:x2"` |
 | `character_prompt`, `motion_prompt` | `images` from ref_char or ref_pics respectively; one VLM load for the batch |
 
 First/last Cartesian example (four outputs):
@@ -166,6 +166,14 @@ For full-length segmented talking videos, choose `lip` and supply the long audio
 IDs as `sources`. Native Talking Head / I2V use the requested `seconds` duration.
 Generated audio is selected by `options.audio: "generate"`. Talking Head and I2V
 require audio. Lip Sync uses the existing soundtrack.
+
+Use `--task-only` (API `task_only: true`) to keep new inputs out of the library for these three modes. Managed input copies remain on disk. For Inpainting, `--mask-prompt` selects SAM3.1 (API `options.auto_mask="sam3"` and `options.mask_prompt`). Use English keywords for one existing object. Do not combine with a manual mask.
+
+```powershell
+tela-hub batches plan --machine local --kind facefix --image face.png --video a.mp4 --video b.mp4 --task-only
+tela-hub batches plan --machine local --kind inpaint --canvas a.png --canvas b.mp4 --mask-prompt "red shirt" --prompt "Change the shirt to blue." --task-only
+tela-hub batches plan --machine local --kind upscale --image a.png --video b.mp4 --task-only
+```
 
 Automatic FaceFix example:
 
@@ -314,7 +322,7 @@ rerunning the plan and creating duplicates.
 | `--video PATH` | Video sources, or the Inpainting canvas |
 | `--audio PATH` | Lip Sync audio sources; other applicable modes' voice references |
 | `--first-frame PATH`, `--last-frame PATH` | FL2VA / pi-H3 keyframes |
-| `--canvas PATH`, `--mask PATH` | One original image/video and one mask |
+| `--canvas PATH`, `--mask PATH` | Repeat canvas for Inpainting. One shared manual mask |
 
 Repeat image/video/audio/keyframe flags for multiple files; existing Cartesian
 rules still apply. The task catalog decides which inputs are applicable.
@@ -352,7 +360,7 @@ CLI flag paths resolve from the current directory. Relative `files` paths in a
 JSON file resolve from that JSON file's directory (also for generic `call`);
 inline JSON/stdin use the current directory. Direct HTTP/API callers must supply
 absolute paths on the **Hub host**. Each `files` field accepts a path or a list;
-`canvas` and `mask` allow exactly one. Valid fields are `images`, `videos`, `audio`,
+Inpainting accepts multiple canvases. Supply at most one manual mask. Valid fields are `images`, `videos`, `audio`,
 `first_frames`, `last_frames`, `canvas` and `mask`. They may be mixed with existing
 ID arrays in the same request, with those IDs placed before imported references.
 

@@ -1,4 +1,4 @@
-"""SAM3.1 face tracking in an isolated ComfyUI Python worker (never in Hub)."""
+"""SAM3.1 keyword tracking in an isolated ComfyUI Python worker (never in Hub)."""
 from __future__ import annotations
 import argparse,json,os,re,sys
 from pathlib import Path
@@ -56,7 +56,7 @@ def run(source,output,comfy_root,model_path,prompt='face',threshold=.5,chunk_fra
             if len(batch)>=chunk_frames:flush()
         flush();writer.stdin.close()
         if writer.wait():raise RuntimeError('SAM3 mask video encoding failed')
-        if not count or not nonempty:raise ValueError('SAM3.1 found no face. Adjust the target text or detection threshold; no full-frame mask was substituted.')
+        if not count or not nonempty:raise ValueError('SAM3.1 found no matching target. Adjust the target text or detection threshold; no full-frame mask was substituted.')
         os.replace(pending,output)
         receipt={'frames':count,'detected_frames':nonempty,'scene_cuts':sorted(cuts),'prompt':prompt,'model':str(model_path),'width':w,'height':h}
         Path(output).with_suffix('.json').write_text(json.dumps(receipt,ensure_ascii=False),encoding='utf-8')

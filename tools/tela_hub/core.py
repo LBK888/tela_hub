@@ -102,6 +102,13 @@ class Hub:
                 db.execute('ALTER TABLE jobs ADD COLUMN skipped INTEGER NOT NULL DEFAULT 0')
             if 'deleted' not in {r['name'] for r in db.execute('PRAGMA table_info(assets)')}:
                 db.execute('ALTER TABLE assets ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0')
+            if 'task_only' not in {r['name'] for r in db.execute('PRAGMA table_info(assets)')}:
+                db.execute('ALTER TABLE assets ADD COLUMN task_only INTEGER NOT NULL DEFAULT 0')
+            if 'completed_at' not in {r['name'] for r in db.execute('PRAGMA table_info(batches)')}:
+                db.execute('ALTER TABLE batches ADD COLUMN completed_at REAL')
+                db.execute('''UPDATE batches SET completed_at=COALESCE(
+                    (SELECT MAX(updated) FROM jobs WHERE batch=batches.id),created)
+                    WHERE status IN ('succeeded','failed','cancelled')''')
             if not db.execute('SELECT 1 FROM settings WHERE key="token"').fetchone():
                 db.execute('INSERT INTO settings VALUES (?,?)', ('token', secrets.token_urlsafe(32)))
 
@@ -178,7 +185,7 @@ class Hub:
                        (config['id'], encode(config)))
         return config
 
-    def asset_import(self, path, category, name=None, original=None):
+    def asset_import(self, path, category, name=None, original=None, *, task_only=False):
         if category not in CATEGORIES:
             raise ValueError('Unknown asset category')
         path = Path(path).resolve(strict=True)
@@ -207,13 +214,16 @@ class Hub:
             return side.read_text(encoding='utf-8-sig').strip() if side.is_file() else ''
         key = identifier()
         with self.db(True) as db:
-            old = db.execute('SELECT id,deleted FROM assets WHERE category=? AND blob=?', (category, blob)).fetchone()
+            old = db.execute('SELECT id,deleted,task_only FROM assets WHERE category=? AND blob=?', (category, blob)).fetchone()
             if old:
-                if old['deleted']:db.execute('UPDATE assets SET deleted=0,name=?,revision=revision+1 WHERE id=?',(name,old['id']))
+                # Reusing a library file for one job must never hide it.
+                if old['deleted'] or old['task_only'] and not task_only:
+                    db.execute('UPDATE assets SET deleted=0,task_only=?,name=?,revision=revision+1 WHERE id=?',
+                               (int(task_only),name,old['id']))
                 key=old['id']
             else:
-                db.execute('INSERT INTO assets(id,category,name,blob,original,info,description,scene,created) VALUES(?,?,?,?,?,?,?,?,?)',
-                           (key, category, name, blob, original or str(path), encode(info), sidecar('description'), sidecar('scene'), time.time()))
+                db.execute('INSERT INTO assets(id,category,name,blob,original,info,description,scene,created,task_only) VALUES(?,?,?,?,?,?,?,?,?,?)',
+                           (key, category, name, blob, original or str(path), encode(info), sidecar('description'), sidecar('scene'), time.time(),int(task_only)))
         return self.asset(key)
 
     def asset_rename(self, key, revision, name):
@@ -299,11 +309,11 @@ class Hub:
 
     def assets(self, category=None):
         with self.db() as db:
-            return [self.asset_row(r) for r in db.execute('SELECT * FROM assets WHERE deleted=0 AND (? IS NULL OR category=?) ORDER BY category,name', (category, category))]
+            return [self.asset_row(r) for r in db.execute('SELECT * FROM assets WHERE deleted=0 AND task_only=0 AND (? IS NULL OR category=?) ORDER BY category,name', (category, category))]
 
     def asset_counts(self):
         with self.db() as db:
-            return dict.fromkeys(CATEGORIES, 0) | {r['category']: r['n'] for r in db.execute('SELECT category,COUNT(*) n FROM assets WHERE deleted=0 GROUP BY category')}
+            return dict.fromkeys(CATEGORIES, 0) | {r['category']: r['n'] for r in db.execute('SELECT category,COUNT(*) n FROM assets WHERE deleted=0 AND task_only=0 GROUP BY category')}
 
     def asset(self, key):
         with self.db() as db:
@@ -425,6 +435,9 @@ class Hub:
         machine['bundle']=freeze_bundle(self.data)
         configs=[]
         for item in native_job.expand_requests(request):
+            if request['kind']=='inpaint' and request.get('options',{}).get('canvas_ids') and item.get('voices'):
+                if self.asset(item['options']['canvas_id'])['category']!='ref_vids':
+                    item['voices']=[]
             configs.extend(self.native_configs(item,machine))
         return self.save_native_batch(request,configs)
 
@@ -468,9 +481,12 @@ class Hub:
             if self.asset(refmod)['category']!='ref_mods':raise ValueError('RefMod must be imported as ref_mods')
         output=definition['output']
         canvas=self.asset(options['canvas_id']) if options.get('canvas_id') else None
+        if canvas and canvas['category'] not in ('ref_char','ref_pics','ref_vids'):
+            raise ValueError('Canvas must be an image or video')
         if kind in ('inpaint','facefix') and canvas and canvas['category'] in ('ref_pics','ref_char'):output='png'
-        if kind in ('inpaint','facefix') and output=='png':options.pop('audio',None)
-        if kind=='facefix' and canvas and options.get('audio')=='forced' and not any(s.get('codec_type')=='audio' for s in canvas['info'].get('streams',[])):
+        if kind in ('inpaint','facefix') and output=='png':
+            options.pop('audio',None)
+        if kind in ('facefix','inpaint') and canvas and options.get('audio')=='forced' and not any(s.get('codec_type')=='audio' for s in canvas['info'].get('streams',[])):
             options['audio']='none'
         if kind=='upscale':output='mp4' if sources else 'png'
         seconds=request.get('seconds',definition.get('form',{}).get('seconds',5))
@@ -565,7 +581,7 @@ class Hub:
                             options=preview['options'],hub_home=str(REPO),hub_data=str(self.data))
                 batch_id=identifier();now=time.time()
                 position=db.execute('SELECT COALESCE(MAX(position),0)+1 FROM batches').fetchone()[0]
-                db.execute('INSERT INTO batches VALUES(?,?,?,?,?,?,?,0)',
+                db.execute('INSERT INTO batches(id,name,machine,kind,status,position,created,deleted) VALUES(?,?,?,?,?,?,?,0)',
                            (batch_id,TASKS[kind]['label'],machine['id'],kind,'queued',position,now))
                 db.execute('INSERT INTO jobs(id,batch,position,status,config,created,updated) VALUES(?,?,?,?,?,?,?)',
                            (identifier(),batch_id,0,'queued',encode(config),now,now))
@@ -738,8 +754,8 @@ class Hub:
                 db.execute('UPDATE jobs SET status="cancelled",updated=? WHERE batch=? AND status IN ("draft","queued")', (time.time(), key))
                 db.execute('UPDATE jobs SET status="cancelling",updated=? WHERE batch=? AND status NOT IN ("succeeded","failed","cancelled")', (time.time(), key))
                 # A stopped running group remains in history, including its successful pairs.
-                db.execute('UPDATE batches SET status=?,deleted=? WHERE id=?',
-                           ('cancelling' if started else 'cancelled',int(delete and not started),key))
+                db.execute('UPDATE batches SET status=?,deleted=?,completed_at=? WHERE id=?',
+                           ('cancelling' if started else 'cancelled',int(delete and not started),None if started else time.time(),key))
         return self.batch(key)
 
     @staticmethod
@@ -785,7 +801,7 @@ class Hub:
                 all_statuses={r[0] for r in db.execute('SELECT status FROM jobs WHERE batch=?',(row['id'],))}
                 stopped = row['status']=='cancelling' and all_statuses!={'succeeded'}
                 final = 'cancelled' if stopped or not statuses else 'failed' if 'failed' in statuses else 'cancelled' if 'cancelled' in statuses else 'succeeded'
-                db.execute('UPDATE batches SET status=? WHERE id=?', (final, row['id']))
+                db.execute('UPDATE batches SET status=?,completed_at=? WHERE id=?', (final,time.time(),row['id']))
         return None
 
     def update_job(self, key, status, remote=None, error=None):
@@ -852,7 +868,7 @@ class Hub:
                 parent=db.execute('SELECT status FROM batches WHERE id=?',(job['batch'],)).fetchone()[0]
                 status='draft' if parent=='draft' else 'queued'
                 db.execute('UPDATE jobs SET status=?,skipped=0,error=NULL,revision=revision+1,updated=? WHERE id=?',(status,time.time(),key))
-                if status=='queued' and parent not in ('running','queued'):db.execute('UPDATE batches SET status="queued",deleted=0 WHERE id=?',(job['batch'],))
+                if status=='queued' and parent not in ('running','queued'):db.execute('UPDATE batches SET status="queued",completed_at=NULL,deleted=0 WHERE id=?',(job['batch'],))
             return self.job(key)
         from .transport import Transport
         transport = Transport(job['config']['machine'], self.data)
@@ -860,7 +876,7 @@ class Hub:
         transport.rpc({'action': 'retry', 'id': key})
         with self.db(True) as db:
             db.execute('UPDATE jobs SET status="queued",skipped=0,error=NULL WHERE id=?', (key,))
-            db.execute('UPDATE batches SET status="queued",deleted=0 WHERE id=?', (job['batch'],))
+            db.execute('UPDATE batches SET status="queued",completed_at=NULL,deleted=0 WHERE id=?', (job['batch'],))
         return self.job(key)
 
     def logs(self, key, offset=0):

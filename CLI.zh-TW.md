@@ -130,9 +130,9 @@ tela-hub jobs results JOB_ID
 | `refmod_build` | 圖片／影片／音訊合計最多 256 個；`options.name` 命名自動入庫的 RefMod |
 | `refmod_render` | `options.refmods: ["asset:REFMOD_ID"]`，可另選素材參考 |
 | `storyboard` | `options.shots` 為陣列或含 shots 陣列的物件，可另選共用參考素材 |
-| `inpaint` | `options.canvas_id` 與 `options.mask_id`，可另選身份參考 |
-| `facefix` | `sources` 選一部影片，`images` 可選臉部參考；SAM3.1 自動或手動遮罩 |
-| `upscale` | 一張圖片或一部影片，例如 `options.upscaler: "relayvsr:x2"` |
+| `inpaint` | `options.canvas_id` 或 `options.canvas_ids`，搭配手動遮罩或 SAM3.1 關鍵字 |
+| `facefix` | `images` 人臉圖 × `sources` 影片，人臉圖可省略；SAM3.1 自動或手動遮罩 |
+| `upscale` | 每張圖片或每部影片各一項，例如 `options.upscaler: "relayvsr:x2"` |
 | `character_prompt`、`motion_prompt` | `images` 分別取自 ref_char 或 ref_pics；一批共用一次 VLM 載入 |
 
 首尾幀排列組合範例（4 個輸出）：
@@ -158,6 +158,14 @@ tela-hub jobs results JOB_ID
 要生成與長音檔等長、分段後拼接的說話影片，選 `lip` 並將音訊 ID 放在 `sources`。
 原生 Talking Head／I2V 依 `seconds` 生成指定長度。`options.audio: "generate"` 表示生成音訊。
 Talking Head 與 I2V 必須有音訊；Lip Sync 使用既有音軌。
+
+這三種工作加上 `--task-only`（API `task_only: true`）可讓新素材不出現在素材庫，磁碟仍保留輸入副本。Inpainting 可用 `--mask-prompt` 啟用 SAM3.1（API 設定 `options.auto_mask="sam3"` 與 `options.mask_prompt`），以英文指定畫面中一個既有物件，不能同時指定手動遮罩。
+
+```powershell
+tela-hub batches plan --machine local --kind facefix --image face.png --video a.mp4 --video b.mp4 --task-only
+tela-hub batches plan --machine local --kind inpaint --canvas a.png --canvas b.mp4 --mask-prompt "red shirt" --prompt "Change the shirt to blue." --task-only
+tela-hub batches plan --machine local --kind upscale --image a.png --video b.mp4 --task-only
+```
 
 自動 FaceFix 範例：
 
@@ -294,7 +302,7 @@ tela-hub batches plan --kind keyframe_video --machine local --first-frame "D:\in
 | `--video PATH` | 影片來源，或 Inpainting 的 Canvas |
 | `--audio PATH` | Lip Sync 的說話來源，其餘適用模式的聲音參考 |
 | `--first-frame PATH`、`--last-frame PATH` | FL2VA／pi-H3 首尾幀 |
-| `--canvas PATH`、`--mask PATH` | 各一個原始圖片／影片與遮罩 |
+| `--canvas PATH`、`--mask PATH` | Inpainting 可重複指定原始圖片或影片，手動遮罩共用一份 |
 
 圖片、影片、音訊及首尾幀旗標可重複，仍依原本規則展開排列組合。
 各工作接受哪些素材，由工作目錄定義決定。`--audio-mode selected` 保留原音軌，
@@ -329,7 +337,7 @@ tela-hub call batches.plan --file .\incoming\plan.json
 CLI 旗標路徑以目前目錄解析。JSON 檔的 `files` 相對路徑以該 JSON 所在目錄解析，
 通用 `call` 亦同；行內 JSON／stdin 則以目前目錄解析。
 直接 HTTP／API 呼叫必須提供 **Hub 主機**上的絕對路徑。
-各 `files` 欄位可為單一路徑或清單；`canvas` 與 `mask` 各限一個。
+各 `files` 欄位可為單一路徑或清單；Inpainting 可指定多個 `canvas`，手動 `mask` 限一份。
 合法欄位為 `images`、`videos`、`audio`、`first_frames`、`last_frames`、`canvas`、`mask`。
 可與既有 ID 陣列混用，原有 ID 會排在新匯入參考之前。
 

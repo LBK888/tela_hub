@@ -167,7 +167,8 @@ class Handler(BaseHTTPRequestHandler):
                             raise ValueError('Upload was interrupted')
                         stream.write(raw)
                         remaining -= len(raw)
-                result = self.hub.asset_import(temp, category, name=name, original='browser upload: ' + name)
+                result = self.hub.asset_import(temp, category, name=name, original='browser upload: ' + name,
+                    task_only=query.get('scope')==['task'])
             elif url.path == '/api/call':
                 if not 0 < length <= 8 << 20:
                     raise ValueError('Invalid JSON request size')

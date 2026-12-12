@@ -20,7 +20,7 @@
 | 7 | Reference Cache | `ref_cache: auto/off/dna`，不可與原生視窗生成並用 |
 | 8 | Viggle Swap、Viggle Edit | 各自匹配的 swap／edit checkpoint，可選 pins／knots |
 | 9 | RefMod Build／Render、Storyboard | 烘焙 `.safetensors` 參考，套用有序 RefMod 或 JSON 分鏡 |
-| 10 | Inpainting、FaceFix | Canvas 與灰階遮罩；白色重繪、黑色保留。FaceFix 預設 SAM3.1 追蹤，也可手動提供遮罩 |
+| 10 | Inpainting、FaceFix | Canvas 與灰階遮罩；白色重繪、黑色保留。SAM3.1 可追蹤人臉或關鍵字目標，也可手動提供遮罩 |
 | 11 | Flow Samplers | 十種採樣器；提供採樣器列表可用同一組 seed／素材建立比較工作 |
 | 12 | AnyFlow 2.0 | 相容基底與 AnyFlow adapter，Euler／CFG1，通常為 4 steps |
 | 額外 | Upscale | RelayVSR 或 SeedVR2 及其專用權重，輸出 PNG／MP4 |
@@ -32,7 +32,7 @@ I2V + Audio／Talking Head 展開圖片 × 音訊，FL2VA／pi 展開首幀 × �
 每種工作都宣告適用的控制項與素材角色。靜圖不顯示音訊、長度或分段設定。
 FL2VA／pi 使用專用首尾幀選區。Canvas 編輯沿用原始素材的時間軸；
 Canvas 與遮罩在原生編輯前使用相同的填滿裁切與補邊，因此改變輸出比例不會使遮罩偏移。
-Upscale 只選一張圖或一部影片，保留其 FPS／音軌。
+Upscale 可多選圖片與影片，逐檔放大，保留其 FPS／音軌。
 素材可先預覽再選取，不會自動播放，也不會預先下載整個音檔。
 
 ## 模型設定

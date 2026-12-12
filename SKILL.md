@@ -59,7 +59,11 @@ For external files, prefer direct planning: `batches plan --kind motion
 --machine MACHINE_ID --image IMAGE_PATH --video VIDEO_PATH --prompt-file final.txt`.
 Use `--audio` for audio; Lip routes it to sources, other applicable modes to voices.
 Repeat flags for multiple inputs. Swap/character VLM images automatically become
-ref_char. FL2VA/pi use `--first-frame` / `--last-frame`; edits use `--canvas` / `--mask`.
+ref_char. FL2VA/pi use `--first-frame` / `--last-frame`; Inpainting takes repeated `--canvas` flags
+and either `--mask` or `--mask-prompt "red shirt"` to track one visible target with SAM3.1.
+Use `--task-only` for one-off FaceFix, Inpainting or Upscale inputs. This hides new
+inputs from the library while retaining managed copies. FaceFix expands face images
+× videos, Inpainting renders per canvas, and Upscale processes each input separately.
 Default output is a draft; add `--enqueue` only when execution is requested.
 
 JSON/API uses `files` with images/videos/audio/first_frames/last_frames/canvas/mask.

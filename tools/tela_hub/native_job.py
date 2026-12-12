@@ -31,8 +31,8 @@ MODE_OPTIONS={
  'keyframe_video':VIDEO|{'first_frame_id','last_frame_id'},
  'viggle_swap':VIDEO|{'pins','knots','keyframe_until'},
  'viggle_edit':VIDEO|{'pins','knots','keyframe_until'},
- 'inpaint':VIDEO|{'canvas_id','mask_id','denoise','diff_diffusion','mask_feather'},
- 'facefix':VIDEO|{'canvas_id','mask_id','denoise','diff_diffusion','mask_feather','auto_mask','mask_prompt','sam3_threshold','mask_grow','mask_shrink','mask_chunk_frames'},
+ **{kind:VIDEO|{'canvas_id','mask_id','denoise','diff_diffusion','mask_feather','auto_mask','mask_prompt',
+                'sam3_threshold','mask_grow','mask_shrink','mask_chunk_frames'} for kind in ('inpaint','facefix')},
  'flow_sampler':VIDEO|{'samplers'},
  'storyboard':VIDEO|{'shots'},
  'refmod_build':{'concept','dtype','retention','max_seconds','mask_id','bake_size','bake_frames','description','name'},
@@ -60,13 +60,37 @@ def merged_options(kind,machine,explicit):
     result=dict(TASKS[kind]['defaults'])
     result.update(machine.get('model_profiles',{}).get(TASKS[kind].get('profile'),{}))
     result.update(explicit)
-    if kind=='facefix' and (explicit.get('auto_mask')=='manual' or explicit.get('mask_id') and 'auto_mask' not in explicit):
+    if kind=='inpaint' and 'mask_prompt' in explicit:
+        result.setdefault('auto_mask','sam3')
+    if kind in ('facefix','inpaint') and (explicit.get('auto_mask')=='manual' or explicit.get('mask_id') and 'auto_mask' not in explicit):
         result.pop('auto_mask',None)
     return apply_model_policy(kind,machine,result)
 
 
 def expand_requests(request):
     """Expand independent pairs before prompts and seeds freeze; keep inputs intact."""
+    mode=TASKS[request['kind']].get('batch')
+    if mode in ('face_video','per_file'):
+        images=list(dict.fromkeys(request.get('images',[])))
+        videos=list(dict.fromkeys(request.get('sources',[])))
+        if mode=='per_file':
+            pairs=[(i,None) for i in images]+[(None,v) for v in videos]
+            if not pairs or len(pairs)>10000:raise ValueError('Select 1 to 10,000 files to upscale')
+        else:
+            if max(1,len(images))*max(1,len(videos))>10000:raise ValueError('A batch supports at most 10,000 pairs')
+            pairs=((i,v) for v in videos or [None] for i in images or [None])
+        for image,video in pairs:
+            yield dict(request,images=[image] if image else [],sources=[video] if video else [])
+        return
+    if mode=='per_canvas' and 'canvas_ids' in request.get('options',{}):
+        options=dict(request['options'])
+        ids=options.pop('canvas_ids')
+        if not isinstance(ids,list) or not ids or any(not isinstance(x,str) or not x for x in ids) or options.get('canvas_id'):
+            raise ValueError('Supply canvas_ids as a nonempty list instead of canvas_id')
+        if len(ids)>10000:raise ValueError('At most 10,000 canvases')
+        for canvas in dict.fromkeys(ids):
+            yield dict(request,options=dict(options,canvas_id=canvas))
+        return
     if request['kind'] in ('keyframe_video','pi_video'):
         options=request.get('options',{})
         groups=[]
@@ -154,10 +178,12 @@ def validate(kind,options,images,sources,voices,extras,frames):
     if len(voices)>1 and options.get('audio')=='forced':raise ValueError('Multiple voice references require generated audio')
     if kind in ('viggle_swap','viggle_edit') and (len(sources)!=1 or not images):raise ValueError('Viggle requires one guide video and at least one reference image')
     if kind=='keyframe_video' and not(options.get('first_frame_id') or options.get('last_frame_id')):raise ValueError('Select a first and/or last frame')
-    if kind in ('inpaint','facefix') and not(options.get('canvas_id') and (options.get('mask_id') or kind=='facefix' and options.get('auto_mask')=='sam3')):raise ValueError('Canvas and manual mask or SAM3 automatic mask are required')
+    if kind in ('inpaint','facefix') and not(options.get('canvas_id') and (options.get('mask_id') or options.get('auto_mask')=='sam3')):raise ValueError('Canvas and manual mask or SAM3 automatic mask are required')
     if options.get('auto_mask'):
         if options['auto_mask']!='sam3' or options.get('mask_id'):raise ValueError('Choose SAM3 automatic mask or a manual mask, not both')
-        if not str(options.get('mask_prompt','face')).strip():raise ValueError('SAM3 target text must not be empty')
+        prompt=options.get('mask_prompt','face' if kind=='facefix' else '')
+        if not isinstance(prompt,str) or not prompt.strip():raise ValueError('SAM3 target text must not be empty')
+        options['mask_prompt']=prompt.strip()
         if not 0<float(options.get('sam3_threshold',.5))<1:raise ValueError('SAM3 threshold must be between 0 and 1')
         if not 1<=int(options.get('mask_chunk_frames',120))<=240:raise ValueError('SAM3 chunk frames must be 1..240')
         if any(not 0<=int(options.get(k,0))<=128 for k in ('mask_grow','mask_shrink')):raise ValueError('Mask cleanup pixels must be 0..128')
@@ -362,8 +388,8 @@ def prepare_canvas(config,base,folder):
         sam_model=model('sam3.1_multiplex_fp16.safetensors',m)
         args=[m['vlm_python'],str(Path(__file__).with_name('sam3_mask.py')),'--source',prepared['canvas_id'],'--output',str(mask),
               '--comfy-root',m['comfy_root'],'--model',sam_model,'--prompt',o.get('mask_prompt','face'),'--threshold',str(o.get('sam3_threshold',.5)),
-              '--chunk-frames',str(o.get('mask_chunk_frames',120)),'--grow',str(o.get('mask_grow',16)),'--shrink',str(o.get('mask_shrink',12))]
-        print('Generating face mask with SAM3.1 before loading H3',flush=True)
+              '--chunk-frames',str(o.get('mask_chunk_frames',120)),'--grow',str(o.get('mask_grow',16 if config['kind']=='facefix' else 0)),'--shrink',str(o.get('mask_shrink',12 if config['kind']=='facefix' else 0))]
+        print('Generating mask with SAM3.1 before loading H3',flush=True)
         tracked_process(args,folder);prepared['mask_id']=str(mask)
     config['_prepared_media']=prepared
     print('Canvas/mask share cover crop '+str(fw)+'x'+str(fh)+' and padding '+str(px)+','+str(py),flush=True)

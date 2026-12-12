@@ -102,6 +102,8 @@ class AgentCliTests(unittest.TestCase):
         self.assertEqual(list(reversed(items)),seen)
         self.assertEqual([],filter_list(items,{'limit':0}))
         self.assertEqual(items,filter_list(items,{}))
+        batches=[dict(created=1,completed_at=9),dict(created=2,completed_at=6),dict(created=3,completed_at=7)]
+        self.assertEqual([batches[0],batches[2]],filter_list(batches,dict(newest=True,limit=2)))
         self.assertEqual([items[3]],filter_list(items,{'search':'CLIP 3','limit':1}))
         for args in ({'limit':-1},{'offset':True},{'limit':'12'}):
             with self.assertRaises(ValueError):filter_list(items,args)

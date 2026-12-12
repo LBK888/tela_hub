@@ -13,7 +13,7 @@ FILE_FIELDS = {
     'audio':'Audio path or ordered list; sources for lip, otherwise voices',
     'first_frames':'First-frame image path or ordered list',
     'last_frames':'Last-frame image path or ordered list',
-    'canvas':'One original image/video path for inpainting or legacy FaceFix',
+    'canvas':'Original image/video paths for inpainting, or one legacy FaceFix canvas',
     'mask':'One image/video mask path',
 }
 
@@ -59,6 +59,11 @@ def import_files(hub, request):
     for field in ('images','sources','voices'):
         if field in result and (not isinstance(result[field],list) or any(not isinstance(x,str) for x in result[field])):
             raise ValueError(field+' must be an array of asset IDs; use files for paths')
+    task_only=result.pop('task_only',False)
+    if not isinstance(task_only,bool):raise ValueError('task_only must be a boolean')
+    if task_only and kind not in ('facefix','inpaint','upscale'):raise ValueError('Task-only uploads require FaceFix, Inpainting or Upscale')
+    if kind=='inpaint' and not (files.get('mask') or options.get('mask_id') or options.get('mask_prompt')):
+        raise ValueError('Provide a mask or a SAM3 target keyword')
     planned=[];destinations=set()
     for name,value in files.items():
         paths=path_list(value,name)
@@ -70,7 +75,7 @@ def import_files(hub, request):
             else:
                 if role not in roles:raise ValueError('files.'+name+' does not apply to '+kind)
                 destination=({'image':'images','source':'sources','voice':'voices'}[role],None)
-                category='ref_char' if kind in ('swap','character_prompt') and role=='image' else {'image':'ref_pics','source':'ref_voice' if kind=='lip' else 'ref_vids','voice':'ref_voice'}[role]
+                category='ref_char' if (kind in ('swap','character_prompt') or kind=='facefix' and task_only) and role=='image' else {'image':'ref_pics','source':'ref_voice' if kind=='lip' else 'ref_vids','voice':'ref_voice'}[role]
                 if category not in roles[role]['categories']:raise ValueError('files.'+name+' has an incompatible category for '+kind)
         elif name in ('first_frames','last_frames'):
             if 'keyframes' not in fields:raise ValueError('files.'+name+' requires a keyframe task')
@@ -85,6 +90,10 @@ def import_files(hub, request):
             if not ('canvas' in fields or 'face_mask' in fields or kind=='refmod_build'):
                 raise ValueError('files.mask does not apply to '+kind)
             destination=('options','mask_id');category='ref_masks'
+        if destination[1]=='canvas_id' and kind=='inpaint' and (len(paths)>1 or 'canvas_ids' in options):
+            if options.get('canvas_id') or ('options','canvas_id') in destinations or not isinstance(options.get('canvas_ids',[]),list):
+                raise ValueError('Use canvas_ids for multiple canvases')
+            destination=('options','canvas_ids')
         single=destination[1] in ('canvas_id','mask_id')
         if single:
             if len(paths)!=1 or destination in destinations or options.get(destination[1]):
@@ -103,8 +112,9 @@ def import_files(hub, request):
             planned.append((destination,selected,path))
     # There are no library mutations before every path and destination is checked.
     for destination,category,path in planned:
-        asset=hub.asset_import(path,category);field,key=destination
+        asset=hub.asset_import(path,category,task_only=task_only);field,key=destination
         if field!='options':result.setdefault(field,[]).append(asset['id'])
+        elif key=='canvas_ids':options.setdefault(key,[]).append(asset['id'])
         elif key in ('canvas_id','mask_id'):options[key]=asset['id']
         else:
             scalar=options.pop(key+'_id',None)

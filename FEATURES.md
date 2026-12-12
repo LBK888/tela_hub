@@ -20,7 +20,7 @@ for both. Every recipe uses the same queue, frozen seed/prompt, logs and result 
 | 7 | Reference Cache | `ref_cache: auto/off/dna`; not compatible with native windowing |
 | 8 | Viggle Swap, Viggle Edit | Matching dedicated swap/edit checkpoint; pins/knots optional |
 | 9 | RefMod Build/Render, Storyboard | Bake `.safetensors` references; apply ordered RefMods or ordered JSON shots |
-| 10 | Inpainting, FaceFix | Canvas + grayscale mask; white redraws, black preserves. FaceFix defaults to SAM3.1 tracking, with manual masks optional |
+| 10 | Inpainting, FaceFix | Canvas + grayscale mask; white redraws, black preserves. SAM3.1 tracks a face or a keyword target, with manual masks optional |
 | 11 | Flow Samplers | Ten samplers; a sampler list creates comparable jobs with the same seed/inputs |
 | 12 | AnyFlow 2.0 | Compatible base + AnyFlow adapter; Euler/CFG1, usually 4 steps |
 | Extra | Upscale | RelayVSR or SeedVR2 with its own weights; PNG/MP4 |
@@ -32,8 +32,8 @@ audio; FL2VA/pi expand first frames × last frames.
 Every task declares its applicable controls and media roles. Still images have no
 audio, duration or segmented-render settings. FL2VA/pi use dedicated keyframe
 selectors. Canvas edits use the canvas timeline; Canvas and mask share the same cover crop and padding transform before native
-editing, so changing the output aspect does not shift the mask. Upscale has
-one image-or-video input and preserves its FPS/audio. Media can be previewed before
+editing, so changing the output aspect does not shift the mask. Upscale processes
+each selected image or video and preserves its FPS/audio. Media can be previewed before
 selection, with no autoplay or eager audio downloads.
 
 ## Model configuration

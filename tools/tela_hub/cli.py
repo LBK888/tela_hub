@@ -97,6 +97,9 @@ def plan_request(args):
         options=read_json('@'+str(args.options_file))
         if not isinstance(options,dict) or not isinstance(request.get('options',{}),dict):raise ValueError('Native options must be an object')
         request['options']=dict(request.get('options',{}),**options)
+    if args.task_only:request['task_only']=True
+    if args.mask_prompt is not None:
+        request.setdefault('options',{}).update(auto_mask='sam3',mask_prompt=args.mask_prompt)
     if args.audio_mode:
         if not isinstance(request.get('options',{}),dict):raise ValueError('Native options must be an object')
         request.setdefault('options',{})['audio']=args.audio_mode
@@ -172,9 +175,11 @@ def parser():
             resources=sub.add_parser('resources');resources.add_argument('id');vram_flags(resources,required=True)
             plan = sub.add_parser('plan',help='Plan from JSON and/or external file paths; imports are automatic')
             plan.add_argument('--file',type=Path)
+            plan.add_argument('--task-only',action='store_true',help='Keep new inputs out of the library for FaceFix, Inpainting and Upscale')
+            plan.add_argument('--mask-prompt',help='SAM3.1 keyword for Inpainting or FaceFix')
             for key in ('kind','machine','name'):plan.add_argument('--'+key)
             for key in ('image','video','audio','first-frame','last-frame','canvas','mask'):
-                plan.add_argument('--'+key,action='append',help='One external file path' if key in ('canvas','mask') else 'External file path; repeat for multiple references')
+                plan.add_argument('--'+key,action='append',help='One external file path' if key=='mask' else 'External file path; repeat for multiple references')
             for key in ('seconds','megapixels','chunk-seconds','overlap-seconds'):plan.add_argument('--'+key,type=float)
             plan.add_argument('--aspect-ratio');plan.add_argument('--seed',type=int)
             prompt=plan.add_mutually_exclusive_group();prompt.add_argument('--prompt');prompt.add_argument('--prompt-file',type=Path)

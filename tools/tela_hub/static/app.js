@@ -14,7 +14,7 @@ async function api(op,args={}){const r=await fetch('/api/call',{method:'POST',he
 async function busy(button,action){if(button){button.disabled=true;button.dataset.old=button.textContent;button.textContent=I18N.t('處理中…');}try{return await action();}catch(e){error(e);}finally{if(button){button.disabled=false;button.textContent=button.dataset.old;}}}
 function title(text,sub,action=''){return `<div class="title-row"><div><h1>${text}</h1><p class="muted">${sub}</p></div>${action}</div>`;}
 function thumb(a,cl=''){return a.category==='ref_mods'?'<div class="audio-icon">RefMod</div>':a.category==='ref_voice'?I18N.t('<div class="audio-icon">音訊</div>'):`<img class="${cl}" loading="lazy" src="/media/thumb/${esc(a.id)}" alt="${esc(a.name)}">`;}
-function assetById(id){return vm.assets.find(a=>a.id===id);}
+function assetById(id){for(const files of taskFiles.values())if(files.has(id))return files.get(id);return vm.assets.find(a=>a.id===id);}
 function duration(a){const s=a.info?.streams?.find(s=>s.codec_type===(a.category==='ref_voice'?'audio':'video'));const n=Number(s?.duration||a.info?.format?.duration);return Number.isFinite(n)?I18N.tpl`${n.toFixed(1)} 秒`:'';}
 async function refresh(){vm.state=await api('state');$('#connection').classList.add('online');$('#connection-text').textContent=I18N.t('調度器執行中');$('#freshness').textContent=I18N.t('更新 ')+new Date().toLocaleTimeString(I18N.locale(),{hour12:false});const n=vm.state.batches.filter(b=>['queued','running','cancelling'].includes(b.status)).length;$('#nav-count').textContent=n||'';}
 async function loadAssets(){vm.assets=await api('assets.list');}
@@ -24,10 +24,10 @@ function render(){if(vm.page==='compose')renderCompose();else if(vm.page==='asse
 function renderQueue(){
  const batches=vm.state.batches, active=batches.filter(b=>['queued','running','cancelling'].includes(b.status));
  const drafts=batches.filter(b=>b.status==='draft');const done=batches.filter(b=>['succeeded','failed','cancelled'].includes(b.status));
- const pageSize=12,totalPages=Math.max(1,Math.ceil(done.length/pageSize));vm.resultPage=Math.min(Math.max(1,vm.resultPage),totalPages);const history=done.slice().reverse().slice((vm.resultPage-1)*pageSize,vm.resultPage*pageSize);
+ const pageSize=12,totalPages=Math.max(1,Math.ceil(done.length/pageSize));vm.resultPage=Math.min(Math.max(1,vm.resultPage),totalPages);const history=done.sort((a,b)=>(b.completed_at??b.created)-(a.completed_at??a.created)||b.created-a.created).slice((vm.resultPage-1)*pageSize,vm.resultPage*pageSize);
  const pager=I18N.tpl`<div class="pagination" aria-label="最近結果分頁"><button data-action="result-page" data-page="${vm.resultPage-1}" ${vm.resultPage===1?'disabled':''}>上一頁</button>${Array.from({length:totalPages},(_,i)=>i+1).filter(n=>n===1||n===totalPages||Math.abs(n-vm.resultPage)<=2).map((n,i,items)=>`${i&&n-items[i-1]>1?'<span>…</span>':''}<button data-action="result-page" data-page="${n}" class="${n===vm.resultPage?'active':''}" ${n===vm.resultPage?'aria-current="page"':''}>${n}</button>`).join('')}<button data-action="result-page" data-page="${vm.resultPage+1}" ${vm.resultPage===totalPages?'disabled':''}>下一頁</button><small>第 ${vm.resultPage} / ${totalPages} 頁 · 共 ${done.length} 組</small></div>`;
  const lane=m=>{const b=active.find(b=>b.machine===m.id&&['running','cancelling'].includes(b.status));const waiting=active.filter(x=>x.machine===m.id&&x!==b).length;return I18N.tpl`<section class="panel"><div class="machine-line"><div><div class="machine-name">${esc(m.name)}</div><small>${m.transport==='local'?I18N.t('Windows 本機'):esc(m.address)}</small></div><span class="badge">${m.paused?I18N.t('已暫停派單'):b?I18N.t('執行中'):m.health?.ok?I18N.t('已連線'):I18N.t('待檢查')}</span></div><div class="machine-state">${b?`<a href="#batch/${b.id}"><strong>${esc(b.name)}</strong></a><small>${Object.entries(b.counts).map(([s,n])=>`${states[s]} ${n}`).join(' · ')}</small>`:I18N.tpl`<strong>${m.paused?I18N.t('目前不派送新影片'):I18N.t('目前沒有執行任務')}</strong><small>${waiting} 組等待派送</small>`}</div><div class="actions"><button data-action="machine-pause" data-id="${m.id}" data-paused="${m.paused}">${m.paused?I18N.t('恢復派單'):I18N.t('暫停後續派單')}</button><button data-action="machine-check" data-id="${m.id}">檢查連線</button></div></section>`;};
- const rows=list=>list.length?list.map(b=>I18N.tpl`<div class="batch-row"><div><a class="batch-name" href="#batch/${b.id}">${esc(b.name)}</a><small>${esc(labels[b.kind])} · ${esc(vm.state.machines.find(m=>m.id===b.machine)?.name||b.machine)}</small></div><div>${badge(b.status)}${b.cleanup?.status==='pending'?`<small title="${esc(b.cleanup.error||I18N.t('清除 log 與中間檔，保留最終輸出'))}">${b.cleanup.error?I18N.t('等待清理重試'):I18N.t('清理中')}</small>`:''}</div><div class="numeric"><small>${Object.values(b.counts).reduce((a,b)=>a+b,0)} 部／項</small></div><div class="actions">${b.status==='draft'?I18N.tpl`<button data-action="enqueue" data-id="${b.id}">送入排程</button>`:''}${['draft','queued'].includes(b.status)?I18N.tpl`<button data-action="move" data-id="${b.id}" data-dir="-1" aria-label="上移 ${esc(b.name)}">↑</button><button data-action="move" data-id="${b.id}" data-dir="1" aria-label="下移 ${esc(b.name)}">↓</button>`:''}<button data-action="delete" data-id="${b.id}">${['running','cancelling'].includes(b.status)?I18N.t('中斷工作'):['succeeded','failed','cancelled'].includes(b.status)?I18N.t('清除紀錄'):I18N.t('移除')}</button></div></div>`).join(''):I18N.t('<div class="empty">目前沒有任務。選好圖片與來源，先建立草稿再送入排程。</div>');
+ const rows=list=>list.length?list.map(b=>I18N.tpl`<div class="batch-row"><div><a class="batch-name" href="#batch/${b.id}">${esc(b.name)}</a><small>${esc(labels[b.kind])} · ${esc(vm.state.machines.find(m=>m.id===b.machine)?.name||b.machine)}</small>${b.completed_at?I18N.tpl`<small>結束時間 ${esc(new Date(b.completed_at*1000).toLocaleString(I18N.locale()))}</small>`:''}</div><div>${badge(b.status)}${b.cleanup?.status==='pending'?`<small title="${esc(b.cleanup.error||I18N.t('清除 log 與中間檔，保留最終輸出'))}">${b.cleanup.error?I18N.t('等待清理重試'):I18N.t('清理中')}</small>`:''}</div><div class="numeric"><small>${Object.values(b.counts).reduce((a,b)=>a+b,0)} 部／項</small></div><div class="actions">${b.status==='draft'?I18N.tpl`<button data-action="enqueue" data-id="${b.id}">送入排程</button>`:''}${['draft','queued'].includes(b.status)?I18N.tpl`<button data-action="move" data-id="${b.id}" data-dir="-1" aria-label="上移 ${esc(b.name)}">↑</button><button data-action="move" data-id="${b.id}" data-dir="1" aria-label="下移 ${esc(b.name)}">↓</button>`:''}<button data-action="delete" data-id="${b.id}">${['running','cancelling'].includes(b.status)?I18N.t('中斷工作'):['succeeded','failed','cancelled'].includes(b.status)?I18N.t('清除紀錄'):I18N.t('移除')}</button></div></div>`).join(''):I18N.t('<div class="empty">目前沒有任務。選好圖片與來源，先建立草稿再送入排程。</div>');
  $('#main').innerHTML=title(I18N.t('任務佇列'),I18N.tpl`${active.length} 組執行或排隊 · ${drafts.length} 組草稿待確認`)+I18N.tpl`<div class="lanes">${vm.state.machines.map(lane).join('')}</div><section class="panel"><div class="section-head"><h2>待執行與執行中</h2><small>同一台機器逐組執行</small></div>${rows(active)}</section><section class="panel"><div class="section-head"><h2>草稿</h2><small>送出前可逐部修改最終 prompt</small></div>${rows(drafts)}</section><section class="panel"><div class="section-head"><h2>最近結果</h2><div class="actions"><small>${done.length} 組</small><button data-action="clear-completed" ${done.some(b=>b.status==='succeeded')?'':'disabled'}>清除已完成</button></div></div><p class="help">清除已完成只整理成功的工作；失敗／已中斷工作可逐組清除。清除紀錄、log 和中間檔，最終輸出保留在 results 資料夾。</p>${pager}<div id="recent-results">${rows(history)}</div>${pager}</section>`;
 }
 function machineOptions(selected){return vm.state.machines.map(m=>`<option value="${m.id}" ${selected===m.id?'selected':''}>${esc(m.name)}${m.paused?I18N.t('（已暫停）'):''}</option>`).join('');}
@@ -35,15 +35,104 @@ function machineOptions(selected){return vm.state.machines.map(m=>`<option value
 function taskForm(){return taskCatalog[vm.kind]?.form||{fields:[],roles:{}};}
 function taskField(name){return taskForm().fields.includes(name);}
 function pickSet(which){return {image:vm.imageSet,source:vm.sourceSet,voice:vm.voiceSet,first:vm.firstSet,last:vm.lastSet,canvas:vm.canvasSet,mask:vm.maskSet}[which];}
+const oneOffKinds=['facefix','inpaint','upscale'];
+const taskFiles=new Map();
+const fileExtensions={image:'.png,.jpg,.jpeg,.webp,.bmp,.tif,.tiff',source:'.mp4,.mov,.mkv,.webm,.avi,.m4v,.ts',voice:'.wav,.mp3,.flac,.m4a,.aac,.ogg,.opus,.aiff'};
+function taskDrop(role){
+ if(!oneOffKinds.includes(vm.kind))return '';
+ const multiple=role!=='mask';
+ const accept=fileExtensions[role]||fileExtensions.image+','+fileExtensions.source;
+ const hint=role==='image'?I18N.t('拖曳圖片到這裡'):role==='source'?I18N.t('拖曳影片到這裡'):role==='voice'?I18N.t('拖曳音訊到這裡'):role==='mask'?I18N.t('拖曳一份遮罩到這裡'):I18N.t('拖曳圖片或影片到這裡');
+ return I18N.tpl`<label class="asset-drop task-drop" data-task-drop="${role}">
+ <input type="file" data-task-files="${role}" accept="${accept}" ${multiple?'multiple':''}>
+ <strong>${hint}</strong><span>選擇檔案</span>
+ <small>僅供任務使用，不加入素材庫。可搭配下方素材。</small>
+ <small role="status"></small></label>`;
+}
+function pickAssets(categories,role){
+ const staged=taskFiles.get(role)||new Map();
+ return [...staged.values(),...vm.assets.filter(a=>!staged.has(a.id)&&categories.split(',').includes(a.category))];
+}
+function resetTaskFiles(){
+ for(const [role,files] of taskFiles)for(const id of files.keys())pickSet(role).delete(id);
+ taskFiles.clear();
+}
+async function uploadFile(file,category,scope){
+ const r=await fetch('/api/upload?'+new URLSearchParams({category,name:file.name,scope}),{method:'POST',headers:{'X-Hub-Token':vm.token},body:file});
+ const d=await r.json();
+ if(!r.ok)throw Error(d.error);
+ return d.result;
+}
+async function addTaskFiles(role,files){
+ if(!files.length)return;
+ if(vm.uploading)throw Error(I18N.t('正在匯入素材，請稍候。'));
+ if(role==='mask'&&files.length>1)throw Error(I18N.t('一次只能提供一份手動遮罩。'));
+ const zone=$('[data-task-drop="'+role+'"]'),status=$('[role=status]',zone);
+ const allowed=$('input',zone).accept.split(',');
+ const entries=files.map(file=>{
+  const ext=file.name.slice(file.name.lastIndexOf('.')).toLowerCase();
+  if(!allowed.includes(ext))throw Error(I18N.t('檔案格式不適用於這個欄位。')+' '+file.name);
+  const category=role==='mask'?'ref_masks':role==='voice'?'ref_voice':fileExtensions.source.split(',').includes(ext)?'ref_vids':vm.kind==='facefix'?'ref_char':'ref_pics';
+  return {file,category};
+ });
+ const categories=role==='mask'?'ref_masks':role==='canvas'?'ref_pics,ref_char,ref_vids':taskForm().roles[role].categories.join(',');
+ const set=pickSet(role),staged=taskFiles.get(role)||new Map();
+ const plan=$('[data-action=plan]');
+ vm.uploading=true;plan.disabled=true;
+ try{
+  let i=0;
+  for(const {file,category} of entries){
+   status.textContent=I18N.tpl`正在匯入 ${++i} / ${files.length}：${file.name}`;
+   const asset=await uploadFile(file,category,'task');
+   if(!zone.isConnected)return;
+   if(role==='mask'){set.clear();staged.clear();}
+   staged.set(asset.id,asset);taskFiles.set(role,staged);set.add(asset.id);
+  }
+ }finally{
+  vm.uploading=false;plan.disabled=false;status.textContent='';
+  if(zone.isConnected){
+   $('.selection',zone.closest('.panel')).innerHTML=picks(categories,role);
+   if(['source','canvas'].includes(role)){updateCanvasControls();updateVoiceControls();}
+   updatePairCount();
+  }
+ }
+}
+document.addEventListener('dragover',e=>{
+ if(vm.page!=='compose'||!oneOffKinds.includes(vm.kind)||![...e.dataTransfer.types].includes('Files'))return;
+ e.preventDefault();
+ const zone=e.target.closest('[data-task-drop]');
+ e.dataTransfer.dropEffect=zone?'copy':'none';
+ zone?.classList.add('dragging');
+});
+document.addEventListener('dragleave',e=>{
+ const zone=e.target.closest('[data-task-drop]');
+ if(zone&&!zone.contains(e.relatedTarget))zone.classList.remove('dragging');
+});
+document.addEventListener('drop',e=>{
+ if(vm.page!=='compose'||!oneOffKinds.includes(vm.kind)||!e.dataTransfer.files.length)return;
+ e.preventDefault();
+ const zone=e.target.closest('[data-task-drop]');
+ if(!zone)return;
+ zone.classList.remove('dragging');
+ const files=[...e.dataTransfer.files];
+ busy(null,()=>addTaskFiles(zone.dataset.taskDrop,files));
+});
+document.addEventListener('change',e=>{
+ const input=e.target;
+ if(!input.matches('[data-task-files]'))return;
+ const files=[...input.files];input.value='';
+ busy(null,()=>addTaskFiles(input.dataset.taskFiles,files));
+});
+
 function picks(category,which){
  const set=pickSet(which),frame=['first','last'].includes(which);
- return vm.assets.filter(a=>String(category).split(',').includes(a.category)).map(a=>`<article class="pick">
+ return pickAssets(category,which).map(a=>`<article class="pick">
  <label class="pick-choice">${thumb(a)}<span class="check"><input type="checkbox" data-pick="${which}" value="${a.id}" ${set.has(a.id)?'checked':''}><span class="name">${esc(a.name)}</span></span></label>
- <small>${(which==='image'||frame)?(missingPromptFields(a).length?I18N.t('提示詞待補齊'):I18N.t('已有提示詞')):duration(a)}</small>
+ <small>${a.task_only?I18N.t('任務專用'):(which==='image'||frame)?(missingPromptFields(a).length?I18N.t('提示詞待補齊'):I18N.t('已有提示詞')):duration(a)}</small>
  ${a.category==='ref_voice'?I18N.tpl`<audio controls preload="none" src="/media/asset/${a.id}" aria-label="播放 ${esc(a.name)}"></audio>`:`<button class="small" data-action="asset-preview" data-id="${a.id}">${/\.(png|jpe?g|webp|bmp)$/i.test(a.blob)?I18N.t('預覽圖片'):I18N.t('播放影片')}</button>`}</article>`).join('')||I18N.t('<div class="empty">尚無此類素材。到「素材與提示詞」匯入。</div>');
 }
-function mediaPanel(which,label,categories){return I18N.tpl`<section class="panel" data-role="${which}"><div class="section-head"><h2>${label}</h2><button data-action="clear-pick" data-which="${which}">清除選取</button></div><p class="help">選擇一個素材，可先預覽再勾選。</p><div class="selection">${picks(categories,which)}</div></section>`;}
-function canvasAsset(){const role=taskForm().canvas_role;return assetById([...(role?vm.sourceSet:vm.canvasSet)][0]);}
+function mediaPanel(which,label,categories){return I18N.tpl`<section class="panel" data-role="${which}"><div class="section-head"><h2>${label}</h2><button data-action="clear-pick" data-which="${which}">清除選取</button></div>${which==='canvas'?I18N.t('<p class="help">可多選，每個原始素材分別生成。</p>'):I18N.t('<p class="help">選擇一個素材，可先預覽再勾選。</p>')}${taskDrop(which)}<div class="selection">${picks(categories,which)}</div></section>`;}
+function canvasAsset(){const selected=[...(taskForm().canvas_role?vm.sourceSet:vm.canvasSet)].map(assetById);return selected.find(a=>a?.category==='ref_vids')||selected[0];}
 function keyframePanel(which,title){
  return I18N.tpl`<section class="panel" data-role="${which}"><div class="section-head"><h2>${title}</h2><button data-action="clear-pick" data-which="${which}">清除選取</button></div><p class="help">可多選；依「首幀圖片 × 尾幀圖片」分別生成。同一張圖可同時作為首幀與尾幀；只選一側時逐張生成。</p><div class="selection" role="group" aria-label="${which==='first'?I18N.t('首幀圖片'):I18N.t('尾幀圖片')}">${picks('ref_pics,ref_char',which)}</div></section>`;
 }
@@ -57,7 +146,7 @@ function renderCompose(){
  const performer=taskField('performer')?I18N.t('<div class="field"><label for="task-performer">動作來源的人物</label><input id="task-performer" value="the main performer in &lt;Video 1&gt;"></div>'):'';
  const pose=taskField('pose')?I18N.t('<label class="check"><input id="task-pose" type="checkbox" checked>以參考影片的起始姿勢、動作與攝影角度為優先</label>'):'';
  const keyframes=taskField('keyframes')?keyframePanel('first',kind==='keyframe_video'?I18N.t('首幀圖片（首尾至少選一張）'):I18N.t('首幀圖片（可選）'))+keyframePanel('last',I18N.t('尾幀圖片（可選）')):'';
- const selectors=keyframes+(taskField('canvas')?mediaPanel('canvas',I18N.t('原始圖片／影片（必選）'),'ref_pics,ref_char,ref_vids'):'')+Object.entries(form.roles).map(([key,r])=>`<section class="panel" data-role="${key}"><div class="section-head"><h2>${esc(r.label)}</h2>${r.max===1?I18N.tpl`<button data-action="clear-pick" data-which="${key}">清除選取</button>`:I18N.tpl`<button data-action="pick-all" data-which="${key}" data-category="${r.categories.join(',')}">全部／清除</button>`}</div>${r.max===1?I18N.t('<p class="help">最多選一個。</p>'):''}<div class="selection">${picks(r.categories.join(','),key)}</div></section>`).join('')+((taskField('canvas')||taskField('face_mask'))?mediaPanel('mask',I18N.t('手動遮罩（白色重畫、黑色保留）'),'ref_masks'):'');
+ const selectors=keyframes+(taskField('canvas')?mediaPanel('canvas',I18N.t('原始圖片／影片（必選）'),'ref_pics,ref_char,ref_vids'):'')+Object.entries(form.roles).map(([key,r])=>`<section class="panel" data-role="${key}"><div class="section-head"><h2>${esc(r.label)}</h2>${r.max===1?I18N.tpl`<button data-action="clear-pick" data-which="${key}">清除選取</button>`:I18N.tpl`<button data-action="pick-all" data-which="${key}" data-category="${r.categories.join(',')}">全部／清除</button>`}</div>${r.max===1?I18N.t('<p class="help">最多選一個。</p>'):''}${taskDrop(key)}<div class="selection">${picks(r.categories.join(','),key)}</div></section>`).join('')+((taskField('canvas')||taskField('face_mask'))?mediaPanel('mask',I18N.t('手動遮罩（白色重畫、黑色保留）'),'ref_masks'):'');
  $('#main').innerHTML=title(I18N.t('建立任務'),I18N.t('選擇素材，檢查最終 prompt 後再執行。'))+I18N.tpl`<section class="panel"><div class="form-grid"><div class="field"><label for="task-kind">生成工作</label><select id="task-kind">${Object.entries(labels).filter(([k])=>taskCatalog[k]&&taskCatalog[k].adapter!=='maintenance').map(([k,v])=>`<option value="${k}" ${k===kind?'selected':''}>${v}</option>`).join('')}</select></div><div class="field"><label for="task-machine">執行機器</label><select id="task-machine">${machineOptions(machine)}</select></div></div><div class="field"><label for="task-name">任務組名稱</label><input id="task-name" placeholder="例如：新角色舞蹈測試"></div>
  ${vlm?I18N.t('<p class="help">同一批圖片共用一次本地 VLM 載入。</p><label class="check"><input id="task-cpu" type="checkbox">使用 CPU 生成提示詞</label>'):resolution+segments+seed+performer+pose+(native?nativeSettings(kind):'')}</section>
  <div class="selectors section">${selectors}</div><div class="compose-foot"><div><span class="compose-count" id="pair-count">0</span><div class="count-line" id="pair-formula"></div></div><button class="primary" data-action="plan">建立草稿，查看最終設定 →</button></div>`;
@@ -71,7 +160,7 @@ function nativeSettings(kind){
  if(fields.has('duration'))html+=I18N.tpl`<div class="field"><label for="native-seconds">輸出長度（秒）</label><input id="native-seconds" type="number" min="0.2" max="600" step="0.1" value="${form.seconds}"></div>`;
  if(fields.has('audio'))html+=I18N.tpl`<div class="field"><label for="native-audio">音訊方式</label><select id="native-audio"><option value="generate">生成音訊${form.roles.voice?I18N.t('（所選聲音作為參考）'):''}</option>${d.audio_required?'':I18N.t('<option value="none">無音訊</option>')}${form.roles.voice?I18N.t('<option value="selected">鎖定所選音訊（不改內容）</option>'):''}${form.roles.source?.categories.includes('ref_vids')||fields.has('canvas')?I18N.t('<option value="forced">保留原始影片音訊</option>'):''}</select></div>`;
  if(fields.has('refmod_name'))html+=I18N.t('<div class="field"><label for="native-refmod-name">RefMod 名稱</label><input id="native-refmod-name" maxlength="160" placeholder="例如：紅外套角色"><p class="help">完成後自動加入 RefMod 素材庫，可直接用於 RefMod Render；留空則自動命名。</p></div>');
- if(fields.has('face_mask'))html+=I18N.t('<div class="field"><label for="mask-mode">臉部遮罩來源</label><select id="mask-mode"><option value="sam3">SAM3.1 自動偵測與追蹤（預設）</option><option value="manual">手動提供遮罩</option></select></div><div id="sam3-fields" class="form-grid"><div class="field"><label for="mask-prompt">要修復的臉部</label><input id="mask-prompt" value="face" placeholder="例如 face of the woman"></div><div class="field"><label for="sam3-threshold">偵測信心門檻</label><input id="sam3-threshold" type="number" min="0.01" max="0.99" step="0.05" value="0.5"></div></div>');
+ if(fields.has('face_mask')||fields.has('canvas'))html+=I18N.tpl`<div class="field"><label for="mask-mode">${I18N.t(kind==='inpaint'?'重繪遮罩來源':'臉部遮罩來源')}</label><select id="mask-mode"><option value="sam3">SAM3.1 自動偵測與追蹤（預設）</option><option value="manual">手動提供遮罩</option></select></div><div id="sam3-fields" class="form-grid"><div class="field"><label for="mask-prompt">${I18N.t(kind==='inpaint'?'要重繪的目標（英文關鍵字）':'要修復的臉部')}</label><input id="mask-prompt" value="${kind==='facefix'?'face':''}" placeholder="${I18N.t(kind==='inpaint'?'例如 red shirt、cat、backpack':'例如 face of the woman')}"></div><div class="field"><label for="sam3-threshold">偵測信心門檻</label><input id="sam3-threshold" type="number" min="0.01" max="0.99" step="0.05" value="0.5"></div></div>`;
  if(fields.has('refmods'))html+=select('native-refmods',I18N.t('RefMod（必選，可複選）'),vm.assets.filter(a=>a.category==='ref_mods'),true);
  if(fields.has('prompt'))html+=I18N.tpl`<div class="field"><label for="native-prompt">最終 Prompt（可自由編寫）</label><textarea id="native-prompt" rows="8">${esc(d.prompt_template||'')}</textarea><p class="help">{{character}}、{{scene}} 會在每項草稿中換成該圖片的角色與場景描述；可直接改寫，無須六段格式。說話對白請換成要生成的文字。</p><div class="actions"><button data-action="prompt-template">套用通用模板</button><label class="file-button">讀取 Prompt txt<input id="native-prompt-file" type="file" accept=".txt"></label></div></div>`;
  if(fields.has('shots'))html+=I18N.tpl`<div class="field"><label for="native-shots">分鏡 JSON（每鏡包含 prompt、frames／seconds，可指定 seed）</label><textarea id="native-shots" rows="12">${esc(JSON.stringify(d.shots_template||[],null,2))}</textarea><p class="help">範例含兩鏡，可自由改寫提示詞。素材可寫 asset:素材ID；每鏡設定會保存供送出前修改。</p></div>`;
@@ -97,13 +186,13 @@ function composeRequest(){
  if($('#native-seconds'))request.seconds=Number($('#native-seconds').value);
  if($('#native-prompt'))request.prompt=$('#native-prompt').value;
  if($('#native-shots'))request.options.shots=JSON.parse($('#native-shots').value||'null');
- if(taskField('canvas')){const id=[...vm.canvasSet][0];if(!id)throw Error(I18N.t('請選擇原始圖片或影片。'));request.options.canvas_id=id;}
- if(form.canvas_role==='source'){if(!request.sources?.length)throw Error(I18N.t('請選擇要修復的影片。'));request.options.canvas_id=request.sources[0];}
+ if(taskField('canvas')){if(!vm.canvasSet.size)throw Error(I18N.t('請選擇原始圖片或影片。'));delete request.options.canvas_id;request.options.canvas_ids=[...vm.canvasSet];}
+ if(form.canvas_role==='source'){if(!request.sources?.length)throw Error(I18N.t('請選擇要修復的影片。'));delete request.options.canvas_id;}
  if(taskField('canvas')||taskField('face_mask')){const id=[...vm.maskSet][0];if(id)request.options.mask_id=id;else delete request.options.mask_id;}
  if(taskField('keyframes'))for(const which of ['first','last']){delete request.options[which+'_frame_id'];request.options[which+'_frame_ids']=[...pickSet(which)];}
  if(vm.kind==='keyframe_video'&&!vm.firstSet.size&&!vm.lastSet.size)throw Error(I18N.t('首幀與尾幀至少選擇一張圖片。'));
- if(taskField('canvas')&&!request.options.mask_id)throw Error(I18N.t('請選擇手動遮罩。'));
- if($('#mask-mode')){request.options.auto_mask=$('#mask-mode').value;if(request.options.auto_mask==='sam3'){delete request.options.mask_id;request.options.mask_prompt=$('#mask-prompt').value;request.options.sam3_threshold=Number($('#sam3-threshold').value);}else if(!request.options.mask_id)throw Error(I18N.t('請選擇手動遮罩。'));}
+
+ if($('#mask-mode')){request.options.auto_mask=$('#mask-mode').value;if(request.options.auto_mask==='sam3'){delete request.options.mask_id;request.options.mask_prompt=$('#mask-prompt').value.trim();if(!request.options.mask_prompt)throw Error(I18N.t('請輸入要偵測的目標關鍵字。'));request.options.sam3_threshold=Number($('#sam3-threshold').value);}else if(!request.options.mask_id)throw Error(I18N.t('請選擇手動遮罩。'));}
  if($('#native-refmods'))request.options.refmods=[...$('#native-refmods').selectedOptions].map(x=>x.value).filter(Boolean);
  if($('#native-audio')&&!$('#native-audio').closest('.field').hidden){
   const audio=$('#native-audio').value;
@@ -130,13 +219,14 @@ function updatePairCount(){
  let count=native?1:vlm?a:a*b,formula=native?I18N.t('所選參考共同生成一部影片。'):vlm?I18N.t('同一批共用一次 VLM 載入'):I18N.tpl`${a} 張圖片 × ${b} 個來源；隨機 seed 在草稿建立時固定，續跑保持一致。`;
  if(batched){const images=a||(taskForm().roles.image.min?0:1),voices=vm.voiceSet.size||($('#native-audio')?.value==='selected'?0:1);count=images*voices;formula=I18N.tpl`${a} 張圖片 × ${vm.voiceSet.size||I18N.t('未指定')} 個聲音；每組分別生成，未自訂 prompt 時使用各圖片的描述。`;}
  if(taskField('keyframes')){const f=vm.firstSet.size,l=vm.lastSet.size;count=!f&&!l?(vm.kind==='keyframe_video'?0:1):(f||1)*(l||1);formula=I18N.tpl`首幀 ${f} 張 × 尾幀 ${l} 張；${!f||!l?I18N.t('只指定一側時逐張生成。'):I18N.t('每組分別生成一部影片。')}`;}
- if(taskField('canvas')){count=vm.canvasSet.size?1:0;formula=I18N.t('所選原始素材與參考共同生成一項結果。');}
- if(taskForm().canvas_role==='source'){count=vm.sourceSet.size?1:0;formula=I18N.t('所選參考圖片用於修復一部影片。');}
+ if(taskField('canvas')){count=vm.canvasSet.size;formula=I18N.t('每個原始素材各自重繪，共用參考圖與遮罩設定。');}
+ if(vm.kind==='facefix'){count=(a||1)*b;formula=a?I18N.tpl`${a} 張人臉圖 × ${b} 部影片`:I18N.t('未選人臉圖時，逐部修復原本的人臉。');}
+ if(vm.kind==='upscale'){count=a+b;formula=I18N.tpl`${a} 張圖片 + ${b} 部影片`;}
  if($('#pair-count'))$('#pair-count').textContent=vlm?I18N.tpl`${count.toLocaleString(I18N.locale())} 張圖片`:I18N.tpl`${count.toLocaleString(I18N.locale())} 個輸出任務`;
  if($('#pair-formula'))$('#pair-formula').textContent=formula;
 }
 
-async function uploadAssets(files){if(vm.uploading)throw Error(I18N.t('正在匯入素材，請稍候。'));const category=vm.category;vm.uploading=true;try{let i=0;for(const file of files){const status=$('#drop-status');if(status)status.textContent=I18N.tpl`正在匯入 ${++i} / ${files.length}：${file.name}`;const r=await fetch('/api/upload?category='+encodeURIComponent(category)+'&name='+encodeURIComponent(file.name),{method:'POST',headers:{'X-Hub-Token':vm.token},body:file});const d=await r.json();if(!r.ok)throw Error(d.error);}await loadAssets();await refresh();if(vm.page==='assets')renderAssets();}finally{vm.uploading=false;}}
+async function uploadAssets(files){if(vm.uploading)throw Error(I18N.t('正在匯入素材，請稍候。'));const category=vm.category;vm.uploading=true;try{let i=0;for(const file of files){const status=$('#drop-status');if(status)status.textContent=I18N.tpl`正在匯入 ${++i} / ${files.length}：${file.name}`;await uploadFile(file,category,'library');}await loadAssets();await refresh();if(vm.page==='assets')renderAssets();}finally{vm.uploading=false;}}
 function renderAssets(){const c=vm.category,assets=vm.assets.filter(a=>a.category===c),isImage=['ref_char','ref_pics'].includes(c);$('#main').innerHTML=title(I18N.t('素材與提示詞'),I18N.t('角色、服裝與場景描述可手動調整；已建立的任務保留原本的 prompt。'))+I18N.tpl`<div id="asset-drop" class="asset-drop" role="region" aria-label="拖曳匯入素材"><strong>拖曳檔案到此頁匯入 ${esc(cats[c])}</strong><small id="drop-status">可一次加入多個檔案，或使用下方「匯入檔案」按鈕。</small></div><div class="toolbar"><label class="file-button">＋ 匯入檔案<input id="asset-upload" type="file" multiple accept="${c==='ref_voice'?'audio/*':c==='ref_vids'?'video/*':c==='ref_mods'?'.safetensors':'image/*,video/*'}"></label><button data-action="scan">匯入既有 ref_* 資料夾</button>${isImage?I18N.t('<button data-action="vlm-selected">為已選圖片重新生成提示詞</button><button data-action="vlm-missing">補上所有缺的提示詞</button>'):''}<span class="muted" id="asset-selection">已選 ${vm.assetSet.size} 張</span></div><div class="tabs">${Object.entries(cats).map(([k,v])=>`<button class="${k===c?'active':''}" data-action="asset-tab" data-category="${k}">${v} · ${vm.assets.filter(a=>a.category===k).length}</button>`).join('')}</div><div class="toolbar"><input class="search" id="asset-search" placeholder="搜尋檔名" aria-label="搜尋素材檔名"><small>${assets.length} 個素材 · 原始檔與舊腳本的 sidecar 保留</small></div><div class="asset-grid" id="asset-grid">${assets.map(a=>I18N.tpl`<article class="asset-tile" data-name="${esc(a.name.toLowerCase())}">${isImage?I18N.tpl`<label class="check"><input type="checkbox" data-asset-pick="${a.id}" ${vm.assetSet.has(a.id)?'checked':''}>選取圖片</label>`:''}${thumb(a)}<div class="name">${esc(a.name)}</div>${isImage?I18N.tpl`<small>${missingPromptFields(a).length?I18N.t('提示詞待補齊'):I18N.t('已有提示詞 · revision ')+a.revision}</small><div><button data-action="asset-edit" data-id="${a.id}">查看／編輯描述</button></div>`:c==='ref_voice'?`<audio controls preload="none" src="/media/asset/${a.id}"></audio>`:I18N.tpl`<small>${duration(a)}</small><div><button data-action="asset-preview" data-id="${a.id}">觀看來源</button>${c==='ref_mods'?I18N.tpl`<button data-action="asset-rename" data-id="${a.id}">修改名稱</button>`:''}</div>`}<div><button data-action="asset-delete" data-id="${a.id}" data-revision="${a.revision}" title="從素材庫刪除，保留既有任務與原始檔">刪除</button></div></article>`).join('')||I18N.t('<div class="empty">此資料夾尚無素材。請匯入檔案。</div>')}</div>`;}
 function renderMachines(){const field=m=>I18N.tpl`<article class="panel machine-card"><div class="section-head"><div><h2>${esc(m.name)}</h2><small>${m.transport==='local'?I18N.t('Windows 本機'):esc(m.address)} · ${esc(m.root)}</small></div><span class="badge">${m.health?.ok?I18N.t('檢查通過'):m.health?I18N.t('有項目待修正'):I18N.t('尚未檢查')}</span></div><p class="muted">${esc(m.health?.gpu||I18N.t('執行連線檢查後，會顯示 GPU 與 runtime 狀態。'))}</p><div class="actions"><button data-action="machine-check" data-id="${m.id}">檢查 Tela／VLM</button><button data-action="machine-edit" data-id="${m.id}">編輯設定</button><button data-action="maintain" data-kind="install_tela" data-id="${m.id}">安裝 Tela</button><button data-action="maintain" data-kind="update_tela" data-id="${m.id}">更新 Tela</button><button data-action="maintain" data-kind="install_models" data-id="${m.id}">檢查與安裝模型</button><button data-action="machine-pause" data-id="${m.id}" data-paused="${m.paused}">${m.paused?I18N.t('恢復派單'):I18N.t('暫停後續派單')}</button></div>${m.health?I18N.tpl`<details><summary>檢查結果 · ${new Date(m.checked*1000).toLocaleString(I18N.locale())}</summary><pre>${esc(JSON.stringify(m.health.checks,null,2))}</pre></details>`:''}</article>`;$('#main').innerHTML=title(I18N.t('機器設定'),I18N.t('本機直接執行 Tela；GB10 與其他 Linux 機器透過 SSH 執行。'),I18N.t('<button data-action="machine-edit">＋ 新增機器</button>'))+I18N.t('<section class="panel"><div class="section-head"><h2>程式維護</h2><button data-action="maintain" data-kind="update_hub" data-id="local">更新 Tela Hub</button></div><p class="help">確認版本或模型清單後，直接加入機器佇列。舊工作保留原執行版本。</p></section>')+vm.state.machines.map(field).join('')+I18N.t('<p class="help">遠端需先設定 SSH 金鑰與 known_hosts。每台實體機器只能登記一次。提示詞與素材會自動傳送，模型沿用目標機器既有的安裝。</p>');}
 function showDialog(name,html,preview=false){$('#dialog').dataset.preview=String(preview);$('#dialog-title').textContent=name;$('#dialog-body').innerHTML=html;$('#dialog').showModal();}
@@ -334,8 +424,8 @@ const actions={
  'asset-save':async()=>{const a=vm.editAsset;await api('assets.edit',{id:a.id,revision:a.revision,description:$('#asset-description').value,scene:$('#asset-scene').value});$('#dialog').close();await loadAssets();renderAssets();},
  'asset-preview':b=>{const a=assetById(b.dataset.id);showDialog(a.name,a.category==='ref_voice'?`<audio controls preload="none" src="/media/asset/${a.id}" style="width:100%"></audio>`:a.category==='ref_mods'?I18N.tpl`<a class="button" download href="/media/asset/${a.id}">下載 RefMod</a>`:/\.(png|jpe?g|webp|bmp)$/i.test(a.blob)?I18N.tpl`<img class="result-image" src="/media/asset/${a.id}" alt="素材">`:`<video controls preload="metadata" src="/media/asset/${a.id}"></video>`,true);},
  'clear-pick':b=>{pickSet(b.dataset.which).clear();$$(`[data-pick="${b.dataset.which}"]`).forEach(x=>x.checked=false);if(b.dataset.which==='canvas'||b.dataset.which==='source'&&taskForm().canvas_role){updateCanvasControls();updateVoiceControls();}updatePairCount();},
- 'pick-all':b=>{const set=pickSet(b.dataset.which),items=vm.assets.filter(a=>b.dataset.category.split(',').includes(a.category));const all=items.every(a=>set.has(a.id));items.forEach(a=>all?set.delete(a.id):set.add(a.id));$$(`[data-pick="${b.dataset.which}"]`).forEach(x=>x.checked=set.has(x.value));updatePairCount();},
- 'plan':async()=>{const b=await api('batches.plan',composeRequest());location.hash='batch/'+b.id;},
+ 'pick-all':b=>{const set=pickSet(b.dataset.which),items=pickAssets(b.dataset.category,b.dataset.which);const all=items.every(a=>set.has(a.id));items.forEach(a=>all?set.delete(a.id):set.add(a.id));$$(`[data-pick="${b.dataset.which}"]`).forEach(x=>x.checked=set.has(x.value));if(b.dataset.which==='source'&&taskForm().canvas_role){updateCanvasControls();updateVoiceControls();}updatePairCount();},
+ 'plan':async()=>{if(vm.uploading)throw Error(I18N.t('正在匯入素材，請稍候。'));const b=await api('batches.plan',composeRequest());resetTaskFiles();location.hash='batch/'+b.id;},
  'vlm-selected':async()=>{if(!vm.assetSet.size)throw Error(I18N.t('請先選擇圖片。'));showDialog(I18N.t('生成本地 VLM 提示詞'),I18N.tpl`<p>將為 ${vm.assetSet.size} 張圖片產生提示詞。</p><div class="field"><label for="vlm-machine">執行機器</label><select id="vlm-machine">${machineOptions('local')}</select></div><button class="primary" data-action="vlm-plan">建立 VLM 任務草稿</button>`);},
  'vlm-missing':async()=>{
    await loadAssets();
@@ -386,7 +476,7 @@ document.addEventListener('click',e=>{
  if(row&&!e.target.closest('button,a,input,select,textarea,video,audio'))chooseJobRow(row);
 });
 document.addEventListener('keydown',e=>{if(e.target.matches('[data-job-id]')&&['Enter',' '].includes(e.key)){e.preventDefault();chooseJobRow(e.target);}});
-document.addEventListener('change',async e=>{const x=e.target;if(x.id==='native-prompt-file'&&x.files[0])$('#native-prompt').value=await x.files[0].text();if(x.matches('[data-pick]')){const which=x.dataset.pick,set=pickSet(which),single=['canvas','mask'].includes(which)||taskForm().roles[which]?.max===1;if(x.checked&&single){set.clear();$$(`[data-pick="${which}"]`).forEach(y=>y.checked=y===x);}x.checked?set.add(x.value):set.delete(x.value);if(which==='canvas'||which==='source'&&taskForm().canvas_role){updateCanvasControls();updateVoiceControls();}updatePairCount();}if(x.matches('[data-asset-pick]')){x.checked?vm.assetSet.add(x.dataset.assetPick):vm.assetSet.delete(x.dataset.assetPick);$('#asset-selection').textContent=I18N.tpl`已選 ${vm.assetSet.size} 張`;}if(x.id==='task-kind'){vm.kind=x.value;vm.imageSet.clear();vm.sourceSet.clear();vm.voiceSet.clear();vm.firstSet.clear();vm.lastSet.clear();vm.canvasSet.clear();vm.maskSet.clear();renderCompose();}if(x.id==='seed-mode')$('#task-seed').disabled=x.value!=='fixed';if(x.id==='asset-upload')await busy(null,()=>uploadAssets([...x.files]));});
+document.addEventListener('change',async e=>{const x=e.target;if(x.id==='native-prompt-file'&&x.files[0])$('#native-prompt').value=await x.files[0].text();if(x.matches('[data-pick]')){const which=x.dataset.pick,set=pickSet(which),single=which==='mask'||taskForm().roles[which]?.max===1;if(x.checked&&single){set.clear();$$(`[data-pick="${which}"]`).forEach(y=>y.checked=y===x);}x.checked?set.add(x.value):set.delete(x.value);if(which==='canvas'||which==='source'&&taskForm().canvas_role){updateCanvasControls();updateVoiceControls();}updatePairCount();}if(x.matches('[data-asset-pick]')){x.checked?vm.assetSet.add(x.dataset.assetPick):vm.assetSet.delete(x.dataset.assetPick);$('#asset-selection').textContent=I18N.tpl`已選 ${vm.assetSet.size} 張`;}if(x.id==='task-kind'){resetTaskFiles();vm.kind=x.value;vm.imageSet.clear();vm.sourceSet.clear();vm.voiceSet.clear();vm.firstSet.clear();vm.lastSet.clear();vm.canvasSet.clear();vm.maskSet.clear();renderCompose();}if(x.id==='seed-mode')$('#task-seed').disabled=x.value!=='fixed';if(x.id==='asset-upload')await busy(null,()=>uploadAssets([...x.files]));});
 document.addEventListener('input',e=>{if(e.target.id==='asset-search'){$$('.asset-tile').forEach(a=>a.hidden=!a.dataset.name.includes(e.target.value.toLowerCase()));}});
 window.addEventListener('hashchange',()=>route().catch(error));
 async function init(){await I18N.init();const d=await fetch('/api/bootstrap').then(r=>r.json());vm.token=d.token;const catalog=await api('catalog');rawCatalog=catalog.tasks;localizeCatalog();await refresh();await route();api('autostart').then(s=>{vm.startupEnabled=s.enabled;updateStartup();}).catch(()=>{});setInterval(async()=>{if(document.hidden||vm.busy)return;vm.busy=true;try{await refresh();if(vm.page==='queue'&&!vm.batch)renderQueue();if(vm.batch){const b=await api('batches.get',{id:vm.batch.id});if(vm.batch?.id!==b.id)return;const redraw=b.jobs.some((j,i)=>jobVersion(j)!==jobVersion(vm.batch.jobs[i]||{}))||b.status!==vm.batch.status;vm.batch=b;if(redraw)vm.refreshBatch=true;if(vm.refreshBatch&&!$('#dialog').open){vm.refreshBatch=false;renderBatch();return;}for(const j of b.jobs){const row=document.querySelector('[data-job-id="'+j.id+'"]');if(row&&row.dataset.jobVersion!==jobVersion(j)){row.dataset.jobVersion=jobVersion(j);row.querySelector('.job-controls').innerHTML=jobActions(j);}}if(vm.job){const j=b.jobs.find(j=>j.id===vm.job.id);if(j){const changed=j.status!==vm.job.status;vm.job=j;if(changed&&!$('#dialog').open)renderBatch();else{const prog=j.remote?.progress;if(prog?.total&&$('#job-progress')){$('#job-progress').value=prog.done;$('#job-progress').max=prog.total;$('#progress-label').textContent=I18N.tpl`已完成 ${prog.done} / ${prog.total} 段。單段生成細節見下方 Tela log。`;}if($('#native-log'))$('#native-log').textContent=j.remote?.progress?.native_tail||I18N.t('尚無分段 log。');await pollLog();}}}}}catch(e){$('#connection').classList.remove('online');$('#connection-text').textContent=I18N.t('連線中斷，重新確認中');}finally{vm.busy=false;}},3000);}
@@ -397,7 +487,7 @@ document.addEventListener('input',e=>{if(['maint-version','maint-cuda'].includes
 
 document.addEventListener('change',e=>{if(e.target.matches('[data-model-id]')){const p=vm.maintenancePreview,ids=new Set($$('[data-model-id]:checked').map(x=>x.dataset.modelId)),items=p.models.items.filter(x=>ids.has(x.id));$('[data-action=maintain-enqueue]').disabled=!items.length||items.some(x=>['missing','conflict'].includes(x.status))||[...new Map(items.filter(x=>['copy','download'].includes(x.status)).map(x=>[x.target,x])).values()].reduce((n,x)=>n+(x.bytes||0),0)+536870912>p.models.free_bytes;}});
 
-function updateCanvasControls(){if(!taskField('canvas')&&!taskForm().canvas_role)return;const a=canvasAsset(),video=a?.category==='ref_vids',audio=$('#native-audio'),voices=$('[data-role=voice]');if(audio){audio.closest('.field').hidden=!video;if(vm.kind==='facefix'&&video)audio.value=a.info?.streams?.some(s=>s.codec_type==='audio')?'forced':'none';}if(voices)voices.hidden=!video;if(!video){vm.voiceSet.clear();$$('[data-pick=voice]').forEach(x=>x.checked=false);}}
+function updateCanvasControls(){if(!taskField('canvas')&&!taskForm().canvas_role)return;const a=canvasAsset(),video=a?.category==='ref_vids',audio=$('#native-audio'),voices=$('[data-role=voice]');if(audio){audio.closest('.field').hidden=!video;}if(voices)voices.hidden=!video;if(!video){vm.voiceSet.clear();$$('[data-pick=voice]').forEach(x=>x.checked=false);}}
 function updateVoiceControls(){const voice=$('[data-role=voice]'),audio=$('#native-audio');if(!voice||!audio)return;const canvas=taskField('canvas')||taskForm().canvas_role,available=!['forced','none'].includes(audio.value)&&(!canvas||canvasAsset()?.category==='ref_vids');voice.hidden=!available;if(!available){vm.voiceSet.clear();$$('[data-pick=voice]').forEach(x=>x.checked=false);}}
 document.addEventListener('change',e=>{if(e.target.id==='native-audio'){updateVoiceControls();updatePairCount();}});
 $('#dialog').addEventListener('close',()=>{$$('#dialog video,#dialog audio').forEach(x=>x.pause());});

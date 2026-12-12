@@ -288,13 +288,13 @@ and frozen bundle.
 - H3 Image shows images, resolution, seed and prompts; no video, audio or duration.
 - FL2VA / pi use first/last-frame galleries. Viggle requires one motion video and
   character / fixed-frame images.
-- Inpainting selects an original image / video (Canvas) and a manual mask. FaceFix
-  selects identity images, a target video and an automatic / manual mask. Video
+- Inpainting accepts multiple canvases and a keyword or manual mask. FaceFix
+  pairs identity images with target videos and uses an automatic or manual mask. Video
   duration follows the source. Canvas and mask share crop / padding transforms;
   outputs use the chosen MP cap and ratio. Legacy CLI still-image Canvas inputs
   remain supported; audio is hidden for still images.
-- RefMod Build shows baking references and settings only. Upscale takes one image
-  or one video and upscale settings, preserving the source frame rate / audio.
+- RefMod Build shows baking references and settings only. Upscale processes each selected
+  image and video separately, preserving the source frame rate and audio.
 - Multi-reference modes label image, video and audio inputs as optional. Selection
   order is preserved. Video opens in a player; audio plays directly. Previewing
   does not select an asset or autoplay it.
@@ -387,8 +387,8 @@ tela-hub jobs get JOB_ID
 
 ## Automatic SAM3.1 FaceFix
 
-1. Select FaceFix, choose reference images in **Face / identity images**, and select
-   one video in **Video to repair**. Preview assets before selecting them if needed.
+1. Select FaceFix, choose **Face references**, then select one or more
+   **Videos to repair**. Preview assets before selecting them if needed.
 2. **Face mask source** defaults to SAM3.1. Use `face`, or identify a target in a
    multi-person scene with text such as `face of the woman`. Adjust the confidence
    threshold or switch to a manual mask as needed.
@@ -431,9 +431,17 @@ Machine model settings apply to newly created jobs. Existing jobs retain their
 recorded settings; create a new draft to use a new model configuration. Updating
 does not overwrite running jobs, presets, weights or frozen worker bundles.
 
+## Drop files directly into a task
+
+Drop files above each picker or use **Choose files**. Mix them with items from the library. Hub keeps input copies for previews, scheduling and retries, even if deselected. Task-only files stay out of the library.
+
+- FaceFix pairs each face image with each video. One face and five videos produce five jobs. Three faces and one video produce three. Omit references to restore the existing face.
+- Inpainting creates one job per canvas. For SAM3.1, describe one visible target in English, such as `red shirt`. Use the generation prompt for the desired change, such as `Change the shirt to blue.` If no target is detected, the item stops. Try a lower threshold, another keyword or a manual mask.
+- Upscale accepts both images and videos in the same batch, with one output per file.
+
 ## Recent results pagination and asset deletion
 
-**Recent results** shows 12 groups per page. Use page numbers or Previous / Next
+**Recent results** sorts groups by finish time, newest first, then shows 12 groups per page. Use page numbers or Previous / Next
 to view all history. Active tasks and drafts keep their original lists. Page
 numbers adjust automatically after history is cleared.
 
@@ -449,7 +457,7 @@ tela-hub assets delete ASSET_ID --revision 1
 All image, video and manual-mask inputs use thumbnail cards and preview buttons.
 FaceFix image inputs are identity references; its video input is the repair target,
 which is not duplicated as a guide reference. Inpainting has separate Canvas and
-mask galleries, each allowing one selection. FL2VA first and last frames remain
+mask galleries. Multiple canvases share a single manual mask or keyword. FL2VA first and last frames remain
 independently multi-selectable.
 
 

@@ -57,7 +57,7 @@ def schedule(hub, key, route='auto', ids=None, machine=None, brief='', auto_appl
     batch_id, now = identifier(), time.time()
     with hub.db(True) as db:
         pos = db.execute('SELECT COALESCE(MAX(position),0)+1 FROM batches').fetchone()[0]
-        db.execute('INSERT INTO batches VALUES(?,?,?,?,?,?,?,0)',
+        db.execute('INSERT INTO batches(id,name,machine,kind,status,position,created,deleted) VALUES(?,?,?,?,?,?,?,0)',
                    (batch_id, 'Prompt Enhance · '+group['name'], m['id'], 'enhance_prompt','queued', pos,now))
         # Reuse one loaded model for a bounded number of independent pairs.
         for index in range(0,len(jobs),8):
