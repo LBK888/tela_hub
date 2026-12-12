@@ -232,7 +232,7 @@ async function refreshDraft(id){
 }
 
 function enhanceProgress(j){
- const p=j.remote?.progress||{},stages={loading:'載入模型',analysis:'分析素材',story:'檢查故事連戲',writing:'撰寫提示詞',repair:'修正格式',complete:'處理完畢'};
+ const p=j.remote?.progress||{},stages={loading:'載入模型',sampling:'擷取參考素材',analysis:'分析素材',story:'檢查故事連戲',writing:'撰寫提示詞',repair:'修正格式',complete:'處理完畢'};
  return I18N.tpl`<p class="notice">提示詞強化 · ${esc(I18N.t(stages[p.stage])||states[j.status])} ${p.total?Number(p.done)+' / '+Number(p.total):''}</p>`;
 }
 function enhancementResults(j){

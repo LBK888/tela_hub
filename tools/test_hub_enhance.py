@@ -183,9 +183,35 @@ class EnhancementTests(unittest.TestCase):
             self.assertEqual(expected,w.mode_for(c['items'][0],counts))
             if expected=='FL2VA':self.assertEqual(2,len(media))
 
+    def test_sampling_uses_video_duration_even_when_audio_runs_longer(self):
+        meta=dict(format=dict(duration='6.871701'),streams=[
+            dict(codec_type='audio',duration='6.871701'),
+            dict(codec_type='video',duration='6.733333')])
+        with patch.object(w,'media_command',side_effect=lambda args:json.dumps(meta)):
+            self.assertEqual(w.inspect_clip('video.mp4'),(6.733333,True))
+            meta['streams'][1]['duration']='N/A'
+            self.assertEqual(w.inspect_clip('video.mp4'),(6.871701,True))
+            meta['streams'][1].update(duration='0.04',disposition=dict(attached_pic=1))
+            self.assertEqual(w.inspect_clip('audio.mp3'),(6.871701,True))
+            meta['format']={}
+            self.assertEqual(w.inspect_clip('audio.mp3'),(6.871701,True))
+
+    def test_tail_sample_recovers_from_ffmpeg_error_and_empty_pipe(self):
+        err=w.subprocess.CalledProcessError(4294967274,'ffmpeg',stderr=b'encoder error')
+        for response in (err,b''):
+            with patch.object(w,'media_command',side_effect=[response,b'picture']) as run:
+                when,url=w.frame('clip.mp4',6.752)
+                self.assertEqual(when,6.502)
+                self.assertTrue(url.startswith('data:image/jpeg;base64,'))
+                self.assertEqual(['6.752','6.502'],[c.args[0][4] for c in run.call_args_list])
+        with patch.object(w,'media_command',side_effect=err) as run:
+            with self.assertRaisesRegex(ValueError,'encoder error'):
+                w.frame('bad.mp4',0)
+            self.assertEqual(1,run.call_count)
+
     def test_ref2va_samples_and_sound(self):
         cfg=self.h.enhance(self.b['id'])['jobs'][0]['config']
-        with patch.object(w,'inspect_clip',return_value=(10,True)),patch.object(w,'frame',return_value='frame'), \
+        with patch.object(w,'inspect_clip',return_value=(10,True)),patch.object(w,'frame',side_effect=lambda path,t:(t,'frame')), \
              patch.object(w,'pauses',return_value='start=1'),patch.object(w,'image_url',return_value='image'):
             media,counts,duration=w.inputs(cfg['items'][0],cfg['asset_map'],self.h.data)
         self.assertEqual((6,10),(len(media),duration))

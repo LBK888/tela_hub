@@ -433,6 +433,7 @@
   "VLM 會逐組分析素材和故事連戲。預設自動套用成功的提示詞，完成後仍可編輯。": "The VLM checks references and continuity for each item. Successful prompts are applied by default and remain editable.",
   "強化期間改過的項目會保留你的修改。取消勾選可先比較再套用。生成仍須另行送入排程。": "Items edited during enhancement keep your changes. Uncheck to review before applying. Enqueue rendering separately.",
   "載入模型": "Loading model",
+  "擷取參考素材": "Sampling references",
   "分析素材": "Analyzing references",
   "檢查故事連戲": "Checking continuity",
   "撰寫提示詞": "Writing prompt",

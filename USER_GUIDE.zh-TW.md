@@ -284,6 +284,6 @@ tela-hub batches plan --kind lip --machine local --image "D:\incoming\person.png
 
 原生首幀、尾幀及雙端定位使用 I2VA、L2VA、FL2VA。一般圖片參考（含 I2V + Audio）依 Tela 的 `--ref` 使用 Ref2VA 六段格式。無參考影片生成採 T2VA。H3 Image 分純文字與圖片編輯。放大、烘焙、素材描述及維護工作不消費生成提示詞，因此不顯示強化。
 
-每部影片取樣五個時間點，快速動作可能漏掉，重要細節請寫進故事方向。音訊會讀取長度與前 180 秒的靜音區間，沒有語音轉文字。分段工作沿用同一提示詞。VLM 使用 65,536 tokens 的上下文，每輪最多生成 8,192 tokens（含思考）。素材觀察、故事、撰稿與一次格式修正的思考上限依序為 1,024、1,536、2,304、768。VLM 另有顯存需求，不受 Tela 渲染預算控制。
+每部影片依影像軌長度取樣五個時間點，避開片尾只剩音訊的部分。若取不到畫面，系統會往前取樣並在紀錄中標示調整後的時間。快速動作可能漏掉，重要細節請寫進故事方向。音訊會讀取長度與前 180 秒的靜音區間，沒有語音轉文字。分段工作沿用同一提示詞。VLM 使用 65,536 tokens 的上下文，每輪最多生成 8,192 tokens（含思考）。素材觀察、故事、撰稿與一次格式修正的思考上限依序為 1,024、1,536、2,304、768。VLM 另有顯存需求，不受 Tela 渲染預算控制。
 
 寫作及推理設計參考 [MiniMax H3](https://github.com/MiniMax-AI/MiniMax-H3/tree/main/skills/h3-prompt-writing) · [MiniMax H3 Image](https://github.com/MiniMax-AI/MiniMax-H3-Image/tree/main/skills/h3-image-prompt-writing) · [T8 Creative DNA](https://github.com/T8mars/minimax-h3-prompt-skill-T8) · [ComfyUI-llama-cpp VLM](https://github.com/LBK888/ComfyUI-llama-cpp_vlm)

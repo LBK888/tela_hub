@@ -2,6 +2,7 @@
 from __future__ import annotations
 import base64
 import json
+import math
 from pathlib import Path
 import re
 import sys
@@ -46,13 +47,22 @@ def media_command(args):
 
 def inspect_clip(path):
     meta=json.loads(media_command(['ffprobe','-v','error','-show_entries',
-        'format=duration:stream=codec_type,duration','-of','json',str(path)]))
+        'format=duration:stream=codec_type,duration:stream_disposition=attached_pic','-of','json',str(path)]))
     streams=meta['streams']
-    duration=float(meta.get('format',{}).get('duration') or streams[0].get('duration') or 0)
-    if duration<=0:
+    # Match ffmpeg's 0:V:0. The container can extend beyond the last video
+    # frame due to an audio tail. Album art is not a video timeline.
+    video=next((s for s in streams if s['codec_type']=='video'
+                and not s.get('disposition',{}).get('attached_pic')),None)
+    audio=next((s for s in streams if s['codec_type']=='audio'),None)
+    for stream in (video,meta.get('format'),audio):
+        try:
+            duration=float((stream or {}).get('duration') or 0)
+        except (ValueError,TypeError):
+            continue
+        if math.isfinite(duration) and duration>0:
+            return duration,audio is not None
+    else:
         raise ValueError('Cannot establish clip duration')
-    audio=any(x['codec_type']=='audio' for x in streams)
-    return duration,audio
 
 
 def pauses(path, seconds):
@@ -64,13 +74,23 @@ def pauses(path, seconds):
 
 
 def frame(path, when):
-    data=media_command(['ffmpeg','-v','error','-ss',str(when),'-i',str(path),'-frames:v','1',
-        '-vf','scale=896:896:force_original_aspect_ratio=decrease','-f','image2pipe','-vcodec','mjpeg','-'])
-    if not data and when:
-        return frame(path,0)
-    if not data:
-        raise ValueError('Video frame unavailable')
-    return 'data:image/jpeg;base64,'+base64.b64encode(data).decode('ascii')
+    # Sparse or variable-rate streams may have no frame at the requested
+    # point. FFmpeg can return either empty stdout or an encoder error at EOF.
+    detail='no decoded frame'
+    for seek in dict.fromkeys((when,max(0,round(when-.25,3)),max(0,round(when-1,3)),0)):
+        try:
+            data=media_command(['ffmpeg','-v','error','-ss',str(seek),'-i',str(path),
+                '-map','0:V:0','-frames:v','1','-vf','scale=896:896:force_original_aspect_ratio=decrease',
+                '-f','image2pipe','-vcodec','mjpeg','-'])
+        except subprocess.CalledProcessError as exc:
+            stderr=(exc.stderr or b'').decode(errors='replace').strip()
+            detail=stderr.splitlines()[0][:400] if stderr else f'ffmpeg exit {exc.returncode}'
+            continue
+        if data:
+            if seek!=when:
+                print(f'Video sample moved from {when}s to {seek}s',flush=True)
+            return seek,'data:image/jpeg;base64,'+base64.b64encode(data).decode('ascii')
+    raise ValueError(f'Video frame unavailable at {when}s or earlier: {detail}')
 
 
 def inputs(item, assets, root):
@@ -121,7 +141,8 @@ def inputs(item, assets, root):
         else:
             for i in range(1 if masked else 5):
                 when=round(max(0,seconds-.12)*i/4,3)
-                media.append((f'{desc if i==0 else label} sample {when}s',frame(path,when)))
+                sampled,url=frame(path,when)
+                media.append((f'{desc if i==0 else label} sample {sampled}s',url))
     return media,counts,duration
 
 
@@ -285,6 +306,7 @@ def ask(engine, task, media, budget):
 
 
 def enhance_one(engine,item,config,root,progress):
+    progress('sampling')
     media,counts,duration=inputs(item,config['asset_map'],root)
     kind=item['kind']
     controls=item['controls']
