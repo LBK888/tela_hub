@@ -263,7 +263,7 @@ tela-hub --data G:\my_hub_data --port 8766 open
 
 ## Validation coverage
 
-Version 0.7.0 has 151 CPU / integration tests, with two conditionally skipped in
+Version 0.8.0 has 167 CPU / integration tests, with two conditionally skipped in
 the local environment. They cover queueing, disconnections, recovery, HTTP access
 and Range, hidden processes, prompt revisions, task-specific media and parameter
 contracts, direct maintenance queueing and duplicate confirmation, pinned-version
@@ -474,3 +474,23 @@ multiple inputs, and use `--first-frame` / `--last-frame` for endpoints. JSON ac
 a `files` object mixed with existing asset IDs. Inputs must be readable on the Hub
 host. Relative JSON paths resolve from the JSON directory; flag paths resolve
 from the current directory. See [the CLI guide](CLI.md) for examples, locked audio and options.
+
+## Draft Prompt Enhance (0.8)
+
+1. Open a render draft. Choose **Enhance batch** or **Prompt Enhance** on a single item. Select the VLM host and technique. Optionally describe the goal, props, ending and exact lines. To lock spoken words, use `(S1) <d>[English] Let's walk together.</d>`. The job controls duration.
+2. **Start enhancement** queues only VLM work. Each combination is examined independently. The model checks motivation, contacts, sightlines, camera placement and timing before writing an English prompt with original dialogue and on-screen copy. Text-only jobs use the brief. Baked RefMod weights cannot be seen as pictures. Supply an image or describe the character.
+3. Return to the draft and choose **Compare prompts**. Inspect observations, staging and final text. Apply one proposal or all ready suggestions, then edit if needed. Changed items need fresh proposals. Sending a draft to the render queue uses the saved prompt only.
+
+| Task | Suggested story techniques |
+| --- | --- |
+| Narrative videos, keyframes, storyboards | Scene and verbatim dialogue, 15s emotional drama, 18s causal comedy or 20s close interaction. Street interviews, product demos, fixed-frame reveals and matching actions are also available |
+| Motion and replacement | Weight transfer, prop and hand continuity, identity and lighting |
+| Speech and lip sync | Breathing, interview reactions, close interaction |
+| Inpainting and FaceFix | Local texture restoration, identity and lighting inside the edit |
+| H3 Image | Decisive moment, poster and typography, product still life |
+
+First, last and paired frame anchors use I2VA, L2VA and FL2VA. Ordinary references including I2V + Audio use Tela's `--ref` and the six Ref2VA sections. Unconditioned videos use T2VA. H3 Image separates generation and editing. Upscaling, baking, asset description and maintenance tasks have no render prompt to enhance.
+
+Video analysis samples five points per clip. Add any important fast action to the brief. Audio analysis measures duration and quiet intervals in the first 180 seconds without transcription. Segmented tasks reuse one prompt. Qwen uses a 65,536-token context and up to 8,192 generated tokens per call including thinking. Reasoning budgets for observation, planning, writing and one optional repair are 1,024, 1,536, 2,304 and 768 respectively. VLM memory is separate from Tela's render budget.
+
+Writing and inference references include [MiniMax H3](https://github.com/MiniMax-AI/MiniMax-H3/tree/main/skills/h3-prompt-writing) · [MiniMax H3 Image](https://github.com/MiniMax-AI/MiniMax-H3-Image/tree/main/skills/h3-image-prompt-writing) · [T8 Creative DNA](https://github.com/T8mars/minimax-h3-prompt-skill-T8) · [ComfyUI-llama-cpp VLM](https://github.com/LBK888/ComfyUI-llama-cpp_vlm)

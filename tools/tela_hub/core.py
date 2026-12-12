@@ -89,6 +89,8 @@ class Hub:
                     config TEXT NOT NULL, revision INTEGER DEFAULT 1, remote TEXT, error TEXT,
                     created REAL NOT NULL, updated REAL NOT NULL);
                 CREATE INDEX IF NOT EXISTS job_batch ON jobs(batch, position);
+                CREATE TABLE IF NOT EXISTS enhancements (
+                    target TEXT PRIMARY KEY, worker TEXT NOT NULL, revision INTEGER, route TEXT, applied INTEGER);
                 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS cleanups (
                     batch TEXT PRIMARY KEY, status TEXT NOT NULL, error TEXT, updated REAL NOT NULL);
@@ -385,6 +387,8 @@ class Hub:
                         resolved_ratio = ratio or batch.display_ratio(image['info'] if kind == 'lip' else source['info'])
                         geo = batch.geometry(resolved_ratio, cap)
                     detail = image['description'].strip()
+                    if not detail and request.get('visual_draft') is True:
+                        detail='The primary subject in <Picture 1>, preserving their full visual identity, clothing and rendering style.'
                     if not detail and not request.get('prompt'):
                         raise ValueError(f'{image["name"]}: generate or enter its character description first')
                     text = request.get('prompt') or batch.template_prompt(kind, detail, request.get('performer') or 'the main performer in <Video 1>',
@@ -622,7 +626,19 @@ class Hub:
             row = db.execute('SELECT * FROM batches WHERE id=?', (key,)).fetchone()
             if not row:
                 self._missing('batch')
-            return dict(row, jobs=[self.job_row(j) for j in db.execute('SELECT * FROM jobs WHERE batch=? ORDER BY position', (key,))])
+            from .enhancement import attach
+            jobs = [self.job_row(j) for j in db.execute('SELECT * FROM jobs WHERE batch=? ORDER BY position', (key,))]
+            if row['status']=='draft':
+                attach(db,jobs)
+            return dict(row, jobs=jobs)
+
+    def enhance(self, key, **kwargs):
+        from .enhancement import schedule
+        return schedule(self,key,**kwargs)
+
+    def apply_enhancements(self, key, ids=None, workers=None):
+        from .enhancement import apply
+        return apply(self,key,ids,workers)
 
     def job_edit(self, key, revision, prompt=None, seed=None, shots=None, vram_gb=UNSET):
         with self.db(True) as db:

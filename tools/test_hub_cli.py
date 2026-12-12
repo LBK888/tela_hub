@@ -52,6 +52,14 @@ class AgentCliTests(unittest.TestCase):
             code,_,err,call=self.run_cli(argv)
             self.assertEqual((0,''),(code,err));self.assertEqual((op,payload),call.call_args.args[2:])
 
+    def test_enhancement_calls(self):
+        code,_,err,call=self.run_cli(['batches','enhance','d','--job','a','--job','b','--machine','local','--brief','hi'])
+        self.assertEqual((0,''),(code,err))
+        self.assertEqual(('batches.enhance',dict(id='d',ids=['a','b'],machine='local',route='auto',brief='hi')),call.call_args.args[2:])
+        code,_,err,call=self.run_cli(['batches','apply-enhancements','d'])
+        self.assertEqual((0,''),(code,err))
+        self.assertEqual(('batches.apply_enhancements',dict(id='d')),call.call_args.args[2:])
+
     def test_vram_and_individual_stop_calls(self):
         cases=[
             (['batches','resources','b','--unlimited-vram'],'batches.resources',{'id':'b','vram_gb':None}),

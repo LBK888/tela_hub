@@ -336,3 +336,17 @@ CLI 旗標路徑以目前目錄解析。JSON 檔的 `files` 相對路徑以該 J
 匯入前會先檢查所有路徑與素材角色。之後若媒體解碼或工作驗證失敗，成功匯入的去重素材可保留供重用，
 但不會建立批次或派送工作。匯入不覆寫既有人工描述，固定工作使用受管理副本，SSH 派送也上傳這些副本。
 AI agent 可讀取 `capabilities.external_files` 取得這份契約。
+
+## 草稿提示詞強化
+
+```powershell
+tela-hub catalog
+tela-hub batches enhance DRAFT_ID --route auto --machine local --brief-file story.txt
+tela-hub batches get DRAFT_ID
+tela-hub batches apply-enhancements DRAFT_ID --job JOB_ID
+tela-hub batches get DRAFT_ID
+```
+
+全程使用原草稿 ID。若 motion、swap 或 lip 的圖片尚無描述，可在建立草稿時加上 `--visual-draft`（`visual_draft: true`）先套用通用文字。`batches enhance` 會另外回傳一組已排程的 VLM 工作。兩個指令皆可重複指定 `--job` 限定逐項任務，省略則處理全部符合條件的項目。可用 `--brief` 或 UTF-8 `--brief-file` 補充故事。未指定 VLM 機器時沿用原草稿機器。依 `catalog.tasks[KIND].story_routes` 選擇路線，例如參考影片可選 `drama15`、`comedy18`、`pov20` 或 `scene`。
+
+API 為 `batches.enhance` 與 `batches.apply_enhancements`，接受 `id` 與可選的 `ids`（草稿逐項 ID 陣列）。前者也接受 `machine`、`route`、`brief`。從原草稿的 `jobs[].enhancement` 取得工作狀態、強化批次、是否過期與 `result` 中的素材觀察、故事及各鏡提示詞。部分失敗時只選成功項目套用。整次套用會一起成功或一起回復，保留 seed、分鏡與資源設定。生成需另外送入排程。

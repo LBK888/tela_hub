@@ -201,6 +201,8 @@ class ProcessTree:
 
 
 def progress(folder):
+    if (folder / 'enhance-progress.json').exists():
+        return read(folder / 'enhance-progress.json', {})
     state = read(folder / 'output.work' / 'state.json', {})
     total = len(state.get('identity', {}).get('schedule', []))
     done = len(state.get('segments', {}))
@@ -339,7 +341,7 @@ def worker(base, job):
     try:
         machine = config['machine']
         # Own GPU lease for render. VLM writer owns that same lease itself.
-        if config['kind'] in ('motion', 'swap', 'lip') or config.get('adapter') in ('native','maintenance'):
+        if config['kind'] in ('motion', 'swap', 'lip', 'enhance_prompt') or config.get('adapter') in ('native','maintenance'):
             gpu_lock.parent.mkdir(parents=True, exist_ok=True)
             while descriptor is None:
                 if (folder / 'cancel').exists():
@@ -372,6 +374,8 @@ def worker(base, job):
             else:
                 command=[machine['python'],str(scripts/'native_job.py'),str(folder/'config.json'),str(base),str(folder)]
                 native_pending=None
+        elif config['kind']=='enhance_prompt':
+            command=[machine['vlm_python'], str(scripts/'enhance_worker.py'), str(folder), str(base/'blobs')]
         elif config['kind'].endswith('_prompt'):
             mode = 'swap' if config['kind'] == 'character_prompt' else 'motion'
             stage = folder / 'vlm'
@@ -450,7 +454,10 @@ def worker(base, job):
                           for name in ('output.mp4','output.png','output.wav','output.safetensors')
                           if (folder/name).is_file()}
         atomic(folder/'status.json',state)
-        if config['kind'].endswith('_prompt'):
+        if config['kind']=='enhance_prompt':
+            if len(read(folder/'suggestions.json',[])) != len(config['items']):
+                raise RuntimeError('Incomplete VLM proposals')
+        elif config['kind'].endswith('_prompt'):
             results = []
             for item in config['images']:
                 image = image_dir / item['name']
@@ -545,7 +552,7 @@ def rpc(base, request):
         commands = {'tela': [machine['tela'], '--version'], 'ffmpeg': ['ffmpeg', '-version'],
                     'ffprobe': ['ffprobe', '-version'], 'python': [machine['python'], '--version'],
                     'vlm_python': [machine['vlm_python'], '-c',
-                        'import llama_cpp; from llama_cpp.llama_chat_format import Qwen35ChatHandler; print(llama_cpp.__version__)']}
+                        'import inspect,llama_cpp; from llama_cpp.llama_chat_format import Qwen35ChatHandler; assert {"reasoning_budget","reasoning_start_in_prompt"} <= set(inspect.signature(llama_cpp.Llama.create_chat_completion).parameters), "Qwen thinking budget support required"; print(llama_cpp.__version__)']}
         for name, command in commands.items():
             try:
                 result = subprocess.run(command, capture_output=True, timeout=25, text=True,
@@ -638,6 +645,8 @@ def rpc(base, request):
                 payload = stream.read(min(1 << 20, max(1, int(request.get('log_limit', 65536)))))
         status = dict(status, log=base64.b64encode(payload).decode(), offset=offset + len(payload),
                       log_bytes=log.stat().st_size if log.exists() else 0)
+        if status['status'] in TERMINAL and (folder/'suggestions.json').exists():
+            status['suggestions']=read(folder/'suggestions.json')
         if (folder / 'prompts.json').exists():
             status['prompts'] = read(folder / 'prompts.json')
         if status['status']=='succeeded' and (folder / 'activation.json').exists():

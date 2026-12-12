@@ -191,9 +191,9 @@ def settings(comfy: Path, mode: str, cpu: bool, cache_root: Path | None = None) 
         version = 'not-installed'
     return {'schema': 1, 'mode': mode, 'system': SYSTEM, 'task': MOTION_TASK if mode == 'motion' else SWAP_TASK,
             'models': stamps, 'llama_cpp': version, 'seed': 42, 'max_edge': 1536,
-            'image_min_tokens': 1024, 'image_max_tokens': 2048, 'n_ctx': 8192,
-            'max_tokens': 1700 if mode == 'motion' else 1100, 'sampling': SAMPLING.copy(),
-            'handler': 'Qwen35ChatHandler(enable_thinking=False)', 'device': 'cpu' if cpu else 'cuda'}
+            'image_min_tokens': 1024, 'image_max_tokens': 2048, 'n_ctx': 65536, 'reasoning_budget': 1536,
+            'max_tokens': 8192, 'sampling': SAMPLING.copy(),
+            'handler': 'Qwen35ChatHandler(enable_thinking=True)', 'device': 'cpu' if cpu else 'cuda'}
 
 
 def plan_image(root: Path, mode: str, image: Path, config: dict, refresh: bool) -> dict:
@@ -277,24 +277,76 @@ def check_memory(cpu: bool) -> None:
             raise RuntimeError('GPU 0 is busy or has less than 26 GiB free. Wait for rendering to finish, or use --cpu.')
 
 
+def bounded_tokens(model, tokens, budget):
+    """Guard Qwen's pre-opened reasoning block even on wheels ignoring the native cap.
+
+    At most one sample is overridden on this model's private sampling context.
+    Returning the delimiter at sampling time makes llama.cpp accept and evaluate
+    it normally. Replacing an already yielded token would desynchronize the KV.
+    """
+    end = model.tokenize(b'</think>', add_bos=False, special=True)
+    if len(end) != 1:
+        raise ValueError('Qwen reasoning delimiter must be a single token')
+    model.answer_tokens = None
+    for index, token in enumerate(tokens, 1):
+        yield token
+        if token == end[0]:
+            break
+        if index >= budget:
+            ctx = model._sampling_ctx
+            original = ctx.sample
+            try:
+                ctx.sample = lambda *args, **kwargs: end[0]
+                delimiter = next(tokens, None)
+            finally:
+                ctx.sample = original
+            if delimiter != end[0]:
+                raise ValueError('VLM sampler failed to close reasoning block')
+            print('VLM reasoning cap enforced by worker', flush=True)
+            yield delimiter
+            break
+    else:
+        return
+    # Some bindings omit special tokens when converting the reply to text.
+    # Retain only tokens after the observed boundary, never the reasoning.
+    model.answer_tokens = []
+    for token in tokens:
+        model.answer_tokens.append(token)
+        yield token
+
+
 class LocalVLM:
     def __init__(self, config: dict):
         from llama_cpp import Llama
         from llama_cpp.llama_chat_format import Qwen35ChatHandler
+
+        class BudgetedQwen(Llama):
+            def generate(self, *args, **kwargs):
+                budget = kwargs.get('reasoning_budget', -1)
+                if budget > 0 and kwargs.get('reasoning_start_in_prompt'):
+                    # Do not run two independent forcing samplers. Some builds
+                    # emit an invalid token when native logits are forced to inf.
+                    kwargs['reasoning_budget'] = -1
+                    return bounded_tokens(self, super().generate(*args, **kwargs), budget)
+                return super().generate(*args, **kwargs)
         self.config, self.model, self.handler = config, None, None
         cpu = config['device'] == 'cpu'
         try:
             self.handler = Qwen35ChatHandler(mmproj_path=config['models'][MMPROJ_NAME]['path'],
-                enable_thinking=False, use_gpu=not cpu, image_min_tokens=1024, image_max_tokens=2048, verbose=False)
-            self.model = Llama(model_path=config['models'][MODEL_NAME]['path'], chat_handler=self.handler,
-                n_gpu_layers=0 if cpu else -1, n_ctx=8192, load_mtp=False, use_mmap=True,
+                enable_thinking=True, use_gpu=not cpu, image_min_tokens=config['image_min_tokens'], image_max_tokens=config['image_max_tokens'], verbose=False)
+            self.model = BudgetedQwen(model_path=config['models'][MODEL_NAME]['path'], chat_handler=self.handler,
+                n_gpu_layers=0 if cpu else -1, n_ctx=config['n_ctx'], load_mtp=False, use_mmap=True,
                 offload_kqv=not cpu, op_offload=not cpu, n_threads=4 if cpu else None,
                 n_threads_batch=4 if cpu else None, verbose=False)
         except BaseException:
             self.close()
             raise
 
-    def analyze(self, url: str) -> str:
+    def analyze(self, url: str):
+        return self.complete(SYSTEM, [{'type': 'text', 'text': self.config['task']},
+            {'type': 'image_url', 'image_url': {'url': url}}], self.config['reasoning_budget'])
+
+    def complete(self, system, content, budget):
         model = self.model
         # The installed Qwen hybrid backend needs both token and recurrent-state
         # clearing; Llama.reset() alone only changes n_tokens in this version.
@@ -302,12 +354,29 @@ class LocalVLM:
         model._ctx.memory_clear(True)
         if model.is_hybrid and model._hybrid_cache_mgr is not None:
             model._hybrid_cache_mgr.clear()
-        result = model.create_chat_completion(messages=[{'role': 'system', 'content': SYSTEM},
-            {'role': 'user', 'content': [{'type': 'text', 'text': self.config['task']},
-                {'type': 'image_url', 'image_url': {'url': url}}]}], seed=42,
-            max_tokens=self.config['max_tokens'], **self.config['sampling'])
+        # Qwen35 puts the opening reasoning tag in the template. Count immediately.
+        started = time.monotonic()
+        result = model.create_chat_completion(messages=[{'role': 'system', 'content': system},
+            {'role': 'user', 'content': content}], seed=42, reasoning_budget=budget,
+            reasoning_start_in_prompt=True, max_tokens=self.config['max_tokens'], **self.config['sampling'])
         choice = result['choices'][0]
-        return choice['message']['content'], choice.get('finish_reason')
+        reason = choice.get('finish_reason')
+        print(f"VLM {time.monotonic()-started:.1f}s budget={budget} finish={reason} usage={result.get('usage')}", flush=True)
+        message = choice['message']
+        raw = message.get('content') or ''
+        if '</think>' in raw:
+            hidden, raw = raw.split('</think>', 1)
+            if hasattr(model,'tokenize'):
+                used = model.tokenize(hidden.encode(), add_bos=False)
+                if isinstance(used,list):
+                    print(f'VLM thinking={len(used)} tokens; answer={len(raw)} chars', flush=True)
+        elif isinstance(getattr(model,'answer_tokens',None), list) and model.answer_tokens:
+            raw = model.detokenize(model.answer_tokens).decode('utf-8').strip()
+        elif not message.get('reasoning_content'):
+            raise ValueError('VLM thinking did not terminate; check llama-cpp-python reasoning budget support')
+        if not raw.strip() or '<think>' in raw or '</think>' in raw or reason != 'stop':
+            raise ValueError('Incomplete VLM response; no changes saved')
+        return raw.strip(), reason
 
     def close(self):
         try:

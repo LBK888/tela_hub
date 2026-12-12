@@ -1,0 +1,192 @@
+"""Prompt enhancement contracts. No dependency on GPUs, SSH, or external models."""
+import json
+import unittest
+from unittest.mock import Mock,patch
+from pathlib import Path
+
+import test_tela_hub as fixtures
+from tela_hub import enhance_worker as w
+from tela_hub.catalog import catalog
+from tela_hub.core import Hub
+from tela_hub.service import Service
+from tela_hub.story_skills import ROUTES
+from tela_hub.transport import BUNDLE
+from vlm_prompts import LocalVLM,settings,bounded_tokens
+
+
+class EnhancementTests(unittest.TestCase):
+    def setUp(self):
+        self.f=fixtures.HubTests()
+        self.f.setUp()
+        self.addCleanup(self.f.doCleanups)
+        self.h=self.f.h
+        self.service=Service(self.h)
+        self.second=self.f.add_asset('ref_pics','second.png','e'*64+'.png')
+        self.b=self.f.plan(images=[self.f.image,self.second],seed=42)
+
+    def propose(self,b,prompts=None):
+        q=self.service.call('batches.enhance',dict(id=b['id']))
+        worker=self.h.claim('local')
+        self.assertEqual(worker['id'],q['jobs'][0]['id'])
+        self.h.update_job(worker['id'],'succeeded',dict(suggestions=[
+            dict(id=j['id'],prompts=prompts or ['proposal '+str(i)]) for i,j in enumerate(b['jobs'])]))
+        self.h.claim('local')
+        return self.h.batch(b['id'])
+
+    def test_uncaptioned_visual_draft(self):
+        with self.h.db(True) as db:
+            db.execute("UPDATE assets SET description='' WHERE id=?",(self.f.image,))
+        with self.assertRaises(ValueError):self.f.plan()
+        b=self.f.plan(visual_draft=True)
+        self.assertIn('<Picture 1>',b['jobs'][0]['config']['prompt'])
+        self.assertEqual('queued',self.h.enhance(b['id'])['status'])
+
+    def test_shot_media_is_local(self):
+        assets={k:self.h.asset(k) for k in (self.f.image,self.second)}
+        with patch.object(w,'image_url',side_effect=lambda p:p.name):
+            media,counts,mode=w.shot_inputs(dict(output='mp4',shared=[],audio='none',refmods=[]),
+                dict(first_frame='prev',last_frame='asset:'+self.second),assets,Path('.'))
+        self.assertEqual('FL2VA',mode)
+        self.assertEqual(2,counts['Picture'])
+        self.assertIsNone(media[0][1])
+        self.assertEqual(assets[self.second]['blob'],media[1][1])
+
+    def test_coverage(self):
+        tasks=catalog()['tasks']
+        supported={k for k,v in tasks.items() if v.get('adapter')=='segments' or
+                   set(v.get('form',{}).get('fields',[])) & {'prompt','shots'}}
+        self.assertEqual(supported,set(ROUTES))
+        for k in supported:
+            choices=tasks[k]['story_routes']
+            self.assertGreaterEqual(len(choices),4)
+            self.assertTrue(all(c['label'].startswith('故事-') and c['label_en'] for c in choices))
+
+    def test_pair_selection_and_snapshot(self):
+        k=self.b['id']
+        j=self.b['jobs'][1]
+        b=self.h.enhance(k,ids=[j['id']],route='performance',brief='Focus on the lead')
+        self.assertEqual('queued',b['status'])
+        cfg=b['jobs'][0]['config']
+        self.assertEqual({self.second,self.f.source},set(cfg['asset_map']))
+        self.assertEqual(b['id'],Hub(self.h.data).batch(k)['jobs'][1]['enhancement']['batch'])
+        self.assertNotIn('machine',cfg['items'][0])
+        self.assertIn('enhance_worker.py',BUNDLE)
+        self.assertTrue((self.h.data/'bundles'/cfg['machine']['bundle']/'story_skills.py').is_file())
+        with self.assertRaises(ValueError):self.h.enhance(k)
+        self.assertEqual(2,len(self.h.batches()))
+        with self.assertRaises(ValueError):self.h.enhance(k,route='comedy18')
+
+    def test_apply_only_reviewed(self):
+        b=self.propose(self.b)
+        self.assertEqual(self.b['jobs'][0]['config'],b['jobs'][0]['config'])
+        j=b['jobs'][1]
+        with self.assertRaises(ValueError):
+            self.h.apply_enhancements(b['id'],[j['id']],{j['id']:'replaced'})
+        applied=self.service.call('batches.apply_enhancements',dict(id=b['id'],ids=[j['id']]))
+        self.assertEqual('draft',applied['status'])
+        self.assertEqual(1,applied['jobs'][0]['revision'])
+        self.assertEqual('proposal 1',applied['jobs'][1]['config']['prompt'])
+        self.assertEqual(42,applied['jobs'][1]['config']['seed'])
+        with self.assertRaises(ValueError):self.h.apply_enhancements(b['id'],[j['id']])
+
+    def test_concurrent_edit_and_enqueue(self):
+        b=self.propose(self.b)
+        j=b['jobs'][1]
+        self.h.job_edit(j['id'],j['revision'],prompt='manual')
+        with self.assertRaises(ValueError):self.h.apply_enhancements(b['id'])
+        self.assertEqual(self.b['jobs'][0]['config'],self.h.job(b['jobs'][0]['id'])['config'])
+        self.assertEqual('manual',self.h.job(j['id'])['config']['prompt'])
+        self.h.enqueue(b['id'])
+        with self.assertRaises(ValueError):self.h.enhance(b['id'])
+        with self.assertRaises(ValueError):self.h.apply_enhancements(b['id'])
+
+    def test_skips_and_wrong_batch(self):
+        j=self.b['jobs'][0]
+        self.h.job_stop(j['id'],j['revision'])
+        with self.assertRaises(ValueError):self.h.enhance(self.b['id'],ids=[j['id']])
+        with self.assertRaises(ValueError):self.h.enhance(self.b['id'],ids=['other'])
+        self.assertEqual(1,len(self.h.enhance(self.b['id'])['jobs'][0]['config']['items']))
+
+    def test_storyboard_only_replaces_prompts(self):
+        shots=[dict(prompt='A',seconds=4),dict(prompt='B',first_frame='prev',seconds=5)]
+        b=self.h.plan(dict(kind='storyboard',machine='local',options=dict(shots=shots)))
+        before=b['jobs'][0]['config']['options']['shots']
+        self.propose(b,['first','second'])
+        after=self.h.apply_enhancements(b['id'])['jobs'][0]['config']['options']['shots']
+        self.assertEqual([dict(s,prompt=p) for s,p in zip(before,['first','second'])],after)
+
+    def test_text_and_frame_modes(self):
+        for kind,opts,expected in [('image',{},'T2I'),('pi_video',{},'T2VA'),
+            ('keyframe_video',dict(first_frame_id=self.f.image),'I2VA'),
+            ('keyframe_video',dict(last_frame_id=self.f.image),'L2VA'),
+            ('keyframe_video',dict(first_frame_id=self.f.image,last_frame_id=self.f.image),'FL2VA')]:
+            b=self.h.plan(dict(kind=kind,machine='local',options=opts))
+            c=self.h.enhance(b['id'])['jobs'][0]['config']
+            with patch.object(w,'image_url',return_value='image'):
+                media,counts,_=w.inputs(c['items'][0],c['asset_map'],self.h.data)
+            self.assertEqual(expected,w.mode_for(c['items'][0],counts))
+            if expected=='FL2VA':self.assertEqual(2,len(media))
+
+    def test_ref2va_samples_and_sound(self):
+        cfg=self.h.enhance(self.b['id'])['jobs'][0]['config']
+        with patch.object(w,'inspect_clip',return_value=(10,True)),patch.object(w,'frame',return_value='frame'), \
+             patch.object(w,'pauses',return_value='start=1'),patch.object(w,'image_url',return_value='image'):
+            media,counts,duration=w.inputs(cfg['items'][0],cfg['asset_map'],self.h.data)
+        self.assertEqual((6,10),(len(media),duration))
+        self.assertIn('start=1',media[1][0])
+        self.assertEqual(dict(Picture=1,Video=1,Audio=1),counts)
+
+    def test_text_only_without_attached_picture(self):
+        b=self.h.plan(dict(kind='image',machine='local',prompt='Poster'))
+        c=self.h.enhance(b['id'])['jobs'][0]['config']
+        with patch.object(w,'ask',side_effect=['Composition','Describe a poster.']) as ask:
+            r=w.enhance_one(None,c['items'][0],c,self.h.data,Mock())
+        self.assertEqual([1536,2304],[i.args[3] for i in ask.call_args_list])
+        self.assertEqual('layout',r['route'])
+        self.assertEqual(['T2I'],r['modes'])
+
+
+class PromptTests(unittest.TestCase):
+    def test_alignment_and_cuts(self):
+        text='integrated_multimodal_description: [Shot 1] Cat. [Shot 2] At 00:02.000, turn.\noverall_soundscape: Outside.\nnon_diegetic_music: N/A'
+        result=w.normalize(text,'FL2VA',{},5.1667,'')
+        self.assertIn('Picture 2 (from Shot 2) aligns with the 5.17-second',result)
+        self.assertTrue(w.normalize(text,'I2VA',{},5,'').startswith('For the target video'))
+        with self.assertRaises(ValueError):w.normalize(text,'T2VA',{},1,'')
+        with self.assertRaises(ValueError):w.normalize(text,'T2VA',{},5,'<d>[Chinese] 好</d>')
+
+    def test_reference_and_edit(self):
+        counts=dict(Picture=1,Audio=0,Video=0)
+        text='\n'.join(x+': '+y for x,y in zip(w.REF,['<Subject 1> from <Picture 1>','[reference generation] A cat','fully_preserved','Realistic. [Shot 1] Cat.','Quiet','N/A']))
+        self.assertIn('Cat.',w.normalize(text,'Ref2VA',counts,4,''))
+        with self.assertRaises(ValueError):w.normalize(text+' <Audio 1>','Ref2VA',counts,4,'')
+        with self.assertRaises(ValueError):w.normalize(text,'Edit',counts,0,'')
+        self.assertIn('<Subject 1>',w.normalize('The cat in <Picture 1> is <Subject 1>.','Edit',counts,0,''))
+
+    def test_force_delimiter_at_sampling_time_and_restore(self):
+        m=Mock()
+        m.tokenize.return_value=[20]
+        ctx=m._sampling_ctx
+        ctx.sample.side_effect=[1,2,3,4]
+        original=ctx.sample
+        tokens=(ctx.sample() for _ in range(5))
+        self.assertEqual([1,2,20,3,4],list(bounded_tokens(m,tokens,2)))
+        self.assertIs(original,ctx.sample)
+        self.assertEqual([3,4],m.answer_tokens)
+        self.assertEqual([1,20,2,3],list(bounded_tokens(m,iter([1,20,2,3]),5)))
+        self.assertEqual([2,3],m.answer_tokens)
+
+    def test_thinking_bounds_and_truncation(self):
+        engine=LocalVLM.__new__(LocalVLM)
+        engine.config=settings(Path('missing'),'motion',False)
+        self.assertEqual((65536,8192),(engine.config['n_ctx'],engine.config['max_tokens']))
+        engine.model=Mock()
+        chat=engine.model.create_chat_completion
+        for raw,reason in [('hidden</think>answer','stop'),('unfinished','stop'),('hidden</think>partial','length')]:
+            chat.return_value={'choices':[dict(message=dict(content=raw),finish_reason=reason)]}
+            if 'answer' in raw:
+                self.assertEqual(('answer','stop'),engine.complete('x',[],2304))
+            else:
+                with self.assertRaises(ValueError):engine.complete('x',[],2304)
+        self.assertEqual(2304,chat.call_args.kwargs['reasoning_budget'])
+        self.assertTrue(chat.call_args.kwargs['reasoning_start_in_prompt'])

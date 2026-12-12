@@ -119,8 +119,10 @@ def catalog():
     import json
     from pathlib import Path
     english=json.loads(Path(__file__).with_name('static').joinpath('i18n-en.json').read_text(encoding='utf-8'))
+    from .story_skills import choices
     tasks=deepcopy(TASKS)
     for kind,task in tasks.items():
+        task['story_routes']=choices(kind)
         task['vram_budget_supported']=supports_vram(kind)
         task['label_en']=english[task['label']]
         task['help_en']=english.get(task['help'],task['help'])

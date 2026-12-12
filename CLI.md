@@ -361,3 +361,17 @@ validation error may leave successfully imported, deduplicated assets available
 for reuse, but creates no batch and dispatches no work. Imports preserve existing
 manual descriptions. Frozen jobs reference managed copies, and SSH dispatch
 uploads those copies. `capabilities.external_files` exposes this contract to agents.
+
+## Draft Prompt Enhance
+
+```powershell
+tela-hub catalog
+tela-hub batches enhance DRAFT_ID --route auto --machine local --brief-file story.txt
+tela-hub batches get DRAFT_ID
+tela-hub batches apply-enhancements DRAFT_ID --job JOB_ID
+tela-hub batches get DRAFT_ID
+```
+
+Use the original draft ID throughout. For motion, swap or lip without existing image descriptions, use `batches plan --visual-draft` (`visual_draft: true`) to prepare a generic starting draft. `batches enhance` returns a separate VLM queue group. Both commands accept repeated `--job` to limit the operation to draft items. Omit it for all eligible items. An optional `--brief` or UTF-8 `--brief-file` supplies story direction. The VLM machine defaults to the render machine. Pick a route ID from `catalog.tasks[KIND].story_routes`. For example, choose `drama15`, `comedy18`, `pov20` or `scene` for reference video.
+
+API operations are `batches.enhance` and `batches.apply_enhancements`. Both accept `id` and optional `ids` (draft job IDs). The former also accepts `machine`, `route` and `brief`. Inspect `jobs[].enhancement` on the original draft for status, worker group, stale flag, observations, story and per-shot prompts in `result`. On partial failure select only items with valid proposals. Applying a selection is atomic and preserves seeds, shots and resource settings. Rendering requires a separate enqueue.
