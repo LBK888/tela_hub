@@ -368,9 +368,9 @@ uploads those copies. `capabilities.external_files` exposes this contract to age
 tela-hub catalog
 tela-hub batches enhance DRAFT_ID --route auto --machine local --brief-file story.txt
 tela-hub batches get DRAFT_ID
-tela-hub batches apply-enhancements DRAFT_ID --job JOB_ID
-tela-hub batches get DRAFT_ID
 ```
+
+By default, successful prompts update unchanged drafts automatically. Wait for completion and check each item’s `enhancement.applied` and `config` before enqueueing. For manual approval, add `--review-only` (API `auto_apply: false`) to `batches enhance`, then use `batches apply-enhancements DRAFT_ID --job JOB_ID` on reviewed items.
 
 Use the original draft ID throughout. For motion, swap or lip without existing image descriptions, use `batches plan --visual-draft` (`visual_draft: true`) to prepare a generic starting draft. `batches enhance` returns a separate VLM queue group. Both commands accept repeated `--job` to limit the operation to draft items. Omit it for all eligible items. An optional `--brief` or UTF-8 `--brief-file` supplies story direction. The VLM machine defaults to the render machine. Pick a route ID from `catalog.tasks[KIND].story_routes`. For example, choose `drama15`, `comedy18`, `pov20` or `scene` for reference video.
 

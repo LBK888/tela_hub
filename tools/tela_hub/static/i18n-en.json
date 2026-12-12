@@ -428,10 +428,10 @@
   "素材觀察與故事安排": "Visual observations and story plan",
   "回到原草稿": "Back to draft",
   "草稿已變更，請重新強化。": "This draft changed. Run enhancement again.",
-  "完成後回到原草稿，逐項檢查並套用提案。": "Return to the draft to review and apply each suggestion.",
+  "完成後可回原草稿查看套用狀態和最終提示詞。": "Return to the draft to check which prompts were applied and review the final text.",
   "故事節奏會配合原片長。影片採樣關鍵畫面，音訊分析停頓，不會自動轉錄。": "Pacing adapts to the job duration. The VLM uses sampled frames and measured pauses, without audio transcription.",
-  "VLM 會逐組分析素材、檢查故事連戲，再撰寫提示詞。套用前會保留原稿。": "The VLM analyzes each combination and checks continuity before writing. Your prompt stays unchanged until you apply a suggestion.",
-  "僅將強化工作送入排程。重新強化會取代上次提案，不會改動已儲存的提示詞。": "Only enhancement enters the queue. Running it again replaces the previous suggestion and keeps the saved prompt.",
+  "VLM 會逐組分析素材和故事連戲。預設自動套用成功的提示詞，完成後仍可編輯。": "The VLM checks references and continuity for each item. Successful prompts are applied by default and remain editable.",
+  "強化期間改過的項目會保留你的修改。取消勾選可先比較再套用。生成仍須另行送入排程。": "Items edited during enhancement keep your changes. Uncheck to review before applying. Enqueue rendering separately.",
   "載入模型": "Loading model",
   "分析素材": "Analyzing references",
   "檢查故事連戲": "Checking continuity",
@@ -444,5 +444,8 @@
   "可查看或複製強化提案，已送出的工作會保留原設定。": "View or copy suggestions here. Submitted jobs retain their original settings.",
   "查看原工作": "View original batch",
   "複製提示詞": "Copy prompt",
+  "自動套用強化成功的提示詞": "Automatically apply successful prompts",
+  "正在強化提示詞，完成後即可送入排程。": "Wait for prompt enhancement to finish before enqueueing.",
+  "強化前提示詞": "Original prompt",
   "已複製": "Copied"
 }

@@ -24,8 +24,8 @@ class EnhancementTests(unittest.TestCase):
         self.second=self.f.add_asset('ref_pics','second.png','e'*64+'.png')
         self.b=self.f.plan(images=[self.f.image,self.second],seed=42)
 
-    def propose(self,b,prompts=None):
-        q=self.service.call('batches.enhance',dict(id=b['id']))
+    def propose(self,b,prompts=None,auto_apply=True):
+        q=self.service.call('batches.enhance',dict(id=b['id'],auto_apply=auto_apply))
         worker=self.h.claim('local')
         self.assertEqual(worker['id'],q['jobs'][0]['id'])
         self.h.update_job(worker['id'],'succeeded',dict(suggestions=[
@@ -76,8 +76,65 @@ class EnhancementTests(unittest.TestCase):
         self.assertEqual(2,len(self.h.batches()))
         with self.assertRaises(ValueError):self.h.enhance(k,route='comedy18')
 
+    def test_auto_apply_survives_restart_and_dispatches_new_prompts(self):
+        k=self.b['id']
+        q=self.service.call('batches.enhance',dict(id=k))
+        self.assertTrue(q['jobs'][0]['config']['auto_apply'])
+        with self.assertRaisesRegex(ValueError,'Wait for'):
+            self.h.enqueue(k)
+        worker=self.h.claim('local')
+        hub=Hub(self.h.data)
+        remote=dict(suggestions=[dict(id=j['id'],prompts=['new '+str(i)]) for i,j in enumerate(self.b['jobs'])])
+        hub.update_job(worker['id'],'collecting',remote)
+        self.assertEqual(1,hub.batch(k)['jobs'][0]['revision'])
+        hub.update_job(worker['id'],'succeeded',remote)
+        hub.update_job(worker['id'],'succeeded',remote)
+        draft=hub.batch(k)
+        self.assertEqual('draft',draft['status'])
+        for i,j in enumerate(draft['jobs']):
+            self.assertTrue(j['enhancement']['applied'])
+            self.assertFalse(j['enhancement']['stale'])
+            self.assertEqual(2,j['revision'])
+            self.assertEqual('new '+str(i),j['config']['prompt'])
+            self.assertEqual(42,j['config']['seed'])
+        hub.claim('local')
+        hub.enqueue(k)
+        self.assertEqual('new 0',hub.claim('local')['config']['prompt'])
+
+    def test_auto_apply_preserves_edits_and_partial_success(self):
+        k=self.b['id']
+        a,b=self.b['jobs']
+        with self.assertRaises(ValueError):self.h.enhance(k,auto_apply='false')
+        w=self.h.enhance(k)['jobs'][0]
+        self.h.job_edit(a['id'],a['revision'],prompt='manual')
+        self.h.update_job(w['id'],'succeeded',dict(suggestions=[
+            dict(id=a['id'],prompts=['stale']),dict(id=b['id'],prompts=['new'])]))
+        x,y=self.h.batch(k)['jobs']
+        self.assertTrue(x['enhancement']['stale'])
+        self.assertEqual('manual',x['config']['prompt'])
+        self.assertEqual('new',y['config']['prompt'])
+        w=self.h.enhance(k)['jobs'][0]
+        self.h.update_job(w['id'],'failed',dict(suggestions=[
+            dict(id=a['id'],prompts=['valid']),dict(id=b['id'],error='failed')]))
+        x,y=self.h.batch(k)['jobs']
+        self.assertTrue(x['enhancement']['applied'])
+        self.assertEqual('valid',x['config']['prompt'])
+        self.assertFalse(y['enhancement']['applied'])
+        self.assertEqual('new',y['config']['prompt'])
+
+    def test_auto_apply_skips_invalid_and_skipped_items(self):
+        a,b=self.b['jobs']
+        w=self.h.enhance(self.b['id'])['jobs'][0]
+        self.h.job_stop(a['id'],a['revision'])
+        self.h.update_job(w['id'],'succeeded',dict(suggestions=[
+            dict(id=a['id'],prompts=['late']),dict(id=b['id'],prompts=[''])]))
+        x,y=self.h.batch(self.b['id'])['jobs']
+        self.assertEqual(a['config'],x['config'])
+        self.assertEqual(b['config'],y['config'])
+        self.assertIn('error',y['enhancement']['result'])
+
     def test_apply_only_reviewed(self):
-        b=self.propose(self.b)
+        b=self.propose(self.b,auto_apply=False)
         self.assertEqual(self.b['jobs'][0]['config'],b['jobs'][0]['config'])
         j=b['jobs'][1]
         with self.assertRaises(ValueError):
@@ -90,7 +147,7 @@ class EnhancementTests(unittest.TestCase):
         with self.assertRaises(ValueError):self.h.apply_enhancements(b['id'],[j['id']])
 
     def test_concurrent_edit_and_enqueue(self):
-        b=self.propose(self.b)
+        b=self.propose(self.b,auto_apply=False)
         j=b['jobs'][1]
         self.h.job_edit(j['id'],j['revision'],prompt='manual')
         with self.assertRaises(ValueError):self.h.apply_enhancements(b['id'])
@@ -111,8 +168,7 @@ class EnhancementTests(unittest.TestCase):
         shots=[dict(prompt='A',seconds=4),dict(prompt='B',first_frame='prev',seconds=5)]
         b=self.h.plan(dict(kind='storyboard',machine='local',options=dict(shots=shots)))
         before=b['jobs'][0]['config']['options']['shots']
-        self.propose(b,['first','second'])
-        after=self.h.apply_enhancements(b['id'])['jobs'][0]['config']['options']['shots']
+        after=self.propose(b,['first','second'])['jobs'][0]['config']['options']['shots']
         self.assertEqual([dict(s,prompt=p) for s,p in zip(before,['first','second'])],after)
 
     def test_text_and_frame_modes(self):

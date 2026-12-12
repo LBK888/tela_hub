@@ -129,10 +129,12 @@ Native image generation has neither duration nor segment controls.
 When requested, choose a route from catalog task `story_routes`. Run
 `batches enhance DRAFT_ID --route auto --brief-file story.txt` (optional repeated
 `--job JOB_ID`, optional `--machine VLM_HOST`). This queues VLM work only.
-Poll **original** `batches get DRAFT_ID` for each `enhancement.result.prompts`.
-Review grounded details, speaker lines and source roles. Apply approved suggestions
-with `batches apply-enhancements DRAFT_ID --job JOB_ID` before enqueueing the
-original. Do not accept stale results. Audio timing is measured, not transcribed.
+Successful prompts update unchanged draft items by default, even on partial
+failure. Poll **original** `batches get DRAFT_ID` for `enhancement.applied`
+and verify the saved prompts or storyboard shots before enqueueing. If the user
+wants approval first, add `--review-only` to `batches enhance`, then apply approved
+items with `batches apply-enhancements DRAFT_ID --job JOB_ID`. Check for stale
+results, errors, speaker lines and source roles. Audio timing is measured, not transcribed.
 
 ## Review, enqueue and observe
 

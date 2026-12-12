@@ -62,7 +62,7 @@ class Service:
             'assets.plan_missing_prompts': lambda: h.plan_missing_prompts(a),
             'batches.list': lambda: filter_list(h.batches(), a),
             'batches.plan': lambda: h.plan(a),
-            'batches.enhance': lambda: h.enhance(a['id'],route=a.get('route','auto'),ids=a.get('ids'),machine=a.get('machine'),brief=a.get('brief','')),
+            'batches.enhance': lambda: h.enhance(a['id'],route=a.get('route','auto'),ids=a.get('ids'),machine=a.get('machine'),brief=a.get('brief',''),auto_apply=a.get('auto_apply',True)),
             'batches.apply_enhancements': lambda: h.apply_enhancements(a['id'],a.get('ids'),a.get('workers')),
             'batches.resources': lambda: h.batch_resources(a['id'],a['vram_gb']),
             'batches.get': lambda: h.batch(a['id']),

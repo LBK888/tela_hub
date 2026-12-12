@@ -343,9 +343,9 @@ AI agent 可讀取 `capabilities.external_files` 取得這份契約。
 tela-hub catalog
 tela-hub batches enhance DRAFT_ID --route auto --machine local --brief-file story.txt
 tela-hub batches get DRAFT_ID
-tela-hub batches apply-enhancements DRAFT_ID --job JOB_ID
-tela-hub batches get DRAFT_ID
 ```
+
+預設自動將成功的提示詞寫回未變更的草稿。等強化完成後，逐項檢查 `enhancement.applied` 及 `config` 再送入生成排程。若需手動確認，在 `batches enhance` 加上 `--review-only`（API `auto_apply: false`），審閱後再執行 `batches apply-enhancements DRAFT_ID --job JOB_ID`。
 
 全程使用原草稿 ID。若 motion、swap 或 lip 的圖片尚無描述，可在建立草稿時加上 `--visual-draft`（`visual_draft: true`）先套用通用文字。`batches enhance` 會另外回傳一組已排程的 VLM 工作。兩個指令皆可重複指定 `--job` 限定逐項任務，省略則處理全部符合條件的項目。可用 `--brief` 或 UTF-8 `--brief-file` 補充故事。未指定 VLM 機器時沿用原草稿機器。依 `catalog.tasks[KIND].story_routes` 選擇路線，例如參考影片可選 `drama15`、`comedy18`、`pov20` 或 `scene`。
 

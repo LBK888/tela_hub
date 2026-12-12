@@ -479,7 +479,7 @@ from the current directory. See [the CLI guide](CLI.md) for examples, locked aud
 
 1. Open a render draft. Choose **Enhance batch** or **Prompt Enhance** on a single item. Select the VLM host and technique. Optionally describe the goal, props, ending and exact lines. To lock spoken words, use `(S1) <d>[English] Let's walk together.</d>`. The job controls duration.
 2. **Start enhancement** queues only VLM work. Each combination is examined independently. The model checks motivation, contacts, sightlines, camera placement and timing before writing an English prompt with original dialogue and on-screen copy. Text-only jobs use the brief. Baked RefMod weights cannot be seen as pictures. Supply an image or describe the character.
-3. Return to the draft and choose **Compare prompts**. Inspect observations, staging and final text. Apply one proposal or all ready suggestions, then edit if needed. Changed items need fresh proposals. Sending a draft to the render queue uses the saved prompt only.
+3. **Automatically apply successful prompts** is checked by default. Successful suggestions update unchanged draft items, even with the browser closed. Failed, skipped or edited items keep their saved prompts. Open **Suggestion applied** to compare with the original. Uncheck before starting to review and apply manually. Wait for automatic enhancement to finish, then edit if needed and confirm the render queue separately.
 
 | Task | Suggested story techniques |
 | --- | --- |

@@ -159,12 +159,13 @@ def parser():
         if family == 'batches':
             sub.add_parser('clear-completed', help='Clear terminal history, logs and work files; keep flat final outputs')
             for action in ('enhance','apply-enhancements'):
-                subcmd=sub.add_parser(action,help='Queue VLM proposals' if action=='enhance' else 'Apply reviewed proposals to unchanged drafts')
+                subcmd=sub.add_parser(action,help='Enhance and update unchanged drafts by default' if action=='enhance' else 'Apply reviewed proposals to unchanged drafts')
                 subcmd.add_argument('id')
                 subcmd.add_argument('--job',action='append',dest='ids',help='Draft item ID; repeat to select several')
                 if action=='enhance':
                     subcmd.add_argument('--route',default='auto',help='See catalog story_routes for this task')
                     subcmd.add_argument('--machine',help='VLM machine; defaults to the draft machine')
+                    subcmd.add_argument('--review-only',action='store_true',help='Save suggestions without changing draft prompts')
                     notes=subcmd.add_mutually_exclusive_group()
                     notes.add_argument('--brief')
                     notes.add_argument('--brief-file',type=Path)
@@ -252,6 +253,7 @@ def main():
                     if args.ids:payload['ids']=args.ids
                     if args.action=='enhance':
                         payload['route']=args.route
+                        payload['auto_apply']=not args.review_only
                         if args.machine:payload['machine']=args.machine
                         if args.brief or args.brief_file:
                             payload['brief']=args.brief_file.read_text(encoding='utf-8-sig') if args.brief_file else args.brief

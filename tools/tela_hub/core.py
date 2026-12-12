@@ -705,6 +705,12 @@ class Hub:
 
     def enqueue(self, key):
         with self.db(True) as db:
+            pending = db.execute('''SELECT 1 FROM jobs t JOIN enhancements e ON e.target=t.id
+                JOIN jobs w ON w.id=e.worker WHERE t.batch=? AND t.status='draft' AND t.skipped=0
+                AND e.applied=0 AND w.status NOT IN ('succeeded','failed','cancelled')
+                AND json_extract(w.config,'$.auto_apply')=1 LIMIT 1''',(key,)).fetchone()
+            if pending:
+                raise ValueError('Wait for automatic prompt enhancement to finish before enqueueing')
             if not db.execute('UPDATE batches SET status="queued" WHERE id=? AND status="draft" AND deleted=0', (key,)).rowcount:
                 raise ValueError('Only drafts can be enqueued')
             db.execute('UPDATE jobs SET status="queued",updated=? WHERE batch=? AND status="draft"', (time.time(), key))
@@ -787,6 +793,9 @@ class Hub:
             current = db.execute('SELECT status FROM jobs WHERE id=?', (key,)).fetchone()[0]
             if current == 'cancelling' and status not in END:
                 status = 'cancelling'
+            if status in ('succeeded','failed') and current!='cancelling' and remote and remote.get('suggestions'):
+                from .enhancement import apply_completed
+                apply_completed(db, key, remote)
             db.execute('UPDATE jobs SET status=?,remote=COALESCE(?,remote),error=?,updated=? WHERE id=?',
                        (status, encode(remote) if remote is not None else None, error, time.time(), key))
 

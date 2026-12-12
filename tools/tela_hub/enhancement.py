@@ -1,4 +1,4 @@
-"""Durable, revision-bound suggestions. No changes to a render until explicitly accepted."""
+"""Durable, revision-bound suggestions. Apply to unchanged drafts only, never to queued or running renders."""
 from __future__ import annotations
 import json
 import time
@@ -10,7 +10,8 @@ def attach(db, jobs):
     if not jobs:
         return
     targets = {job['id']:job for job in jobs}
-    rows = db.execute("""SELECT e.*, w.status, w.batch, w.remote FROM enhancements e
+    rows = db.execute("""SELECT e.*, w.status, w.batch, w.remote,
+        json_extract(w.config,'$.auto_apply') auto_apply FROM enhancements e
         JOIN jobs w ON w.id=e.worker JOIN jobs t ON t.id=e.target WHERE t.batch=?""",
         (jobs[0]['batch'],))
     cache = {}
@@ -23,7 +24,8 @@ def attach(db, jobs):
             cache[row['worker']] = {x['id']:x for x in remote.get('suggestions', [])}
         result = cache[row['worker']].get(job['id'], {})
         job['enhancement'] = dict(worker=row['worker'], batch=row['batch'], status=row['status'],
-            route=row['route'], revision=row['revision'], stale=row['revision'] != job['revision'],
+            route=row['route'], revision=row['revision'], stale=row['revision'] + row['applied'] != job['revision'],
+            auto_apply=bool(row['auto_apply']),
             applied=bool(row['applied']), result=result)
 
 
@@ -38,8 +40,10 @@ def selected(group, ids):
     return jobs
 
 
-def schedule(hub, key, route='auto', ids=None, machine=None, brief=''):
+def schedule(hub, key, route='auto', ids=None, machine=None, brief='', auto_apply=True):
     from .core import identifier, encode, END
+    if not isinstance(auto_apply,bool):
+        raise ValueError('auto_apply must be a boolean')
     group = hub.batch(key)
     jobs = selected(group, ids)
     if route not in [r['id'] for r in choices(group['kind'])]:
@@ -59,7 +63,7 @@ def schedule(hub, key, route='auto', ids=None, machine=None, brief=''):
         for index in range(0,len(jobs),8):
             worker = identifier()
             config = dict(kind='enhance_prompt', machine=m, images=[], asset_map={}, items=[],
-                          target_batch=key, route=route, brief=brief.strip())
+                          target_batch=key, auto_apply=auto_apply, route=route, brief=brief.strip())
             for j in jobs[index:index+8]:
                 row = db.execute("""SELECT j.status,j.revision,w.status active FROM jobs j
                     LEFT JOIN enhancements e ON e.target=j.id LEFT JOIN jobs w ON w.id=e.worker
@@ -96,8 +100,6 @@ def schedule(hub, key, route='auto', ids=None, machine=None, brief=''):
 
 
 def apply(hub, key, ids=None, workers=None):
-    from .core import encode, batch
-    from .native_job import validate_shots
     jobs = selected(hub.batch(key), ids)
     bundle = freeze_bundle(hub.data)
     with hub.db(True) as db:
@@ -106,26 +108,59 @@ def apply(hub, key, ids=None, workers=None):
             if workers is not None and (not isinstance(workers,dict) or workers.get(job['id'])!=e.get('worker')):
                 raise ValueError('Suggestion changed; review the latest version')
             result = e.get('result',{})
-            if e.get('stale') or not result.get('prompts') or e['status'] not in ('succeeded','failed','cancelled'):
+            if e.get('stale') or e.get('applied') or result.get('error') or not result.get('prompts') or e['status'] not in ('succeeded','failed','cancelled'):
                 raise ValueError('Suggestion missing or stale; select only ready items')
-            prompts = result['prompts']
-            c = job['config']
-            if not isinstance(prompts,list) or not all(isinstance(p,str) and p.strip() for p in prompts):
-                raise ValueError('Invalid proposal')
-            if c['kind']=='storyboard':
-                shots = c['options']['shots']
-                for shot,prompt in zip(shots['shots'] if isinstance(shots,dict) else shots, prompts, strict=True):
-                    shot['prompt']=prompt
-                validate_shots(shots,set(c['asset_map']))
-            else:
-                c['prompt'], = prompts
-                if c['kind'] in ('motion','swap','lip'):
-                    batch.validate_prompt(c['prompt'],'Prompt Enhance',c['kind'],c['has_audio'])
-            c['machine']['bundle']=bundle
+            config = proposal_config(job['config'], result['prompts'], bundle)
             if not db.execute("""UPDATE jobs SET config=?,revision=revision+1,updated=?
                     WHERE id=? AND revision=? AND status='draft' AND dispatched=0 AND skipped=0""",
-                    (encode(c),time.time(),job['id'],job['revision'])).rowcount or not db.execute(
+                    (config,time.time(),job['id'],job['revision'])).rowcount or not db.execute(
                     'UPDATE enhancements SET applied=1 WHERE target=? AND worker=? AND applied=0',
                     (job['id'],e['worker'])).rowcount:
                 raise ValueError('Draft changed; reload before applying')
     return hub.batch(key)
+
+
+def proposal_config(c, prompts, bundle):
+    from .core import encode, batch
+    from .native_job import validate_shots
+    if not isinstance(prompts,list) or not all(isinstance(p,str) and p.strip() for p in prompts):
+        raise ValueError('Invalid proposal')
+    if c['kind']=='storyboard':
+        shots = c['options']['shots']
+        for shot,prompt in zip(shots['shots'] if isinstance(shots,dict) else shots, prompts, strict=True):
+            shot['prompt']=prompt
+        validate_shots(shots,set(c['asset_map']))
+    else:
+        c['prompt'], = prompts
+        if c['kind'] in ('motion','swap','lip'):
+            batch.validate_prompt(c['prompt'],'Prompt Enhance',c['kind'],c['has_audio'])
+    c['machine']['bundle']=bundle
+    return encode(c)
+
+
+def apply_completed(db, worker, remote):
+    # Run inside the transaction that records the terminal worker state.
+    # Old worker snapshots without the flag keep their review-only behavior.
+    cfg = json.loads(db.execute('SELECT config FROM jobs WHERE id=?',(worker,)).fetchone()[0])
+    if cfg.get('kind')!='enhance_prompt' or cfg.get('auto_apply') is not True:
+        return
+    rows = db.execute('''SELECT t.id,t.config FROM enhancements e
+        JOIN jobs t ON t.id=e.target JOIN batches b ON t.batch=b.id
+        WHERE e.worker=? AND e.applied=0 AND e.revision=t.revision
+        AND b.id=? AND b.status='draft' AND b.deleted=0
+        AND t.status='draft' AND t.dispatched=0 AND t.skipped=0''',(worker,cfg['target_batch']))
+    editable = {r['id']:r['config'] for r in rows}
+    for result in remote['suggestions']:
+        target = result['id']
+        if target not in editable or result.get('error'):
+            continue
+        try:
+            config = proposal_config(json.loads(editable.pop(target)), result.get('prompts'), cfg['machine']['bundle'])
+        except ValueError as exc:
+            # A bad suggestion must not roll back the other successful items.
+            result['error'] = str(exc)
+            result.pop('prompts', None)
+            continue
+        db.execute('UPDATE jobs SET config=?,revision=revision+1,updated=? WHERE id=?',
+                   (config,time.time(),target))
+        db.execute('UPDATE enhancements SET applied=1 WHERE target=? AND worker=?',(target,worker))

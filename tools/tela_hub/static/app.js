@@ -157,6 +157,7 @@ function canEnhance(j){
 function enhancing(j){
  return j.enhancement&&!['succeeded','failed','cancelled'].includes(j.enhancement.status);
 }
+function awaitingAutoApply(j){return canEnhance(j)&&enhancing(j)&&j.enhancement.auto_apply;}
 function ready(j){
  const e=j.enhancement;
  return canEnhance(j)&&!enhancing(j)&&e?.result?.prompts?.length&&!e.stale&&!e.applied;
@@ -167,7 +168,7 @@ function enhancementTarget(c){
 function enhancePanel(b){
  if(b.kind==='enhance_prompt'){
   const target=enhancementTarget(b.jobs[0].config);
-  const hint=target?.status==='draft'?I18N.t('完成後回到原草稿，逐項檢查並套用提案。'):I18N.t('可查看或複製強化提案，已送出的工作會保留原設定。');
+  const hint=target?.status==='draft'?I18N.t('完成後可回原草稿查看套用狀態和最終提示詞。'):I18N.t('可查看或複製強化提案，已送出的工作會保留原設定。');
   return I18N.tpl`<section class="panel enhance-panel"><h2>提示詞強化</h2><p class="help">${hint}</p>${target?`<a class="button" href="#batch/${target.id}">${target.status==='draft'?I18N.t('回到原草稿'):I18N.t('查看原工作')}</a>`:''}</section>`;
  }
  const jobs=b.jobs.filter(canEnhance);
@@ -176,22 +177,23 @@ function enhancePanel(b){
  return I18N.tpl`<section class="panel enhance-panel"><div class="section-head"><h2>提示詞強化</h2><div class="actions">
  ${ok.length?I18N.tpl`<button data-action="enhance-apply">套用全部可用提案 (${ok.length})</button>`:''}
  <button data-action="enhance" ${available?'':'disabled'}>強化整批 (${available})</button></div></div>
- <p class="help">VLM 會逐組分析素材、檢查故事連戲，再撰寫提示詞。套用前會保留原稿。</p>
+ <p class="help">VLM 會逐組分析素材和故事連戲。預設自動套用成功的提示詞，完成後仍可編輯。</p>
+ ${pending.some(awaitingAutoApply)?I18N.tpl`<p class="notice">正在強化提示詞，完成後即可送入排程。</p>`:''}
  ${pending.length?I18N.tpl`<a class="button" href="#batch/${pending[0].enhancement.batch}">查看強化進度 (${pending.length})</a>`:''}</section>`;
 }
 function enhanceButtons(j){
  if(!canEnhance(j))return '';
  const e=j.enhancement;
  if(enhancing(j))return I18N.tpl`<a class="button" href="#batch/${e.batch}">強化中</a>`;
- const failed=e?.status==='failed'&&!e.result?.prompts;
- return (e?.result?.prompts?I18N.tpl`<button data-action="enhance-review" data-id="${j.id}">${e.applied?I18N.t('已套用提案'):e.stale?I18N.t('查看舊提案'):I18N.t('比較提案')}</button>`:'')+
+ const failed=(e?.status==='failed'||e?.result?.error)&&!e.result?.prompts;
+ return (e?.result?.prompts?I18N.tpl`<button data-action="enhance-review" data-id="${j.id}">${e.stale?I18N.t('查看舊提案'):e.applied?I18N.t('已套用提案'):I18N.t('比較提案')}</button>`:'')+
  (failed?`<small class="error-text">${esc(e.result?.error||I18N.t('強化失敗'))}</small>`:'')+
  `<button data-action="enhance" data-id="${j.id}">${failed?I18N.t('重新強化此項'):I18N.t('提示詞強化')}</button>`;
 }
 async function openEnhance(id){
  const b=vm.batch,jobs=b.jobs.filter(j=>canEnhance(j)&&!enhancing(j)&&(!id||j.id===id));
  const previous=id&&jobs[0]?.enhancement;
- const retry=previous?.status==='failed'&&!previous.result?.prompts;
+ const retry=(previous?.status==='failed'||previous?.result?.error)&&!previous.result?.prompts;
  const original=retry?(await api('jobs.get',{id:previous.worker})).config:null;
  if(vm.batch?.id!==b.id)return;
  vm.enhanceRequest={id:b.id,ids:jobs.map(j=>j.id)};
@@ -200,7 +202,8 @@ async function openEnhance(id){
  <div class="field"><label for="story-machine">VLM 執行機器</label><select id="story-machine">${machineOptions(b.machine)}</select></div></div>
  <p class="help">故事節奏會配合原片長。影片採樣關鍵畫面，音訊分析停頓，不會自動轉錄。</p>
  <div class="field"><label for="story-brief">故事方向與逐字對白（可留空）</label><textarea id="story-brief" rows="5" maxlength="12000"></textarea></div>
- <p class="help">僅將強化工作送入排程。重新強化會取代上次提案，不會改動已儲存的提示詞。</p>
+ <label class="check"><input type="checkbox" id="story-auto-apply" checked>自動套用強化成功的提示詞</label>
+ <p class="help">強化期間改過的項目會保留你的修改。取消勾選可先比較再套用。生成仍須另行送入排程。</p>
  <button class="primary" data-action="enhance-submit">開始強化 (${jobs.length})</button>`);
  if(original){
   $('#story-brief').value=original.brief||'';
@@ -208,14 +211,20 @@ async function openEnhance(id){
   $('#story-machine').value=original.machine.id;
  }
 }
-function reviewSuggestion(j){
+async function reviewSuggestion(j){
  const e=j.enhancement,r=e.result,shots=j.config.options?.shots;vm.reviewWorker=e.worker;
- const before=shots?(shots.shots||shots).map(s=>s.prompt):[j.config.prompt];
+ let before=shots?(shots.shots||shots).map(s=>s.prompt):[j.config.prompt];
+ if(e.applied&&!e.stale){
+  const original=(await api('jobs.get',{id:e.worker})).config.items.find(x=>x.id===j.id);
+  if(vm.reviewWorker!==e.worker||vm.batch?.id!==j.batch)return;
+  const oldShots=original.controls.shots;
+  before=oldShots?(oldShots.shots||oldShots).map(s=>s.prompt):[original.prompt];
+ }
  const compare=r.prompts.map((p,i)=>I18N.tpl`<p>${i+1} · ${esc(r.modes[i])}</p>
- <details><summary>目前提示詞</summary><p class="proposal-text">${esc(before[i])}</p></details>
+ <details><summary>${e.applied&&!e.stale?I18N.t('強化前提示詞'):I18N.t('目前提示詞')}</summary><p class="proposal-text">${esc(before[i])}</p></details>
  <div class="field"><label>強化提案</label><textarea readonly rows="10">${esc(p)}</textarea></div>`).join('');
  showDialog(storyName(j.config.kind,r.route),I18N.tpl`<details><summary>素材觀察與故事安排</summary><p class="proposal-text">${esc([...r.observations,r.story].join('\n\n'))}</p></details>
- ${compare}${ready(j)?I18N.tpl`<button class="primary" data-action="enhance-apply" data-id="${j.id}">套用此提案</button>`:e.applied?I18N.t('已套用提案'):I18N.t('草稿已變更，請重新強化。')}`);
+ ${compare}${ready(j)?I18N.tpl`<button class="primary" data-action="enhance-apply" data-id="${j.id}">套用此提案</button>`:e.applied&&!e.stale?I18N.t('已套用提案'):I18N.t('草稿已變更，請重新強化。')}`);
 }
 async function refreshDraft(id){
  const b=await api('batches.get',{id});
@@ -269,7 +278,7 @@ function jobActions(j){
 }
 function renderBatch(){
  const b=vm.batch,tasks=b.jobs,current=tasks.find(j=>j.id===vm.job?.id)||tasks.find(j=>!['succeeded','cancelled'].includes(j.status))||tasks[0];
- $('#main').innerHTML=title(esc(b.name),I18N.tpl`${esc(labels[b.kind])} · ${esc(vm.state.machines.find(m=>m.id===b.machine)?.name||b.machine)} · ${tasks.length} 部／項`,I18N.tpl`<div class="actions">${b.status==='draft'?I18N.tpl`<button class="primary" data-action="enqueue" data-id="${b.id}">確認後送入排程</button>`:''}<a class="button" href="#queue">回到佇列</a></div>`)+enhancePanel(b)+batchResources(b)+I18N.tpl`<div class="two-pane"><section class="panel"><div class="section-head"><h2>逐項任務</h2>${badge(b.status)}</div><p class="help">尚未派送的任務可修改最終 prompt、seed 與 VRAM。跳過或中斷一項不會停止其他項目。</p>${tasks.map((j,i)=>`<div class="job-row ${j.id===current?.id?'selected':''}" data-job-id="${j.id}" data-job-version="${jobVersion(j)}" tabindex="0" role="option" aria-selected="${j.id===current?.id}"><div class="pair-thumbs">${jobImages(j.config).slice(0,2).map(a=>I18N.tpl`<img loading="lazy" src="/media/thumb/${a.id}" alt="角色">`).join('')}${j.config.source&&j.config.kind!=='lip'?I18N.tpl`<img loading="lazy" src="/media/thumb/${j.config.source.id}" alt="動作來源">`:''}</div><div><div class="job-name">${i+1}. ${esc(jobImages(j.config).map(a=>a.name).join(j.config.images.length?'、':' → ')||labels[j.config.kind])}${j.config.source?'<br>× '+esc(j.config.source.name):jobVoiceNames(j.config)?'<br>× '+esc(jobVoiceNames(j.config)):''}</div><small>${jobSpecLabel(j.config)}</small>${taskCatalog[j.config.kind]?.vram_budget_supported?`<small>VRAM ${vramValue(j.config)===''?I18N.t('不設限（自動）'):esc(vramValue(j.config))+' GB'}</small>`:''}${elapsedLabel(j)}${j.error?`<div class="error-text">${esc(j.error)}</div>`:''}</div><div class="actions job-controls">${jobActions(j)}</div></div>`).join('')}</section><section class="panel preview" id="job-preview"></section></div>`;
+ $('#main').innerHTML=title(esc(b.name),I18N.tpl`${esc(labels[b.kind])} · ${esc(vm.state.machines.find(m=>m.id===b.machine)?.name||b.machine)} · ${tasks.length} 部／項`,I18N.tpl`<div class="actions">${b.status==='draft'?I18N.tpl`<button class="primary" data-action="enqueue" data-id="${b.id}" ${tasks.some(awaitingAutoApply)?'disabled':''}>確認後送入排程</button>`:''}<a class="button" href="#queue">回到佇列</a></div>`)+enhancePanel(b)+batchResources(b)+I18N.tpl`<div class="two-pane"><section class="panel"><div class="section-head"><h2>逐項任務</h2>${badge(b.status)}</div><p class="help">尚未派送的任務可修改最終 prompt、seed 與 VRAM。跳過或中斷一項不會停止其他項目。</p>${tasks.map((j,i)=>`<div class="job-row ${j.id===current?.id?'selected':''}" data-job-id="${j.id}" data-job-version="${jobVersion(j)}" tabindex="0" role="option" aria-selected="${j.id===current?.id}"><div class="pair-thumbs">${jobImages(j.config).slice(0,2).map(a=>I18N.tpl`<img loading="lazy" src="/media/thumb/${a.id}" alt="角色">`).join('')}${j.config.source&&j.config.kind!=='lip'?I18N.tpl`<img loading="lazy" src="/media/thumb/${j.config.source.id}" alt="動作來源">`:''}</div><div><div class="job-name">${i+1}. ${esc(jobImages(j.config).map(a=>a.name).join(j.config.images.length?'、':' → ')||labels[j.config.kind])}${j.config.source?'<br>× '+esc(j.config.source.name):jobVoiceNames(j.config)?'<br>× '+esc(jobVoiceNames(j.config)):''}</div><small>${jobSpecLabel(j.config)}</small>${taskCatalog[j.config.kind]?.vram_budget_supported?`<small>VRAM ${vramValue(j.config)===''?I18N.t('不設限（自動）'):esc(vramValue(j.config))+' GB'}</small>`:''}${elapsedLabel(j)}${j.error?`<div class="error-text">${esc(j.error)}</div>`:''}</div><div class="actions job-controls">${jobActions(j)}</div></div>`).join('')}</section><section class="panel preview" id="job-preview"></section></div>`;
  if(current)selectJob(current);
 }
 function resultPreview(j){
@@ -295,7 +304,7 @@ const actions={
  },
  'enhance':b=>openEnhance(b.dataset.id),
  'enhance-submit':async()=>{
-   const args={...vm.enhanceRequest,route:$('#story-route').value,machine:$('#story-machine').value,brief:$('#story-brief').value};
+   const args={...vm.enhanceRequest,route:$('#story-route').value,machine:$('#story-machine').value,brief:$('#story-brief').value,auto_apply:$('#story-auto-apply').checked};
    await api('batches.enhance',args);$('#dialog').close();await refreshDraft(args.id);await refresh();
  },
  'enhance-review':b=>reviewSuggestion(vm.batch.jobs.find(j=>j.id===b.dataset.id)),
