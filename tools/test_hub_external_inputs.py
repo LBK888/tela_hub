@@ -95,7 +95,7 @@ class ExternalPlanningTests(unittest.TestCase):
     def test_json_relative_files_use_request_directory_and_flags_append(self):
         request=self.root/'plan.json';request.write_text(json.dumps({'kind':'motion','machine':'local','images':[self.f.image],'files':{'images':['person 0.png'],'videos':['motion 0.mp4']}}),encoding='utf-8')
         args=cli.parser().parse_args(['batches','plan','--file',str(request),'--image',self.images[1],'--vram-gb','8'])
-        payload=cli.plan_request(args);self.assertEqual(list(map(Path,self.images)),list(map(Path,payload['files']['images'])));self.assertEqual(8,payload['vram_gb'])
+        payload=cli.plan_request(args);self.assertEqual([Path(p).resolve() for p in self.images],[Path(p).resolve() for p in payload['files']['images']]);self.assertEqual(8,payload['vram_gb'])
         batch=self.h.plan(payload);self.assertEqual(3,len(batch['jobs']))
         self.assertEqual({'8gb'},{j['config']['vram_budget'] for j in batch['jobs']})
         request.unlink()
@@ -132,7 +132,7 @@ class DirectCliTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             path=Path(temp)/'plan.json';path.write_text(json.dumps({'kind':'image','machine':'local','files':{'images':'relative.png'}}),encoding='utf-8-sig')
             for argv in (['call','batches.plan','--file',str(path)],['call','batches.plan','@'+str(path)]):
-                code,_,err,calling=self.invoke(argv);self.assertEqual((0,''),(code,err));self.assertEqual(Path(temp)/'relative.png',Path(calling.call_args.args[-1]['files']['images'][0]))
+                code,_,err,calling=self.invoke(argv);self.assertEqual((0,''),(code,err));self.assertEqual((Path(temp)/'relative.png').resolve(),Path(calling.call_args.args[-1]['files']['images'][0]).resolve())
 
     def test_missing_kind_and_machine_are_json_errors_without_dispatch(self):
         code,out,err,calling=self.invoke(['batches','plan','--image','a.png']);self.assertEqual((1,''),(code,out));self.assertIn('kind',json.loads(err)['error']);calling.assert_not_called()
