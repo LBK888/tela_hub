@@ -33,7 +33,7 @@ def kyoto_draft(h, machine):
                 'checkpoint=minimax_h3_ref2va_pruned_int8_convrot.safetensors' in preset.read_text(encoding='utf-8-sig').splitlines()):
             options['preset']=str(SAMPLES.parent/'kyoto-pika.txt')
     return h.plan(dict(kind='multi_reference', machine=machine, name='Kyoto · FPV',
-                       seconds=20, aspect_ratio='16:9', megapixels=0.3,
+                       seconds=20, aspect_ratio='16:9', megapixels=0.3, seed=1727147083,
                        options=options,
                        files={role:str(SAMPLES / name) for role,name in KYOTO.items()},
                        prompt=(SAMPLES / 'prompt.txt').read_text(encoding='utf-8-sig')))

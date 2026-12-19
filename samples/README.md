@@ -21,3 +21,7 @@ The stock local example uses a dedicated six-step Pika preset. Remote machines a
 ```powershell
 .\.venv\Scripts\tela-hub.exe call batches.kyoto '{"machine":"local"}'
 ```
+
+範例固定使用 seed 1727147083，草稿可改。Windows RTX 5090、Tela v0.5.25 實測輸出 704 × 396、481 格、24 fps，含 AAC 音軌。影片是運鏡參考，語音是音色參考。生成的動作與發音會有差異，請先檢查成片。
+
+The editable seed is 1727147083. Tested on Windows with an RTX 5090 and Tela v0.5.25 at 704 × 396, 481 frames, 24 fps with AAC audio. Motion and voice references guide generation. Check gestures and pronunciation before using the result.

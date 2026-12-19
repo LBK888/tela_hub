@@ -78,6 +78,7 @@ class MediaRevisionTests(unittest.TestCase):
   args=hub.plan.call_args.args[0]
   self.assertEqual('multi_reference',args['kind'])
   self.assertIn('<d>[Japanese]',args['prompt'])
+  self.assertEqual(1727147083,args['seed'])
   preset=Path(args['options']['preset']).read_text(encoding='utf-8')
   entries=model_store.specifications(m,['starter_ref2va','starter_text','starter_pika','video_vae_decode','audio_vae'])
   for entry in entries:self.assertIn(entry['name'],preset)
