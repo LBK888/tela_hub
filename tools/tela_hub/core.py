@@ -71,6 +71,7 @@ class Hub:
     def __init__(self, data):
         self.data = Path(data).resolve()
         self.lifecycle_lock = threading.RLock()
+        self.closing = threading.Event()
         self.data.mkdir(parents=True, exist_ok=True)
         for name in ('blobs', 'logs', 'results', 'thumbs'):
             (self.data / name).mkdir(exist_ok=True)
@@ -900,8 +901,30 @@ class Hub:
             db.execute('INSERT INTO settings VALUES(?,?)',('once:'+machine,encode([key,prior[0] if prior else None])))
         return self.batch(key)
 
+    def shutdown(self, confirm):
+        if confirm is not True:
+            raise ValueError('Confirm shutdown to interrupt queued and running jobs')
+        with self.lifecycle_lock, self.db(True) as db:
+            now=time.time()
+            db.execute("DELETE FROM settings WHERE key='restart_requested' OR key LIKE 'once:%'")
+            db.execute("UPDATE pose_runs SET phase='stopped',error='Hub shutdown' WHERE phase IN ('aligning','enhancing')")
+            db.execute("UPDATE story_runs SET phase='cancelled',updated=? WHERE phase IN ('enhancing','rendering')",(now,))
+            queued=db.execute("UPDATE jobs SET status='cancelled',updated=? WHERE status='queued'",(now,)).rowcount
+            active=db.execute("""UPDATE jobs SET status='cancelling',updated=?
+                WHERE status NOT IN ('draft','cancelled','failed','succeeded')""",(now,)).rowcount
+            db.execute("""UPDATE batches SET status='cancelling' WHERE status IN ('running','queued')""")
+            db.execute("""UPDATE batches SET status='cancelled',completed_at=? WHERE status='cancelling'
+                AND NOT EXISTS(SELECT 1 FROM jobs WHERE batch=batches.id AND status='cancelling')""",(now,))
+            db.commit()
+            self.closing.set()
+        return dict(stopping=True,queued=queued,active=active)
+
     def claim(self, machine):
         with self.db(True) as db:
+            if self.closing.is_set():
+                row=db.execute("""SELECT j.* FROM jobs j JOIN batches b ON b.id=j.batch
+                    WHERE b.machine=? AND j.status='cancelling' LIMIT 1""",(machine,)).fetchone()
+                return self.job_row(row) if row else None
             once=db.execute('SELECT value FROM settings WHERE key=?',('once:'+machine,)).fetchone()
             if once:
                 key,prior=json.loads(once[0])

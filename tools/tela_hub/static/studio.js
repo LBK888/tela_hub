@@ -27,7 +27,7 @@ async function setupH3(x){
 }
 const picked=(set,id,on)=>on?set.add(id):set.delete(id);
 const selectedJobs=new Set(), selectedMedia=new Set();
-const filter={query:'',machine:'',draft:'',asset:''};
+const filter={tileSize:'medium',query:'',machine:'',draft:'',asset:''};
 function filteredBatches(){
  return vm.state.batches.filter(b=>(!filter.machine||filter.machine===b.machine)&&
   [b.name,labels[b.kind],b.id].join(' ').toLowerCase().includes(filter.query.toLowerCase()));
@@ -199,14 +199,14 @@ function workflowHint(){
  $('#workflow-help').textContent=t?tr('採樣段數 ','Passes ')+t.passes+' · ×'+t.scale+' · '+t.slots.filter(s=>/REF_|FRAME|AUD/.test(s)).join(' + ')+' · '+t.audio.join(', ')+' · '+tr('音訊和模型依工作流，最終尺寸可能取整。','Workflow controls sound and models. Output size may round.'):'';
 }
 function mediaActions(a,scope){
- return `<div class="media-tags">${btn('star',a.notes?.favorite?tr('已收藏','Saved'):tr('收藏','Save'),a.id,a.notes?.favorite?'star':'')}${btn('tag-one',tr('標記','Tag'),a.id)}${scope==='asset'?btn('usage',tr('紀錄','Usage'),a.id):''}
+ return `<div class="media-tags">${btn('star',a.notes?.favorite?tr('已收藏','Saved'):tr('收藏','Save'),a.id,a.notes?.favorite?'star':'')}${btn('tag-one',tr('標記','Tag'),a.id)}${scope==='asset'?`<button data-action="usage" data-id="${a.id}" ${a.usage_count?'':'disabled'}>${tr('紀錄','Usage')}(${a.usage_count||0})</button>`:''}
  <small>${esc([a.notes?.collection,a.notes?.tags,a.notes?.rating?a.notes.rating+'/5':''].filter(Boolean).join(' · '))}</small></div>`;
 }
 function assetTools(){
  return `<select id="media-filter">${opt('',tr('全部','All'))}${opt('*',tr('收藏','Favorites'),filter.asset==='*')}${[...new Set(vm.assets.map(a=>a.notes?.collection).filter(Boolean))].map(x=>opt(x,x,filter.asset===x)).join('')}</select>
  ${btn('tag-many',tr('批次標記','Tag selected'))}${btn('asset-all',tr('全選可見','Select visible'))}
  ${btn('asset-clear',tr('清空選取','Deselect'))}${btn('asset-hide',tr('移除所選','Remove selection'))}
- <select id="tile-size">${opt('medium',tr('一般縮圖','Medium'))}${opt('small',tr('小縮圖','Small'))}${opt('large',tr('大縮圖','Large'))}</select>`;
+ <select id="tile-size">${opt('medium',tr('一般縮圖','Medium'),filter.tileSize==='medium')}${opt('small',tr('小縮圖','Small'),filter.tileSize==='small')}${opt('large',tr('大縮圖','Large'),filter.tileSize==='large')}</select>`;
 }
 function assetThumb(a){
  if(a.category==='ref_voice')return btn('waveform',tr('查看波形','Waveform'),a.id);
@@ -297,7 +297,7 @@ Object.assign(actions,{
   const revisions=Object.fromEntries([...vm.assetSet].map(id=>[id,assetById(id).revision]));
   await api('assets.hide_many',{revisions});
   for(const id of vm.assetSet)for(const key of ['imageSet','secondarySet','sourceSet','voiceSet','firstSet','lastSet','canvasSet','maskSet'])vm[key].delete(id);
-  vm.assetSet.clear();await loadAssets();await refresh();renderAssets();
+  const q=$('#asset-search').value;vm.assetSet.clear();await loadAssets();await refresh();renderAssets();$('#asset-search').value=q;filterAssets();
  },
  'usage':async b=>{
   const jobs=await api('assets.usage',{id:b.dataset.id});
@@ -416,7 +416,7 @@ document.addEventListener('change',e=>{
  if(t.dataset.media){picked(selectedMedia,t.dataset.media,t.checked);$('#gallery-total').textContent=tr('已選 ','Selected ')+selectedMedia.size;}
  if(t.id==='draft-filter'){filter.draft=t.value;filterDraft();}
  if(t.id==='queue-machine')actions['queue-filter']();
- if(t.id==='tile-size')$('#asset-grid').dataset.size=t.value;
+ if(t.id==='tile-size')$('#asset-grid').dataset.size=filter.tileSize=t.value;
  if(t.id==='media-filter'){filter.asset=t.value;filterAssets();}
  if(t.id==='workflow')workflowHint();
  if(['sequence-machine','task-machine','gb-mode','comfy-port'].includes(t.id)&&$('#check-result'))$('#check-result').textContent='';

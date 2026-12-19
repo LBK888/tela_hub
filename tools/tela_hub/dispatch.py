@@ -26,12 +26,12 @@ class Dispatcher:
         from .story_flow import step
         while not self.stop.is_set():
             try:
-                step(self.hub)
+                if not self.hub.closing.is_set():step(self.hub)
             except Exception:
                 logging.exception('Story reconciliation failed')
             try:
                 from .pose_alignment import step as align_poses
-                align_poses(self.hub)
+                if not self.hub.closing.is_set():align_poses(self.hub)
             except Exception:
                 logging.exception('Pose alignment reconciliation failed')
             for machine in self.hub.machines():
@@ -40,13 +40,14 @@ class Dispatcher:
                     thread = threading.Thread(target=self.host, args=(key,), daemon=True, name='hub-' + key)
                     self.threads[key] = thread
                     thread.start()
-            self.stop.wait(3)
+            if self.hub.closing.is_set():self.stop.wait(.5)
+            else:self.hub.closing.wait(3)
 
     def host(self, key):
         while not self.stop.is_set():
             job = None
             try:
-                self.clear_pending(key)
+                if not self.hub.closing.is_set():self.clear_pending(key)
                 job = self.hub.claim(key)
                 if job:
                     self.tick(job)
@@ -56,7 +57,8 @@ class Dispatcher:
                     # Keep the slot reserved. A timeout does not prove the job failed.
                     self.hub.update_job(job['id'], job['status'], error=str(exc))
                 self.stop.wait(7)
-            self.stop.wait(3)
+            if self.hub.closing.is_set():self.stop.wait(.5)
+            else:self.hub.closing.wait(3)
 
     def tick(self, job):
         config = job['config']
@@ -75,6 +77,7 @@ class Dispatcher:
             if config.get('source'):
                 names += [config['source']['blob']]
             transport.upload(list(dict.fromkeys(names)))
+            if self.hub.closing.is_set():return
             transport.rpc({'action': 'launch', 'id': job['id'], 'config': self.agent_config(config)})
         snapshot = transport.rpc({'action': 'snapshot', 'id': job['id'], 'offset': offset, 'log_limit': 1 << 20})
         if job['status'] == 'cancelling':
@@ -100,6 +103,7 @@ class Dispatcher:
                 return
         if snapshot['status'] in ('missing', 'interrupted') and job['status'] != 'cancelling':
             # A restarted OS has no agent/child. Same job identity resumes its segments.
+            if self.hub.closing.is_set():return
             transport.rpc({'action': 'launch', 'id': job['id'], 'config': self.agent_config(config)})
             return
         raw = base64.b64decode(snapshot.pop('log', ''))

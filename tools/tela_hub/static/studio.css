@@ -225,3 +225,16 @@ button:is([data-action="align-pose"],[data-action="enhance"],[data-action="enhan
 button:is([data-action="job-edit"],[data-action="job-resource"],[data-action="bulk-edit"],[data-action="machine-edit"],[data-action="asset-edit"],[data-action="asset-rename"],[data-action="tag-one"],[data-action="tag-many"],[data-action="story-edit"]):not(.primary){--ink:#d5a6ff;--tone:#d5a6ff;color:var(--ink)}
 button.primary:enabled:is([data-action="enqueue"],[data-action="pose-submit"],[data-action="enhance-submit"],[data-action="enhance-apply"],[data-action="maintain-enqueue"]){background:#223816;border-color:#749e47;color:#b5ec79}
 button.primary:enabled:is([data-action="enqueue"],[data-action="pose-submit"],[data-action="enhance-submit"],[data-action="enhance-apply"],[data-action="maintain-enqueue"]):hover{background:#334e23;color:#b5ec79}
+
+.related>div{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(280px,100%),1fr));gap:16px}
+.related figure{margin:0;min-width:0;overflow-wrap:anywhere}
+.related :is(video,img,audio){display:block;max-height:40vh;width:100%;object-fit:contain;background:#090909}
+.related figcaption{padding:8px 0}
+
+.sidebar{overflow-y:auto}
+.sidebar-foot #startup-status{display:block;margin:6px 0}
+@media(max-width:1100px){
+ .sidebar-foot{display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap}
+ .sidebar-foot>:not(button){display:none!important}
+ .sidebar-foot button{width:auto}
+}

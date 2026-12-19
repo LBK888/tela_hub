@@ -262,13 +262,45 @@ def overview(h):
             'dismissed_issues':hidden,'history':history}
 
 
-def usage(h,key):
-    asset=h.asset(key)
+def result_links(h, key=None):
+    """Index actual media inputs once per listing, independent of library size."""
     with h.db() as db:
-        rows=db.execute("""SELECT j.id,j.batch,b.name,j.status,j.position FROM jobs j
-            JOIN batches b ON b.id=j.batch WHERE b.deleted=0 AND instr(j.config,?)>0
-            ORDER BY j.updated DESC""",(json.dumps(asset['id']),))
-        return [dict(r) for r in rows]
+        rows=db.execute("""SELECT j.id,j.batch,b.name,j.status,j.position,j.config,
+            coalesce(json_extract(j.config,'$.output_ext'),'mp4') ext,
+            json_extract(j.remote,'$.files') files
+            FROM jobs j JOIN batches b ON b.id=j.batch
+            WHERE b.deleted=0 AND j.status IN ('succeeded','failed','cancelled')
+            AND json_extract(j.remote,'$.files') IS NOT NULL
+            ORDER BY j.updated DESC""")
+        for row in rows:
+            ext=row['ext']
+            if ext not in ('mp4','wav','png'):continue
+            filename='output.'+ext
+            files=json.loads(row['files'])
+            if filename not in files:continue
+            c=json.loads(row['config'])
+            ids=set(c.get('asset_map') or {})
+            ids.update(x['id'] for x in [*(c.get('images') or []),c.get('source')] if x and x.get('id'))
+            if key is not None and key not in ids:continue
+            if not ids:continue
+            try:
+                size=result_path(h.data,row['id'],filename).stat().st_size
+            except (OSError,ValueError):
+                continue
+            if size and size==files[filename].get('bytes',size):
+                yield ids,{k:row[k] for k in ('id','batch','name','status','position','ext')}
+
+
+def library(h,category):
+    from collections import Counter
+    items=h.assets(category)
+    counts=Counter(key for ids,_ in result_links(h) for key in ids) if items else {}
+    return [dict(a,usage_count=counts.get(a['id'],0)) for a in items]
+
+
+def usage(h,key):
+    h.asset(key)
+    return [item for _,item in result_links(h,key)]
 
 
 def hide_assets(h,revisions):

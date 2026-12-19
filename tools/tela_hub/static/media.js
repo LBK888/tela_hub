@@ -48,7 +48,7 @@ function showViewer(name,html){
  $$('video.rollover').forEach(v=>v.pause());hoveredPreview=null;
  showDialog(name,viewerControls()+html,true);
  $('#dialog').scrollTop=0;$('#dialog-body').scrollTop=0;
- const video=$('#dialog-body video');
+ const video=$('#dialog-body video.viewer-media');
  if(video)video.play().catch(()=>{});
 }
 async function openAssetViewer(id,button){
@@ -62,22 +62,34 @@ async function openResultViewer(id){
  viewer={scope:'result',ids:ids.includes(id)?ids:[id],id};
  await renderViewer();
 }
+function linkedMedia(title,items,results){
+ if(!items.length)return '';
+ return `<section class="related"><h3>${title} (${items.length})</h3><div>${items.map(x=>{
+  const url=results?mediaURL(x):'/media/asset/'+x.id;
+  const video=results?x.ext==='mp4':isVideo(x);
+  const audio=results?x.ext==='wav':x.category==='ref_voice'||/\.(wav|mp3|ogg|flac|m4a)$/i.test(x.blob||x.name);
+  const caption=esc(x.name)+(results?' · #'+(x.position+1):'');
+  const player=video?`<video controls playsinline preload="metadata" src="${url}#t=0.05"></video>`:audio?`<audio controls preload="none" src="${url}"></audio>`:x.category==='ref_mods'?'':`<a href="${url}" target="_blank" rel="noopener"><img loading="lazy" src="${url}" alt="${caption}"></a>`;
+  return `<figure>${player}<figcaption><a href="${results?'#batch/'+x.batch:url}" ${results?'data-focus="'+x.id+'"':'target="_blank" rel="noopener"'}>${caption}</a></figcaption></figure>`;
+ }).join('')}</div></section>`;
+}
 async function renderViewer(){
  const pending=++viewerLoad,{scope,id}=viewer;
  // Stop playback immediately while the next item's metadata loads.
  $$('#dialog video,#dialog audio').forEach(v=>v.pause());
  if(scope==='asset'){
-  const a=assetById(id)||await api('assets.get',{id});
+  const [a,links]=await Promise.all([assetById(id)||api('assets.get',{id}),api('assets.usage',{id})]);
   if(pending!==viewerLoad||!viewer)return;
   const url='/media/asset/'+id;
   const media=a.category==='ref_voice'?`<audio controls src="${url}"></audio>`:a.category==='ref_mods'?`<a download href="${url}">RefMod</a>`:isVideo(a)?`<video class="viewer-media" controls playsinline src="${url}"></video>`:`<img class="viewer-media" src="${url}" alt="${esc(a.name)}">`;
-  showViewer(a.name,media+`<div class="toolbar"><a class="button" download href="${url}">${tr('下載','Download')}</a>${['ref_pics','ref_char'].includes(a.category)?btn('asset-edit',tr('編輯描述','Edit description'),id):''}</div><p class="proposal-text">${esc(a.description)}</p><p class="proposal-text">${esc(a.scene)}</p>`);
+  showViewer(a.name,media+`<div class="toolbar"><a class="button" download href="${url}">${tr('下載','Download')}</a>${['ref_pics','ref_char'].includes(a.category)?btn('asset-edit',tr('編輯描述','Edit description'),id):''}</div><p class="proposal-text">${esc(a.description)}</p><p class="proposal-text">${esc(a.scene)}</p>`+linkedMedia(tr('相關生成結果','Related results'),links,true));
  }else{
   const job=await api('jobs.get',{id});
   if(pending!==viewerLoad||!viewer)return;
   const c=job.config,x=(vm.gallery||[]).find(x=>x.id===id)||{id,ext:c.output_ext||'mp4',name:id,status:job.status},url=mediaURL(x);
   const media=x.ext==='png'?`<img class="viewer-media" src="${url}" alt="${esc(x.name)}">`:x.ext==='mp4'?`<video class="viewer-media" controls playsinline src="${url}"></video>`:`<audio controls src="${url}"></audio>`;
-  showViewer(x.name,media+`<div class="toolbar"><a class="button" download href="${url}">${tr('下載','Download')}</a>${job.status==='succeeded'?btn('result-import',tr('加入素材庫','Add to library'),id)+(c.kind==='upscale'?'':btn('regenerate',tr('重新生成草稿','Regenerate draft'),id)):''}</div><details open><summary>Prompt</summary><p class="proposal-text">${esc(c.prompt)}</p></details><details><summary>${tr('參數','Settings')}</summary><pre class="proposal-text">${esc(JSON.stringify({seed:c.seed,size:c.final_size,frames:c.frames,options:c.options,inputs:c.images.map(a=>a.name),source:c.source?.name},null,2))}</pre></details>`);
+  const inputs=[...new Map([...(c.images||[]),c.source,...Object.values(c.asset_map||{})].filter(a=>a?.id).map(a=>[a.id,a])).values()];
+  showViewer(x.name,media+`<div class="toolbar"><a class="button" download href="${url}">${tr('下載','Download')}</a>${job.status==='succeeded'?btn('result-import',tr('加入素材庫','Add to library'),id)+(c.kind==='upscale'?'':btn('regenerate',tr('重新生成草稿','Regenerate draft'),id)):''}</div><details open><summary>Prompt</summary><p class="proposal-text">${esc(c.prompt)}</p></details><details><summary>${tr('參數','Settings')}</summary><pre class="proposal-text">${esc(JSON.stringify({seed:c.seed,size:c.final_size,frames:c.frames,options:c.options,inputs:(c.images||[]).map(a=>a.name),source:c.source?.name},null,2))}</pre></details>`+linkedMedia(tr('來源素材','Source assets'),inputs,false));
  }
 }
 async function moveViewer(delta){
@@ -113,7 +125,7 @@ document.addEventListener('keydown',e=>{
  if(['ArrowLeft','ArrowRight','ArrowUp','ArrowDown',' ','Delete'].includes(e.key))e.preventDefault();else return;
  if(e.key==='ArrowLeft'||e.key==='ArrowRight')busy(null,()=>moveViewer(e.key==='ArrowLeft'?-1:1));
  else if(e.key==='ArrowUp'||e.key==='ArrowDown')$('#dialog').scrollBy({top:e.key==='ArrowUp'?-160:160,behavior:'smooth'});
- else if(e.key===' '){const v=$('#dialog video');if(v)v.paused?v.play().catch(err=>{if(err.name!=='AbortError')error(err);}):v.pause();}
+ else if(e.key===' '){const v=e.target.closest('video,audio')||$$('#dialog video,#dialog audio').find(x=>!x.paused)||$('#dialog video');if(v)v.paused?v.play().catch(err=>{if(err.name!=='AbortError')error(err);}):v.pause();}
  else if(!e.repeat)busy(null,deleteViewerItem);
 });
 // Other dialogs must never inherit the viewer's keyboard shortcuts.

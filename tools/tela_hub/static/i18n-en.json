@@ -339,6 +339,7 @@
   "主選單": "Main navigation",
   "連線中": "Connecting",
   "瀏覽器關閉後，排程仍會執行。": "The queue keeps running when this browser closes.",
+  "關閉Hub/中斷調度": "Shut down Hub / Stop dispatch",
   "登入 Windows 後自動續跑": "Resume automatically at Windows login",
   "工作室 / 任務佇列": "Studio / Queue",
   "＋ 建立任務": "＋ Create task",

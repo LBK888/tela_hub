@@ -464,3 +464,11 @@ tela-hub batches align-pose BATCH_ID --job JOB_ID:3 --method outline --enhance
 tela-hub jobs pose-image JOB_ID --revision 5 --choice original
 tela-hub jobs regenerate COMPLETED_JOB_ID
 ~~~
+
+### Kyoto example and shutdown
+
+Run `tela-hub call batches.kyoto '{"machine":"local"}'` from a Hub backed by a full checkout to import the three example files and create an editable draft. See [sample instructions](samples/README.md).
+
+The `usage_count` in `assets list` and the entries in `assets usage ID` count each job with available output once, excluding deleted groups and missing or removed media.
+
+Only on explicit user request, run `tela-hub call hub.shutdown '{"confirm":true}'`. This stops dispatch, cancels queued jobs and requests cancellation on active workers. It preserves drafts, history and finished media. Unconfirmed cancellations remain reserved after 45 seconds and reconcile at next startup. Older ComfyUI servers without per-job cancellation may finish the submitted prompt. Use `tela-hub status` to check offline state. Ordinary commands start Hub again.

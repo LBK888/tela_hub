@@ -198,7 +198,20 @@ def run(config,base,folder):
     print('ComfyUI prompt',pid,flush=True)
     # Never issue a server-wide interrupt. Keep the reservation until our prompt is terminal.
     while True:
-        try:history=request(port,'/history/'+quote(pid,safe='')).get(pid)
+        try:
+            if (folder/'cancel').exists():
+                try:
+                    reply=request(port,'/api/jobs/'+quote(pid,safe='')+'/cancel',{})
+                except ValueError as exc:
+                    if not str(exc).startswith(('ComfyUI 404:', 'ComfyUI 405:')):raise
+                else:
+                    if reply.get('cancelled'):
+                        queue=request(port,'/queue')
+                        if not any(item[1]==pid for k in ('queue_running','queue_pending') for item in queue[k]):
+                            raise InterruptedError('Cancelled ComfyUI job '+pid)
+            history=request(port,'/history/'+quote(pid,safe='')).get(pid)
+        except InterruptedError:
+            raise
         except (OSError,http.client.HTTPException,ValueError) as exc:
             print('Waiting for ComfyUI history:',exc,flush=True)
             time.sleep(10)

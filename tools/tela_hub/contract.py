@@ -13,7 +13,7 @@ ID={'id':'string'}
 REV={'id':'string','revision':'integer (latest optimistic-lock revision)'}
 PAGE={'offset':'nonnegative integer','limit':'nonnegative integer','search':'string (name or id)'}
 OPERATIONS={
- 'assets.usage':operation('Jobs referencing a library asset',ID),
+ 'assets.usage':operation('Available gallery outputs referencing a library asset',ID),
  'assets.hide_many':operation('Hide a selection, preserving frozen inputs and originals',dict(revisions='asset ID to revision map'),mutates=True),
  'batches.run_once':operation('Run one queued job at a paused idle boundary and keep dispatch paused',ID,mutates=True),
  'batches.bulk':operation('Atomic selected edit, copy or enqueue',dict(ID,revisions='job ID to revision map'),dict(action='edit | copy | enqueue',mode='set | append | replace',find='search string',prompt='text',vram_gb='number or null',seed='integer or null for random'),mutates=True),
@@ -38,6 +38,8 @@ OPERATIONS={
  'comfy.check':operation('Check workflow nodes and model choices on worker',dict(machine='machine id',name='workflow filename'),dict(port='ComfyUI port',gb10='explicit 1.4x FP16 variant without Semantic Bridge')),
  'comfy.templates':operation('Discover compatible API workflows'),
  'jobs.compare':operation('Build only the missing comparison from a verified final and source video',ID,mutates=True),
+ 'batches.kyoto':operation('Import sample inputs and create an editable 20s Kyoto Multi-Reference draft',dict(machine='machine id'),mutates=True),
+ 'hub.shutdown':operation('Stop dispatch and cancel queued and active jobs, keeping drafts and history',dict(confirm='boolean true'),mutates=True),
  'hub.restart_idle':operation('Reload idle Hub after updating source',mutates=True),
  'capabilities':operation('Discover operations, argument types and all task forms'),
  'catalog':operation('List task kinds, applicable settings, media roles and prompt templates'),

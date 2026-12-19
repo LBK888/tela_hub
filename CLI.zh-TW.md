@@ -407,3 +407,15 @@ tela-hub jobs regenerate COMPLETED_JOB_ID
 姿勢校正立即排入輔助工作，可用 `--all`、`--failed` 或重複 `--job ID:REVISION`。單筆也可使用 `jobs align-pose ID --revision REV`。只有明確要求全自動時才加上 `--auto-enqueue`。從原草稿的 `pose_alignment` 檢查個別狀態與骨架失敗原因。退回原圖後，使用新 revision 與 `--choice aligned` 可重新套用。切換會停止該次待執行的自動流程。重新生成預設建立可編輯草稿。
 
 `machines set-comfy-root MACHINE --path DIRECTORY` 設定執行機器上的 ComfyUI 根目錄，`--clear` 清除。機器需閒置。新計畫優先查 Tela，再唯讀共用 ComfyUI。檢查模型的 `status` 和 `location`，只對需下載的項目用 `models check --machine MACHINE --model ID` 建立子集預覽，再用 `maintenance enqueue PREVIEW_ID`。LoRA 使用執行機器上的路徑，例如 `--lora "PATH:0.6:fold"`。
+
+### 京都範例與關閉 Hub
+
+從完整的 GitHub 專案啟動後，用以下 PowerShell 命令建立可編輯草稿。這會匯入範例人物、運鏡和語音，保留已匯入的描述。模型安裝請見[範例說明](samples/README.md)。
+
+```powershell
+tela-hub call batches.kyoto '{"machine":"local"}'
+```
+
+`assets list` 的 `usage_count` 和 `assets usage ID` 計算仍有有效成品的工作，同一工作重複引用只計一次。刪除的任務、缺檔和已移除的成品不計入。
+
+僅在使用者明確要求關機時執行 `tela-hub call hub.shutdown '{"confirm":true}'`。Hub 立即停止派單，取消排隊工作並要求每台機器停止執行中的工作。草稿、紀錄和已完成檔案保留。若 45 秒內仍無法確認停止，紀錄保留「中斷中」，下次啟動繼續確認。舊版 ComfyUI 若不支援按工作 ID 中斷，會等待該工作完成。可用 `tela-hub status` 查詢離線狀態，其他一般命令會自動啟動 Hub。

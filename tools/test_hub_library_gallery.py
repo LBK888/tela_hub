@@ -9,6 +9,56 @@ from tela_hub.service import Service
 class LibraryGalleryTests(unittest.TestCase):
  def setUp(self):
   self.f=fixtures.HubTests();self.f.setUp();self.addCleanup(self.f.doCleanups);self.h=self.f.h
+ def test_usage_counts_only_available_results_and_deduplicates_inputs(self):
+  from tela_hub.artifacts import result_path
+  service=Service(self.h)
+  a=self.f.image
+  b=self.f.plan(kind='multi_reference',voices=[self.f.voice])
+  j=b['jobs'][0]['id']
+  path=result_path(self.h.data,j,'output.mp4')
+  def count(key):
+   items=service.call('assets.list')
+   return next(x['usage_count'] for x in items if x['id']==key)
+  self.assertEqual(0,count(a))
+  remote={'files':{'output.mp4':{'bytes':3}}}
+  self.h.update_job(j,'succeeded',remote)
+  self.assertEqual(0,count(a))
+  path.write_bytes(b'abc')
+  self.assertEqual([1,1,1],[count(k) for k in (a,self.f.voice,self.f.source)])
+  self.assertEqual([j],[r['id'] for r in service.call('assets.usage',dict(id=a))])
+  self.h.update_job(j,'succeeded',dict(remote,recycled=remote['files']))
+  path.unlink()
+  self.assertEqual(0,count(a))
+  path.write_bytes(b'abc')
+  self.assertEqual(1,count(a))
+  with self.h.db(True) as db:db.execute("UPDATE batches SET deleted=1 WHERE id=?",(b['id'],))
+  self.assertEqual(0,count(a))
+  self.assertEqual([],service.call('assets.usage',dict(id=a)))
+ def test_comfy_shutdown_is_scoped_to_our_prompt(self):
+  from tela_hub import comfy_job
+  folder=self.h.data
+  (folder/'cancel').touch()
+  (folder/'comfy-request.json').write_text(json.dumps({'prompt_id':'our-id'}))
+  with patch.object(comfy_job,'request',side_effect=[{'cancelled':True},{'queue_running':[[0,'someone-else']],'queue_pending':[]}]) as rpc:
+   with self.assertRaises(InterruptedError):comfy_job.run({'comfy':{'port':8188}},folder,folder)
+   self.assertEqual(['/api/jobs/our-id/cancel','/queue'],[call.args[1] for call in rpc.call_args_list])
+ def test_shutdown_preserves_history_and_drafts_and_blocks_new_dispatch(self):
+  service=Service(self.h)
+  draft=self.f.plan()
+  active=self.f.plan()
+  queued=self.f.plan()
+  for b in (active,queued):self.h.enqueue(b['id'])
+  job=self.h.claim('local')
+  with self.assertRaises(ValueError):service.call('hub.shutdown',{'confirm':'false'})
+  self.assertFalse(self.h.closing.is_set())
+  self.assertEqual(dict(stopping=True,active=1,queued=1),service.call('hub.shutdown',{'confirm':True}))
+  self.assertEqual('draft',self.h.batch(draft['id'])['status'])
+  self.assertEqual('cancelled',self.h.batch(queued['id'])['status'])
+  self.assertEqual('cancelling',self.h.claim('local')['status'])
+  self.assertEqual(job['config'],self.h.job(job['id'])['config'])
+  self.h.update_job(job['id'],'cancelled')
+  self.assertIsNone(self.h.claim('local'))
+  with self.assertRaises(ValueError):service.call('batches.enqueue',{'id':draft['id']})
  def test_delete_hides_library_item_but_keeps_frozen_job_and_restore_reuses_id(self):
   source=Path(self.f.temp.name)/'restore.png';source.write_bytes(b'fixture-library-original')
   info=self.h.asset(self.f.image)['info']

@@ -12,6 +12,24 @@ from .transport import check_machine, Transport
 from .artifacts import NAMES, result_path, recover_comparison
 
 
+SAMPLES = REPO / 'samples' / 'my_asset'
+KYOTO = {'images':'lady.png', 'videos':'kyoto_fpv.mp4', 'audio':'lady_voice.wav'}
+
+
+def has_example():
+    return all((SAMPLES / name).is_file() for name in (*KYOTO.values(), 'prompt.txt'))
+
+
+def kyoto_draft(h, machine):
+    if not has_example():
+        raise ValueError('Missing samples/my_asset. Use a full Tela Hub checkout.')
+    return h.plan(dict(kind='multi_reference', machine=machine, name='Kyoto · FPV',
+                       seconds=20, aspect_ratio='16:9', megapixels=0.3,
+                       options={'audio':'generate'},
+                       files={role:str(SAMPLES / name) for role,name in KYOTO.items()},
+                       prompt=(SAMPLES / 'prompt.txt').read_text(encoding='utf-8-sig')))
+
+
 def startup_file():
     if os.name != 'nt':
         raise ValueError('Hub login startup is supported on Windows')
@@ -75,6 +93,7 @@ class Service:
         h = self.hub
         return {
             'capabilities': self.capabilities,
+            'hub.shutdown': lambda: h.shutdown(a.get('confirm')),
             'hub.restart_idle': self.request_idle_restart,
             'batches.bulk': lambda: studio.bulk(h,a),
             'jobs.regenerate': lambda: studio.regenerate(h,a),
@@ -101,7 +120,7 @@ class Service:
             'comfy.check': lambda: comfy_job.check(h,a),
             'catalog': lambda: __import__('tela_hub.catalog',fromlist=['catalog']).catalog(),
             'state': lambda: {'machines': h.machines(), 'batches': h.batches(),
-                             'assets': h.asset_counts(), **studio.overview(h)},
+                             'assets': h.asset_counts(), 'kyoto_example':has_example(), **studio.overview(h)},
             'machines.loras': lambda: self.lora_models(a['id']),
             'machines.h3_models': lambda: self.h3_models(a['id']),
             'machines.list': h.machines,
@@ -113,7 +132,7 @@ class Service:
             'maintenance.prepare': lambda: h.maintenance_prepare(a['kind'],a['machine'],a.get('options',{})),
             'maintenance.enqueue': lambda: h.maintenance_enqueue(a['id']),
             'models.check': lambda: h.maintenance_prepare('install_models',a['machine'],{'models':a.get('models')}),
-            'assets.list': lambda: filter_list(h.assets(a.get('category')), a),
+            'assets.list': lambda: filter_list(studio.library(h,a.get('category')), a),
             'assets.get': lambda: h.asset(a['id']),
             'assets.read': lambda: h.asset_read(a['id']),
             'assets.import': lambda: h.asset_import(a['path'], a['category'], a.get('name'),
@@ -124,6 +143,7 @@ class Service:
             'assets.delete': lambda: h.asset_delete(a['id'],a['revision']),
             'assets.plan_missing_prompts': lambda: h.plan_missing_prompts(a),
             'batches.list': lambda: filter_list(h.batches(), a),
+            'batches.kyoto': lambda: kyoto_draft(h,a['machine']),
             'batches.plan': lambda: h.plan(a),
             'batches.enhance': lambda: h.enhance(a['id'],route=a.get('route','auto'),ids=a.get('ids'),machine=a.get('machine'),brief=a.get('brief',''),auto_apply=a.get('auto_apply',True),auto_enqueue=a.get('auto_enqueue',False)),
             'batches.apply_enhancements': lambda: h.apply_enhancements(a['id'],a.get('ids'),a.get('workers')),
@@ -165,6 +185,10 @@ class Service:
         operations = self.operations(args or {})
         if op not in operations:
             raise ValueError('Unknown operation: ' + op)
+        if self.hub.closing.is_set():
+            from .contract import OPERATIONS
+            if OPERATIONS[op]['mutates'] and op!='hub.shutdown':
+                raise ValueError('Hub is shutting down')
         return operations[op]()
 
 

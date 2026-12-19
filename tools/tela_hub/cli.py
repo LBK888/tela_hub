@@ -53,6 +53,8 @@ def start(data, port):
 
 
 def call(data, port, op, args=None):
+    if op == 'hub.shutdown' and not health(port):
+        return {'stopping':False, 'offline':True}
     start(data, port)
     token = Hub(data).token()
     request = Request(f'http://127.0.0.1:{port}/api/call',

@@ -9,7 +9,11 @@ Install Tela in Machine settings, then install these four models for the default
 - video_vae_decode — minimax_h3_video_vae_int8_convrot.safetensors
 - audio_vae — minimax_h3_audio_vae_fp32.safetensors
 
-選擇 Multi-Reference，依序加入 lady.png（人物）、kyoto_fpv.mp4（運鏡）、lady_voice.wav（音色）。貼上 prompt.txt，設定 20 秒、16:9、生成聲音。也可以從專案根目錄執行下列命令建立可編輯草稿。
+在模型清單按「只選 京都範例」。安裝完成後，在「建立任務」選好執行機器，按「建立京都範例草稿 · 20 秒」，即可匯入三個素材與提示詞。確認草稿後再排隊。
+
+In the model dialog click **Select only Kyoto example**. Once installed, choose a machine under Create task and click **Create Kyoto demo draft · 20s**. Review it before enqueueing.
+
+若要手動設定，選擇 Multi-Reference，依序加入 lady.png（人物）、kyoto_fpv.mp4（運鏡）、lady_voice.wav（音色）。貼上 prompt.txt，設定 20 秒、16:9、生成聲音。也可以從專案根目錄執行下列命令建立可編輯草稿。
 
 Use Multi-Reference with the portrait, camera guide and voice sample, then paste prompt.txt. Choose generated audio. To create an editable draft from the checkout root on Windows, run
 

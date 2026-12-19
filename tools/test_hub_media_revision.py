@@ -61,6 +61,13 @@ class MediaRevisionTests(unittest.TestCase):
   self.assertEqual(native_job.VIDEO_INT8,next(x for x in specs if x['id']=='video_vae')['name'])
   plain=dict(m);plain.pop('model_policy');self.assertNotIn('sulphur',{x['id'] for x in model_store.specifications(plain)})
   self.assertEqual(64,len(next(x for x in specs if x['id']=='sam3')['sha256']))
+ def test_starter_weights_match_new_install_preset(self):
+  m=self.h.machine('local')
+  specs=model_store.specifications(m,['starter_ref2va','starter_text','video_vae_decode','audio_vae'])
+  with open(m['preset'],encoding='utf-8') as source:
+   names={line.strip().split('=',1)[1] for line in source if line.strip().endswith('.safetensors')}
+  self.assertEqual(names,{item['name'] for item in specs})
+  self.assertTrue(all(item['repo'] and len(item['sha256'])==64 and item['bytes']>0 for item in specs))
  def test_facefix_automatic_and_manual_masks_are_exclusive(self):
   a=self.plan('facefix',images=[self.f.image],options={'canvas_id':self.f.source})['jobs'][0]['config']
   self.assertEqual('sam3',a['options']['auto_mask']);self.assertNotIn('mask_id',a['options'])

@@ -120,7 +120,11 @@ class Handler(BaseHTTPRequestHandler):
             if url.path == '/api/bootstrap':
                 return self.json(200, {'token': self.hub.token(), 'data': str(self.hub.data), 'version': 1})
             if url.path == '/api/health':
-                return self.json(200, {'ok': True, 'data': str(self.hub.data), 'pid': os.getpid()})
+                status={'ok':True, 'data':str(self.hub.data), 'pid':os.getpid()}
+                if self.hub.closing.is_set():
+                    with self.hub.db() as db:
+                        status['pending']=db.execute("SELECT COUNT(*) FROM jobs WHERE status='cancelling'").fetchone()[0]
+                return self.json(200,status)
             if len(parts) == 3 and parts[:2] == ['media', 'asset']:
                 asset = self.hub.asset(parts[2])
                 return self.file(self.hub.data / 'blobs' / asset['blob'], cache=True)
@@ -245,12 +249,31 @@ def serve(data, port):
     dispatch.start()
     def restart_watch():
         import time
-        while not dispatch.stop.wait(2):
+        while not dispatch.stop.is_set():
+            if hub.closing.wait(1):
+                # Keep the normal cancellation RPC and collection path alive.
+                # Unreachable workers stay reserved for reconciliation on restart.
+                deadline=time.monotonic()+45
+                while True:
+                    with hub.db(True) as db:
+                        db.execute("DELETE FROM settings WHERE key='restart_requested'")
+                        db.execute("""UPDATE batches SET status='cancelled',completed_at=? WHERE status='cancelling'
+                            AND NOT EXISTS(SELECT 1 FROM jobs WHERE batch=batches.id AND status='cancelling')""",(time.time(),))
+                        pending=db.execute("SELECT count(*) FROM jobs WHERE status='cancelling'").fetchone()[0]
+                    if not pending:
+                        time.sleep(.6)  # Let the caller receive confirmation before closing HTTP.
+                        break
+                    if time.monotonic()>deadline:
+                        logging.warning('Shutdown with %d unconfirmed cancellations',pending)
+                        break
+                    time.sleep(.5)
+                server.shutdown()
+                return
             with hub.db(True) as db:
                 wanted=db.execute('SELECT value FROM settings WHERE key="restart_requested"').fetchone()
                 if wanted:
                     db.execute('DELETE FROM settings WHERE key="restart_requested"')
-            if wanted:
+            if wanted and not hub.closing.is_set():
                 import sys
                 from .agent import detached,process_stamp
                 detached([sys.executable,'-m','tela_hub','--data',str(hub.data),'--port',str(port),

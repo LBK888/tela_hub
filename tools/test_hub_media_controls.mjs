@@ -18,7 +18,7 @@ const context=vm.createContext({document:{addEventListener:(name,fn)=>(listeners
  isVideo:()=>false,mediaURL:x=>'/media/result/'+x.id+'/output.'+x.ext,
  renderAssets:()=>{},filterAssets:()=>{},renderGallery:()=>{},
  assetById:id=>assets.find(a=>a.id===id),
- api:async(op,args)=>{if(op==='assets.get')return assets.find(a=>a.id===args.id);if(op==='assets.delete'){deleted.push(args);return{};}throw Error(op);},
+ api:async(op,args)=>{if(op==='assets.usage')return [{id:'linked',name:'Linked',position:0,ext:'mp4'}];if(op==='assets.get')return assets.find(a=>a.id===args.id);if(op==='assets.delete'){deleted.push(args);return{};}throw Error(op);},
  error:e=>errors.push(e),busy:(_button,fn)=>{const p=fn();pending.push(p);return p;},
  showDialog:(name,html,preview)=>{dialog.open=true;dialog.name=name;dialog.html=html;dialog.dataset.preview=String(preview);},
 });
@@ -52,6 +52,7 @@ for(const tagName of ['IMG','VIDEO']){
 
 await vm.runInContext("openAssetViewer('b')",context);
 assert.equal(dialog.name,'b.png');assert.match(dialog.html,/\/media\/asset\/b/);assert.match(dialog.html,/Prompt b/);
+assert.match(dialog.html,/Related results/);assert.ok(dialog.html.includes('/media/result/linked/output.mp4'));
 await vm.runInContext('moveViewer(1)',context);assert.equal(dialog.name,'c.png');
 await vm.runInContext('moveViewer(1)',context);assert.equal(dialog.name,'c.png');
 await vm.runInContext('deleteViewerItem()',context);
@@ -72,9 +73,9 @@ context.api=(op,args)=>new Promise(resolve=>responses.set(args.id,resolve));
 vm.runInContext("vm.page='gallery';vm.gallery=vm.galleryView=[{id:'x',name:'X',ext:'png'},{id:'y',name:'Y',ext:'png'}]",context);
 const first=vm.runInContext("openResultViewer('x')",context);
 const second=vm.runInContext('moveViewer(1)',context);
-responses.get('y')({status:'succeeded',config:{kind:'image',images:[],prompt:'Y prompt'}});await second;
+responses.get('y')({status:'succeeded',config:{kind:'image',images:[assets[0]||{id:'a',name:'a.png'}],asset_map:{voice:{id:'voice',category:'ref_voice',name:'v.wav'}},prompt:'Y prompt'}});await second;
 responses.get('x')({status:'succeeded',config:{kind:'image',images:[],prompt:'X prompt'}});await first;
-assert.equal(dialog.name,'Y');assert.match(dialog.html,/Y prompt/);
+assert.equal(dialog.name,'Y');assert.match(dialog.html,/Y prompt/);assert.match(dialog.html,/Source assets/);assert.ok(dialog.html.includes('/media/asset/voice'));
 nodes['#dialog video']={paused:true,play(){this.paused=false;return Promise.resolve();},pause(){this.paused=true;}};
 assert.equal(key(' '),true);assert.equal(nodes['#dialog video'].paused,false);
 assert.equal(key(' '),true);assert.equal(nodes['#dialog video'].paused,true);
