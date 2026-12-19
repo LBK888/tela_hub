@@ -15,7 +15,7 @@ import uuid
 from . import agent
 from .artifacts import result_path
 
-BUNDLE = ('agent.py', 'long_render.py', 'batch_render.py', 'vlm_prompts.py', 'quiet_process.py', 'catalog.py', 'native_job.py', 'maintenance.py', 'model_store.py', 'model_catalog.py', 'sam3_mask.py', 'story_skills.py', 'enhance_worker.py')
+BUNDLE = ('agent.py', 'long_render.py', 'batch_render.py', 'vlm_prompts.py', 'quiet_process.py', 'catalog.py', 'native_job.py', 'maintenance.py', 'model_store.py', 'model_catalog.py', 'sam3_mask.py', 'story_skills.py', 'enhance_worker.py', 'comfy_job.py', 'pose_map.py')
 
 
 def freeze_bundle(data):

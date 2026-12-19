@@ -17,16 +17,24 @@ MODEL_NAMES={
  'viggle_swap':('viggle-remake-swap-nvfp4.safetensors','viggle_remake_swap_pruned_int8_convrot.safetensors','viggle-remake-swap-int4.safetensors'),
  'viggle_edit':('viggle-remake-edit-nvfp4.safetensors','viggle_remake_edit_pruned_int8_convrot.safetensors','viggle-remake-edit-int4.safetensors'),
 }
-SCALARS={'checkpoint','preset','text_encoder','video_vae','video_vae_decode','audio_vae','image_vae','dwd_adapter','sampler','steps','cfg','shift','audio',
+IDEO={'ideogram','ideogram_edit'}
+IDEO_KEYS={'checkpoint','text_encoder','vae','steps','vram_budget','lora','quant','cuda_graph'}
+SCALARS={'vae','snapback','spectral','checkpoint','preset','text_encoder','video_vae','video_vae_decode','audio_vae','image_vae','dwd_adapter','sampler','steps','cfg','shift','audio',
  'window_frames','window_overlap','window_blend','window_rope','ref_cache','pins','knots','keyframe_until',
  'denoise','diff_diffusion','mask_feather','vram_budget','cuda_graph','ref_tokens','upscaler','spark'}
-SPECIAL={'first_frame_id','last_frame_id','canvas_id','mask_id','refmods','shots','lora','quant',
+SPECIAL={'control_strength','control_start','control_end','anchor_frames','anchor_audio','soft_anchor','first_frame_id','last_frame_id','canvas_id','mask_id','refmods','shots','lora','quant',
  'concept','retention','dtype','max_seconds','bake_size','bake_frames','description','name','samplers','auto_mask','mask_prompt','sam3_threshold','mask_grow','mask_shrink','mask_chunk_frames'}
-COMMON={'checkpoint','preset','text_encoder','video_vae','video_vae_decode','audio_vae','image_vae',
+COMMON={'spectral','checkpoint','preset','text_encoder','video_vae','video_vae_decode','audio_vae','image_vae',
         'sampler','steps','cfg','shift','vram_budget','cuda_graph','ref_tokens','lora','quant','spark','refmods','ref_cache'}
 VIDEO=COMMON|{'audio','window_frames','window_overlap','window_blend','window_rope'}
 MODE_OPTIONS={
+ 'ideogram':IDEO_KEYS,
+ 'ideogram_edit':IDEO_KEYS|{'snapback'},
+ 'controlnet':COMMON|{'audio','control_strength','control_start','control_end'},
+ 'dub':COMMON|{'audio'},
+ 'extend':COMMON|{'audio','anchor_frames','anchor_audio','soft_anchor'},
  'image':COMMON,
+ 'image_edit':COMMON,
  'pi_video':VIDEO|{'dwd_adapter','first_frame_id','last_frame_id'},
  'keyframe_video':VIDEO|{'first_frame_id','last_frame_id'},
  'viggle_swap':VIDEO|{'pins','knots','keyframe_until'},
@@ -42,23 +50,48 @@ MODE_OPTIONS={
 SULPHUR='Sulphur3_10ErosMax_SingularityV2_TriPRISM_TurboFusion_realism_int8_convrot.safetensors'
 VIDEO_INT8='minimax_h3_video_vae_int8_convrot.safetensors'
 
+def task_profile(machine,profile):
+    settings=machine.get('model_profiles',{}).get(profile,{})
+    # Older installations copied the machine's video preset into the image profile.
+    policy=machine.get('model_policy') or {}
+    if profile=='image' and policy and settings.get('checkpoint')==policy.get('checkpoint',SULPHUR):
+        return {}
+    return settings
+
 def apply_model_policy(kind,machine,options):
     policy=machine.get('model_policy') or {}
-    if not policy or kind in ('upscale','refmod_build') or TASKS[kind].get('adapter')=='maintenance':return options
+    if not policy or kind in IDEO or kind in ('upscale','refmod_build') or TASKS[kind].get('adapter')=='maintenance':return options
     options=dict(options)
+    if kind in ('image','image_edit'):
+        if options.get('checkpoint')==policy.get('checkpoint',SULPHUR):
+            for key in ('checkpoint','steps','cfg','sampler','shift','video_vae','video_vae_decode','lora'):
+                options.pop(key,None)
+            options['image_vae']='auto'
+            options['quant']={k:v for k,v in options.get('quant',{}).items() if not k.startswith('vae-video-')}
+        options.setdefault('checkpoint',MODEL_NAMES['image'][0])
+        options.setdefault('image_vae','auto')
+        options.setdefault('lora',['none'])
+        return options
     if kind not in ('viggle_swap','viggle_edit'):
         options['checkpoint']=policy.get('checkpoint',SULPHUR)
         options['lora']=[x for x in options.get('lora',[]) if not any(bad in x.lower() for bad in ('lightx2v','turbo_fusion','turbo_8step'))] or ([] if kind=='anyflow_video' else ['none'])
-        if kind=='image':options['image_vae']='none'
     options['video_vae']=policy.get('video_vae',VIDEO_INT8)
     options['video_vae_decode']=options['video_vae']
     quant={k:v for k,v in options.get('quant',{}).items() if k not in ('vae-video-enc','vae-video-dec')}
     quant.update({'vae-video-enc':'int8','vae-video-dec':'int8'});options['quant']=quant
     return options
 
+def validate_loras(value):
+    if not isinstance(value,list) or any(not isinstance(x,str) or not x.strip() or x.startswith('-') for x in value):
+        raise ValueError('LoRA options must be an array of file specifications')
+    if 'none' in value and len(value)>1:raise ValueError('Remove lora none before adding weights')
+    return value
+
+
 def merged_options(kind,machine,explicit):
+    if 'lora' in explicit:validate_loras(explicit['lora'])
     result=dict(TASKS[kind]['defaults'])
-    result.update(machine.get('model_profiles',{}).get(TASKS[kind].get('profile'),{}))
+    result.update(task_profile(machine,TASKS[kind].get('profile')))
     result.update(explicit)
     if kind=='inpaint' and 'mask_prompt' in explicit:
         result.setdefault('auto_mask','sam3')
@@ -70,6 +103,37 @@ def merged_options(kind,machine,explicit):
 def expand_requests(request):
     """Expand independent pairs before prompts and seeds freeze; keep inputs intact."""
     mode=TASKS[request['kind']].get('batch')
+    if mode=='per_image':
+        images=list(dict.fromkeys(request.get('images',[])))
+        if len(images)>10000:raise ValueError('At most 10,000 images')
+        for image in images or [None]:
+            yield dict(request,images=[image] if image else [])
+        return
+    if request['kind']=='ideogram':
+        count=request.get('image_count',1)
+        if type(count)!=int or not 1<=count<=100:raise ValueError('image_count must be 1..100')
+        if request.get('secondary_images'):raise ValueError('Use ideogram_edit for reference images')
+        import secrets
+        seed=request.get('seed')
+        if seed is None:seed=secrets.randbits(32)
+        if type(seed)!=int or not 0<=seed<2**32:raise ValueError('Invalid seed')
+        for i in range(count):yield dict(request,seed=(seed+i)%2**32)
+        return
+    if request['kind'] in ('image_edit','ideogram_edit'):
+        primary=request.get('images',[]);secondary=request.get('secondary_images',[])
+        if not isinstance(primary,list) or len(primary)!=1:raise ValueError('Choose one primary image')
+        if not isinstance(secondary,list) or len(secondary)>15:raise ValueError('At most 15 secondary images')
+        images=primary+secondary
+        if len(set(images))!=len(images):raise ValueError('Primary and secondary references must be distinct')
+        count=request.get('image_count',2)
+        if type(count)!=int or not 1<=count<=100:raise ValueError('image_count must be 1..100')
+        seed=request.get('seed')
+        if seed is not None and (type(seed)!=int or not 0<=seed<2**32):raise ValueError('Invalid seed')
+        import secrets
+        start=secrets.randbits(32) if seed is None else seed
+        for index in range(count):
+            yield dict(request,images=images,seed=(start+index)%2**32)
+        return
     if mode in ('face_video','per_file'):
         images=list(dict.fromkeys(request.get('images',[])))
         videos=list(dict.fromkeys(request.get('sources',[])))
@@ -129,6 +193,10 @@ def expand_requests(request):
             yield item
 
 def validate_roles(kind,images,sources,voices):
+    if kind in ('image_edit','ideogram_edit'):
+        if not 1<=len(images)<=16 or any(a['category'] not in ('ref_char','ref_pics') for a in images) or sources or voices:
+            raise ValueError('Multi-image editing requires 1..16 image references only')
+        return
     roles=TASKS[kind]['form']['roles']
     for name,assets in (('image',images),('source',sources),('voice',voices)):
         role=roles.get(name)
@@ -158,6 +226,33 @@ def version(text):
 
 def validate(kind,options,images,sources,voices,extras,frames):
     validate_roles(kind,images,sources,voices)
+    if kind in IDEO:
+        if any(options.get('quant',{}).get(part,'int8') not in ('int8','bf16') for part in ('dit','text')):
+            raise ValueError('Ideogram supports INT8 or BF16 weights only')
+        if options.get('snapback','off') not in ('on','off'):raise ValueError('Snapback must be on or off')
+        if type(options.get('steps'))!=int or options['steps']<1:raise ValueError('Positive Ideogram steps required')
+    if kind=='controlnet':
+        strength,start,end=(float(options.get(k,v)) for k,v in [('control_strength',1),('control_start',0),('control_end',1)])
+        if not (math.isfinite(strength) and strength>0 and 0<=start<end<=1):raise ValueError('Control strength must be positive and 0 <= start < end <= 1')
+        if options.get('ref_cache','off')!='off' or options.get('ref_tokens')=='pcrg' or options.get('audio','none') not in ('none','generate'):raise ValueError('Incompatible ControlNet options')
+    if kind=='dub' and options.get('audio')!='generate':raise ValueError('Dub generates audio')
+    if kind=='extend':
+        if options.get('audio') not in ('generate','none'):raise ValueError('Extend accepts generated audio or silence')
+        if options.get('audio')=='none' and options.get('anchor_audio'):raise ValueError('Audio anchor requires audio output')
+        anchor=options.get('anchor_frames',39)
+        if type(anchor)!=int or not 0<anchor<frames:raise ValueError('Opening frame count must be shorter than the output')
+        if any(type(options.get(k,False))!=bool for k in ('anchor_audio','soft_anchor')):raise ValueError('Invalid anchor switch')
+        if not options.get('soft_anchor'):
+            initial,stride=(39,51) if options.get('anchor_audio',False) else (5,17)
+            if anchor<initial or (anchor-initial)%stride:raise ValueError(f'Use {initial}+{stride}k opening frames or soft conditioning')
+        if options.get('anchor_audio') and not any(s.get('codec_type')=='audio' for s in sources[0]['info'].get('streams',[])):
+            raise ValueError('The opening video has no audio')
+    if options.get('spectral','off')!='off':
+        if 'spectral' not in TASKS[kind]['form']['fields'] or options['spectral'] not in ('on','speed') or options.get('window_frames'):
+            raise ValueError('Spectral Tracing requires a compatible single-stage H3 job')
+        if any(s not in ('lcm','euler','piflow','res_multistep','dpmpp_2m') for s in options.get('samplers') or [options.get('sampler','euler')]):
+            raise ValueError('Incompatible Spectral Tracing sampler')
+    if kind=='image' and len(images)>1:raise ValueError('Each image job accepts at most one reference')
     if set(options)-SCALARS-SPECIAL:raise ValueError('Unknown native option(s): '+', '.join(sorted(set(options)-SCALARS-SPECIAL)))
     if set(options)-MODE_OPTIONS.get(kind,VIDEO):raise ValueError('Options do not apply to '+kind+': '+', '.join(sorted(set(options)-MODE_OPTIONS.get(kind,VIDEO))))
     if options.get('sampler','euler') not in SAMPLERS:raise ValueError('Unsupported sampler')
@@ -212,25 +307,24 @@ def validate(kind,options,images,sources,voices,extras,frames):
 
 def requirements(kind,options,machine):
     known=machine.get('health',{}).get('checks',{}).get('tela',{}).get('detail','') if machine.get('health') else machine.get('engine_version','')
-    v=version(known);minimum=TASKS[kind].get('minimum')
+    v=version(known or machine.get('engine_version') or machine.get('tela'));minimum=TASKS[kind].get('minimum')
+    if options.get('spectral','off')!='off' or str(options.get('upscaler','')).startswith('seedvr2-7b'):minimum='0.5.25'
     if minimum and v!=(0,0,0) and v<version(minimum):raise ValueError(f'{kind} requires Tela >= {minimum}; update this machine first')
     if (options.get('sampler')=='res_2s' or 'res_2s' in options.get('samplers',[])) and v!=(0,0,0) and v<(0,5,19):raise ValueError('res_2s requires Tela >= 0.5.19')
 
 def model(name,machine):
     path=Path(name).expanduser()
     if path.is_file():return str(path.resolve())
-    roots=[Path(p) for p in machine.get('env',{}).get('TELA_MODELS','').split(os.pathsep) if p]
-    roots += [Path(machine.get('comfy_root',''))/'models',Path.home()/'.tela/models']
-    for root in roots:
-        for category in ('diffusion_models','checkpoints','loras','vae','text_encoders','refmods',''):
-            candidate=root/category/name
-            if candidate.is_file():return str(candidate.resolve())
+    if __package__:from .model_store import locate
+    else:from model_store import locate
+    found=locate(machine,name,('diffusion_models','checkpoints','loras','vae','text_encoders','refmods','model_patches','detection'))
+    if found:return str(found)
     raise ValueError('Missing model: '+name+'. Set an installed model path in task options or machine model_profiles.')
 
 def resolve_profile(config):
     kind=config['kind'];options=dict(config['options']);m=config['machine']
-    profile=TASKS[kind].get('profile');profiles=m.get('model_profiles',{})
-    for key,value in profiles.get(profile,{}).items():options.setdefault(key,value)
+    profile=TASKS[kind].get('profile')
+    for key,value in task_profile(m,profile).items():options.setdefault(key,value)
     if profile in MODEL_NAMES and 'checkpoint' not in options:
         for candidate in MODEL_NAMES[profile]:
             try:options['checkpoint']=model(candidate,m);break
@@ -249,12 +343,14 @@ def resolve_profile(config):
 
 def command(config,base,folder,resolve_models=True):
     kind=config['kind'];m=config['machine'];o=resolve_profile(config) if resolve_models else dict(config['options'])
-    def asset(key):return str(base/'blobs'/config['asset_map'][key]['blob'])
+    def asset(key):
+        if key==config.get('pose_map_id'):return str(folder/'pose-map.png')
+        return str(base/'blobs'/config['asset_map'][key]['blob'])
     ext=config['output_ext'];output=folder/('native.pending.'+ext)
     if kind=='refmod_build':
         from_model=m.get('env',{}).get('TELA_MODELS','').split(os.pathsep)[0]
         args=[m['tela'],'refmod']
-        if from_model:args+=['--models',from_model]
+        if from_model and not m.get('comfy_root'):args+=['--models',from_model]
         if m.get('model_policy'):
             vae=m['model_policy'].get('video_vae',VIDEO_INT8)
             if resolve_models:vae=model(vae,m)
@@ -277,15 +373,30 @@ def command(config,base,folder,resolve_models=True):
         return args,output
     if 'preset' in o:args += ['--preset',str(o['preset'])]
     elif not TASKS[kind].get('profile'):args += ['--preset',m['preset']]
-    if TASKS[kind].get('profile'):
+    if TASKS[kind].get('profile') and kind not in IDEO:
         # Reuse encoders/codecs, while discarding model-specific sampler/LoRA settings.
         preset=Path(m['preset'])
         if preset.is_file():
             for line in preset.read_text(encoding='utf-8-sig').splitlines():
                 if '=' in line and not line.lstrip().startswith('#'):
                     k,v=line.split('=',1)
+                    if kind in ('image','image_edit') and k.strip()!='text-encoder':continue
                     if k.strip() in ('text-encoder','video-vae','video-vae-decode','audio-vae') and k.strip().replace('-','_') not in o:args += ['--'+k.strip(),v.strip()]
-    args += ['--size',config['size'],'--frames',str(config['frames']),'--seed',str(config['seed']),'-o',str(output)]
+    if kind!='dub' and o.get('snapback')!='on':args+=['--size',config['size']]
+    if kind not in IDEO and kind!='dub':args+=['--frames',str(config['frames'])]
+    args+=['--seed',str(config['seed']),'-o',str(output)]
+    if kind in ('controlnet','extend','dub'):
+        source=asset(config['source']['id'])
+        if kind=='controlnet':
+            patch='minimax_h3_fun_controlnet_union_2.0_pruned_int8_convrot.safetensors'
+            if resolve_models:patch=model(patch,m)
+            spec=':'.join(str(float(o.get(k,v))) for k,v in [('control_strength',1),('control_start',0),('control_end',1)])
+            args+=['--controlnet',patch+':'+spec,'--control',source,'--window-frames','0']
+        elif kind=='extend':
+            suffix=('' if o.get('anchor_audio') else ':no-audio')+(':soft' if o.get('soft_anchor') else '')
+            args+=['--extend',source+':'+str(o.get('anchor_frames',39))+suffix]
+        else:args+=['--dub',source]
+    if o.get('spectral','off')!='off' and 'window_frames' not in o:args+=['--window-frames','0']
     if not o.get('shots'):args += ['--prompt','@'+str(folder/'prompt.txt')]
     skip=set()
     if kind=='keyframe_video':skip={o.get('first_frame_id'),o.get('last_frame_id')}
@@ -301,7 +412,7 @@ def command(config,base,folder,resolve_models=True):
     for key in sorted(SCALARS-{'preset','mask_feather'}):
         if key in o:
             value=o[key]
-            if key in ('checkpoint','text_encoder','video_vae','video_vae_decode','audio_vae','dwd_adapter') and resolve_models:value=model(str(value),m)
+            if key in ('checkpoint','text_encoder','vae','video_vae','video_vae_decode','audio_vae','dwd_adapter') and resolve_models:value=model(str(value),m)
             if key=='audio' and str(value).startswith('asset:'):value=asset(str(value)[6:])
             elif key=='audio' and value=='forced' and o.get('canvas_id'):value=asset(o['canvas_id'])
             args += ['--'+key.replace('_','-'),str(value)]
@@ -334,7 +445,7 @@ def verify(path,ext):
 def finish(config,folder,pending):
     ext=config['output_ext'];output=folder/('output.'+ext)
     verify(pending,ext)
-    if config.get('final_size')!=config.get('size') and ext in ('png','mp4') and config['kind']!='upscale':
+    if config.get('final_size')!=config.get('size') and ext in ('png','mp4') and config['kind'] not in ('upscale','dub') and config['options'].get('snapback')!='on':
         w,h=map(int,config['final_size'].split('x'));native=tuple(map(int,config['size'].split('x')))
         x=(native[0]-w)//2;y=(native[1]-h)//2
         args=['ffmpeg','-nostdin','-v','error','-y','-threads','1','-i',str(pending),'-filter_threads','1','-vf',f'crop={w}:{h}:{x}:{y}']
@@ -400,11 +511,23 @@ def main():
     from long_render import atomic_json
     parser=argparse.ArgumentParser();parser.add_argument('config',type=Path);parser.add_argument('base',type=Path);parser.add_argument('folder',type=Path)
     args=parser.parse_args();config=json.loads(args.config.read_text(encoding='utf-8'))
-    prepare_canvas(config,args.base,args.folder)
-    command_line,pending=command(config,args.base,args.folder)
-    if pending.exists():os.replace(pending,pending.with_name('uncommitted.'+str(os.getpid())+'.'+pending.name))
-    print(json.dumps(command_line,ensure_ascii=False),flush=True)
-    tracked_process(command_line,args.folder)
+    if config.get('comfy'):
+        from comfy_job import run
+        pending=run(config,args.base,args.folder)
+        config['final_size']=config['size']  # Workflow already scaled the video.
+    else:
+        if config.get('pose_map_id'):
+            machine=config['machine']
+            frame=args.base/'blobs'/config['asset_map'][config['pose_map_id']]['blob']
+            model_path=Path(model('vitpose-l-wholebody.onnx',machine))
+            if not model_path.is_file():raise ValueError('Missing pose detector: '+str(model_path))
+            tracked_process([machine['vlm_python'],str(Path(__file__).with_name('pose_map.py')),
+                             str(frame),str(model_path),str(args.folder/'pose-map.png')],args.folder)
+        prepare_canvas(config,args.base,args.folder)
+        command_line,pending=command(config,args.base,args.folder)
+        if pending.exists():os.replace(pending,pending.with_name('uncommitted.'+str(os.getpid())+'.'+pending.name))
+        print(json.dumps(command_line,ensure_ascii=False),flush=True)
+        tracked_process(command_line,args.folder)
     output=finish(config,args.folder,pending)
     with output.open('rb') as stream:checksum=hashlib.file_digest(stream,'sha256').hexdigest()
     atomic_json(args.folder/'native-state.json',{'sha256':checksum,'bytes':output.stat().st_size})

@@ -9,6 +9,8 @@ from batch_render import IMAGES, VIDEOS, AUDIOS
 
 FILE_FIELDS = {
     'images':'Image path or ordered list; ref_char for swap/character_prompt, otherwise ref_pics',
+    'secondary_images':'Ordered extra references for image_edit or ideogram_edit',
+    'control_image':'One ControlNet guide image, mutually exclusive with a source video',
     'videos':'Video path or ordered list; sources, or the inpainting canvas',
     'audio':'Audio path or ordered list; sources for lip, otherwise voices',
     'first_frames':'First-frame image path or ordered list',
@@ -56,7 +58,7 @@ def import_files(hub, request):
     form=task['form'];roles=form['roles'];fields=form['fields']
     options=result.setdefault('options',{})
     if not isinstance(options,dict):raise ValueError('options must be an object')
-    for field in ('images','sources','voices'):
+    for field in ('images','secondary_images','sources','voices'):
         if field in result and (not isinstance(result[field],list) or any(not isinstance(x,str) for x in result[field])):
             raise ValueError(field+' must be an array of asset IDs; use files for paths')
     task_only=result.pop('task_only',False)
@@ -68,7 +70,14 @@ def import_files(hub, request):
     for name,value in files.items():
         paths=path_list(value,name)
         if not paths:continue
-        if name in ('images','videos','audio'):
+        if name=='secondary_images':
+            if 'secondary' not in roles:raise ValueError('Use image_edit or ideogram_edit for secondary references')
+            destination=('secondary_images',None);category='ref_pics'
+        elif name=='control_image':
+            if kind!='controlnet' or len(paths)!=1 or result.get('sources') or files.get('videos'):
+                raise ValueError('Choose one ControlNet guide image or one source video')
+            destination=('sources',None);category='ref_pics'
+        elif name in ('images','videos','audio'):
             role={'images':'image','videos':'source','audio':'source' if kind=='lip' else 'voice'}[name]
             if name=='videos' and 'canvas' in fields and role not in roles:
                 destination=('options','canvas_id');category=None

@@ -23,7 +23,17 @@ class Dispatcher:
         threading.Thread(target=self.loop, name='hub-dispatch', daemon=True).start()
 
     def loop(self):
+        from .story_flow import step
         while not self.stop.is_set():
+            try:
+                step(self.hub)
+            except Exception:
+                logging.exception('Story reconciliation failed')
+            try:
+                from .pose_alignment import step as align_poses
+                align_poses(self.hub)
+            except Exception:
+                logging.exception('Pose alignment reconciliation failed')
             for machine in self.hub.machines():
                 key = machine['id']
                 if key not in self.threads or not self.threads[key].is_alive():
@@ -111,6 +121,7 @@ class Dispatcher:
                 asset=self.hub.import_refmod(job['id'],snapshot=snapshot)
                 snapshot['refmod_asset_id']=asset['id']
             if snapshot.get('activation'):
+                cleanup=None
                 with self.hub.db(True) as db:
                     receipt='activation:'+job['id']
                     if not db.execute('SELECT 1 FROM settings WHERE key=?',(receipt,)).fetchone():
@@ -118,6 +129,11 @@ class Dispatcher:
                         if activation.get('tela') or activation.get('model_profiles'):
                             row=db.execute('SELECT config FROM machines WHERE id=?',(config['machine']['id'],)).fetchone()
                             machine=json.loads(row['config'])
+                            if config['kind']=='update_tela' and activation.get('tela') and activation.get('engine_home'):
+                                cleanup=dict(action='prune_releases',active=activation,previous=machine.get('tela'),
+                                    protected=[r[0] for r in db.execute('''SELECT json_extract(config,'$.machine.tela')
+                                        FROM jobs WHERE status NOT IN ('failed','succeeded','cancelled')
+                                        UNION SELECT json_extract(config,'$.tela') FROM machines''')])
                             machine.update({k:v for k,v in activation.items() if k in ('tela','engine_home','engine_version','release','model_profiles','env')})
                             if activation.get('tela'):
                                 db.execute('UPDATE machines SET config=?,health=NULL,checked=NULL WHERE id=?',(json.dumps(machine),machine['id']))
@@ -125,20 +141,23 @@ class Dispatcher:
                         if activation.get('restart_hub'):
                             db.execute('INSERT OR REPLACE INTO settings VALUES(?,?)',('restart_requested','1'))
                         db.execute('INSERT INTO settings VALUES(?,?)',(receipt,json.dumps(activation)))
-            if snapshot.get('prompts'):
-                # A committed receipt prevents reapplying a successful VLM result
-                # after a crash between applying descriptions and job completion.
-                with self.hub.db(True) as db:
-                    receipt = 'prompts:' + job['id']
-                    if not db.execute('SELECT 1 FROM settings WHERE key=?', (receipt,)).fetchone():
-                        conflicts = []
-                        for item in snapshot['prompts']:
-                            if not self.hub.merge_prompt(db, item, config.get('missing_only', False)):
-                                conflicts.append(item)
-                        db.execute('INSERT INTO settings VALUES(?,?)', (receipt, json.dumps(conflicts)))
-                    else:
-                        conflicts = json.loads(db.execute('SELECT value FROM settings WHERE key=?', (receipt,)).fetchone()[0])
-                    snapshot['prompt_conflicts'] = conflicts
+                if cleanup:
+                    try:snapshot['pruned_releases']=transport.rpc(cleanup)
+                    except Exception:logging.exception('Engine updated, but could not prune old installations')
+        if status in END and snapshot.get('prompts'):
+            # A committed receipt prevents reapplying a successful VLM result
+            # after a crash between applying descriptions and job completion.
+            with self.hub.db(True) as db:
+                receipt = 'prompts:' + job['id']
+                if not db.execute('SELECT 1 FROM settings WHERE key=?', (receipt,)).fetchone():
+                    conflicts = []
+                    for item in snapshot['prompts']:
+                        if not self.hub.merge_prompt(db, item, config.get('missing_only', False)):
+                            conflicts.append(item)
+                    db.execute('INSERT INTO settings VALUES(?,?)', (receipt, json.dumps(conflicts)))
+                else:
+                    conflicts = json.loads(db.execute('SELECT value FROM settings WHERE key=?', (receipt,)).fetchone()[0])
+                snapshot['prompt_conflicts'] = conflicts
         if status == 'missing':
             status = 'starting'
         self.hub.update_job(job['id'], status, snapshot, snapshot.get('error'))
@@ -167,6 +186,8 @@ class Dispatcher:
                         files.update(snapshot.get('files',{}))
                         for name,meta in files.items():
                             path=result_path(self.hub.data,job['id'],name)
+                            if not path.exists() and (job.get('remote') or {}).get('recycled',{}).get(name)==meta:
+                                continue
                             if not verified(path,meta):
                                 if path.exists():raise ValueError('Local artifact changed after collection; preserving both copies: '+name)
                                 if snapshot['status']=='missing':raise ValueError('Final artifact is missing; cleanup refused')

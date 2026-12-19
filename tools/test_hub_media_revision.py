@@ -41,17 +41,23 @@ class MediaRevisionTests(unittest.TestCase):
  def test_sulphur_policy_overrides_stale_model_and_vae_quantization(self):
   m=self.h.machine('local');m['model_policy']={'checkpoint':native_job.SULPHUR,'video_vae':native_job.VIDEO_INT8}
   explicit={'checkpoint':'old-nvfp4','video_vae':'old-int8','video_vae_decode':'old-int8','quant':{'vae-video-enc':'int8','vae-video-dec':'int8'},'lora':['lightx2v_turbo_fusion.safetensors:1:fold']}
-  for kind in ('keyframe_video','reference_video','talking_video','image','pi_video','facefix','multi_reference'):
+  for kind in ('keyframe_video','reference_video','talking_video','pi_video','facefix','multi_reference'):
    o=native_job.merged_options(kind,m,explicit)
    self.assertEqual(native_job.SULPHUR,o['checkpoint']);self.assertEqual(native_job.VIDEO_INT8,o['video_vae']);self.assertEqual(o['video_vae'],o['video_vae_decode'])
    self.assertEqual({'vae-video-enc':'int8','vae-video-dec':'int8'},o['quant']);self.assertEqual(['none'],o['lora'])
-   if kind=='image':self.assertEqual('none',o['image_vae'])
+  m['model_profiles']={'image':dict(checkpoint=native_job.SULPHUR,steps=8,shift='12/3')}
+  for kind in ('image','image_edit'):
+   o=native_job.merged_options(kind,m,{})
+   self.assertEqual(native_job.MODEL_NAMES['image'][0],o['checkpoint'])
+   self.assertEqual('auto',o['image_vae'])
+   self.assertNotIn('steps',o)
+   self.assertEqual(o,native_job.resolve_profile(dict(kind=kind,machine=m,options=o)))
   o=native_job.apply_model_policy('viggle_swap',m,explicit);self.assertEqual('old-nvfp4',o['checkpoint']);self.assertEqual(native_job.VIDEO_INT8,o['video_vae_decode'])
   o=native_job.apply_model_policy('anyflow_video',m,{'lora':['anyflow:1:branch']});self.assertEqual(['anyflow:1:branch'],o['lora'])
  def test_model_installer_does_not_reinstall_low_precision_h3_under_policy(self):
   m=self.h.machine('local');m['model_policy']={'checkpoint':native_job.SULPHUR}
   with patch('tela_hub.model_store.blackwell',return_value=True):specs=model_store.specifications(m)
-  ids={x['id'] for x in specs};self.assertTrue({'sulphur','sam3','video_vae'}<=ids);self.assertFalse({'fl2va','ref2va_base','pi_base','video_vae_decode','image'}&ids)
+  ids={x['id'] for x in specs};self.assertTrue({'sulphur','sam3','video_vae','image','image_vae'}<=ids);self.assertFalse({'fl2va','ref2va_base','pi_base','video_vae_decode'}&ids)
   self.assertEqual(native_job.VIDEO_INT8,next(x for x in specs if x['id']=='video_vae')['name'])
   plain=dict(m);plain.pop('model_policy');self.assertNotIn('sulphur',{x['id'] for x in model_store.specifications(plain)})
   self.assertEqual(64,len(next(x for x in specs if x['id']=='sam3')['sha256']))

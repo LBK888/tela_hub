@@ -154,6 +154,33 @@ class HubTests(unittest.TestCase):
         self.assertEqual('hello\n', self.h.logs(j['id'])['text'])
         self.assertEqual('', self.h.logs(j['id'], 6)['text'])
 
+    def test_failed_prompt_batch_imports_committed_results_once(self):
+        b=self.plan(kind='motion_prompt');self.h.enqueue(b['id']);j=self.h.claim('local')
+        response=dict(status='failed',files={},log='',error='1/2 images failed',
+                      prompts=[dict(id=self.image,revision=1,description='Valid partial result',scene='Valid scene')])
+        with patch('tela_hub.dispatch.Transport') as transport:
+            transport.return_value.rpc.side_effect=lambda *a:dict(response)
+            Dispatcher(self.h).tick(j)
+            Dispatcher(self.h).tick(self.h.job(j['id']))
+        self.assertEqual('failed',self.h.job(j['id'])['status'])
+        self.assertEqual('Valid partial result',self.h.asset(self.image)['description'])
+        self.assertEqual(2,self.h.asset(self.image)['revision'])
+
+    def test_agent_collects_only_completed_image_receipts(self):
+        folder=Path(self.temp.name)/'worker'
+        stage=folder/'vlm/ref_pics'
+        stage.mkdir(parents=True)
+        config=dict(kind='motion_prompt',images=[dict(id='ok',name='ok.png',revision=2),
+                                                dict(id='bad',name='bad.png',revision=1)])
+        for name in ('ok.png','bad.png'):
+            (stage/(name+'.description.txt')).write_text('Character',encoding='utf-8')
+        (stage/'ok.png.scene.txt').write_text('Scene',encoding='utf-8')
+        self.assertEqual([],agent.prompt_results(folder,config,partial=True))
+        agent.atomic(folder/'vlm/.vlm-prompts/completed.json',dict(images=['ok.png']))
+        result=agent.prompt_results(folder,config,partial=True)
+        self.assertEqual(['ok'],[r['id'] for r in result])
+        self.assertEqual(2,result[0]['revision'])
+
     def test_terminal_log_backlog_is_drained_before_slot_release(self):
         b=self.plan();self.h.enqueue(b['id']);j=self.h.claim('local')
         snapshot=dict(status='failed',log=base64.b64encode(b'part').decode(),offset=4,log_bytes=8)

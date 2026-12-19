@@ -383,3 +383,84 @@ By default, successful prompts update unchanged drafts automatically. Wait for c
 Use the original draft ID throughout. For motion, swap or lip without existing image descriptions, use `batches plan --visual-draft` (`visual_draft: true`) to prepare a generic starting draft. `batches enhance` returns a separate VLM queue group. Both commands accept repeated `--job` to limit the operation to draft items. Omit it for all eligible items. An optional `--brief` or UTF-8 `--brief-file` supplies story direction. The VLM machine defaults to the render machine. Pick a route ID from `catalog.tasks[KIND].story_routes`. For example, choose `drama15`, `comedy18`, `pov20` or `scene` for reference video.
 
 API operations are `batches.enhance` and `batches.apply_enhancements`. Both accept `id` and optional `ids` (draft job IDs). The former also accepts `machine`, `route` and `brief`. Inspect `jobs[].enhancement` on the original draft for status, worker group, stale flag, observations, story and per-shot prompts in `result`. On partial failure select only items with valid proposals. Applying a selection is atomic and preserves seeds, shots and resource settings. Rendering requires a separate enqueue.
+
+Use `tela-hub batches enhance DRAFT_ID --auto-enqueue` or `auto_enqueue: true` with automatic application for the entire draft. Queuing requires every suggestion to be applied to the expected revision.
+
+## Pose batches and LoRAs
+
+Use batches.align_pose with the Motion batch id and revisions mapping selected job IDs to current revisions. Methods are ideogram (ViTPose), outline, controlnet and h3. Enable enhance and auto_enqueue for the full chain. Both default to false. Inspect machines.loras with the machine id and pass compatible files as options.lora, e.g. `["example.safetensors:0.6:fold"]`.
+
+## Read and add library content
+
+Use `capabilities.asset_categories` for accepted extensions. Categories are
+`ref_char` (characters), `ref_pics` (people/scenes), `ref_vids` (motion),
+`ref_voice` (speech), `ref_masks` and `ref_mods` (RefMod weights).
+Search by name, ID, description, scene, tag or collection. Read an asset before
+reusing its ID. The original media is available through `assets.read` at
+`media_path` relative to the active Hub loopback URL. Use a new local output
+path for a checksum-verified copy. Never modify the internal blob store.
+
+~~~text
+tela-hub assets list --category ref_pics --search portrait --limit 20
+tela-hub assets read ASSET_ID --output review.png
+tela-hub assets add portrait.png --category ref_pics --description-file portrait.txt --scene "Window light"
+tela-hub assets usage ASSET_ID
+tela-hub batches plan --kind image_edit --machine local --image-id PRIMARY_ID --secondary-id STYLE_ID --prompt-file edit.txt
+~~~
+
+`assets add` and `assets import` both use `assets.import`. Supply an absolute
+Hub-host path in API JSON. Initial `description` and `scene` override sidecar
+text on new imports. Identical content in a category reuses its ID and preserves
+existing text. Use `assets edit` with a fresh revision to change it. Use
+`--source-id` for motion videos or Lip audio and `--voice-id` for voice references.
+Use `jobs import-result` to add an existing output directly to the library.
+
+## Studio commands for agents
+
+Use `capabilities` to discover Service operations and `catalog` for task roles,
+`lora_modes`, `spectral_modes`, `pose_methods` and `upscalers`. An empty LoRA
+list in a task definition means the Hub UI offers no LoRA for that task.
+Use `call OP --file request.json` for other operations including `batches.bulk`,
+`stories.start`, `comfy.templates` and `comfy.check`.
+
+- Inspect `machines h3-models MACHINE`, `machines loras MACHINE` and
+  `models check --machine MACHINE`. Use the returned worker path for
+  `--lora "PATH:0.6:fold"`. Confirm architecture compatibility. For a move,
+  `machines set-comfy-root MACHINE --path WORKER_DIRECTORY` sets the folder
+  containing models. Use `--clear` for Tela only. Changing this setting requires
+  an idle machine and affects new plans. Check Tela first, then read-only ComfyUI.
+  Exclude installed models and review conflicts. Preview desired downloads
+  with repeated `--model ID` before `maintenance enqueue PREVIEW_ID`.
+- Use `image` for zero or one reference per output. Multiple `--image` values
+  produce separate jobs. For `image_edit` or `ideogram_edit` supply one
+  `--image`, then ordered `--secondary-image` paths and `--image-count N`.
+  Use `ideogram` for text only. ControlNet accepts one `--control-image` or
+  `--video` as guide, plus optional `--image` references. Use `dub` and
+  `extend` with `--video`. Use `--spectral on` only on compatible tasks and
+  `--upscaler seedvr2-7b:x2` for the separate Upscale task.
+- `batches align-pose BATCH --job ID:REVISION --method ideogram` schedules
+  alignment immediately. Repeat `--job` or use `--all` or `--failed`.
+  Add `--enhance` to enhance and apply prompts. Add `--auto-enqueue` only
+  for explicitly requested automatic rendering. Inspect the original
+  `batches get BATCH` for each job's `pose_alignment.status`, `phase`,
+  `guide_id` and `skeleton_failed`. Consider `--method outline` for failed
+  skeleton detection. Review the original, guide and aligned images before
+  manual enqueue. `jobs pose-image JOB --revision REV --choice original`
+  immediately restores the original on a draft. Use the new revision with
+  `--choice aligned` to reapply. Switching stops pending pose automation.
+- `jobs regenerate JOB` makes an editable draft with a new seed by default.
+  Review and edit the new draft before dispatch. Use `--same-seed` to preserve
+  the seed. `batches enhance BATCH --auto-enqueue` requires the entire draft.
+
+~~~text
+tela-hub machines loras local
+tela-hub machines h3-models local
+tela-hub models check --machine local
+tela-hub batches plan --machine local --kind ideogram_edit --image base.png --secondary-image style.png --image-count 2 --prompt-file edit.txt
+tela-hub batches plan --machine local --kind controlnet --control-image guide.png --image person.png --control-strength 0.8 --prompt-file motion.txt
+tela-hub batches plan --machine local --kind extend --video start.mp4 --anchor-frames 39 --seconds 8 --prompt-file continuation.txt
+tela-hub batches plan --machine local --kind upscale --video clip.mp4 --upscaler seedvr2-7b:x2
+tela-hub batches align-pose BATCH_ID --job JOB_ID:3 --method outline --enhance
+tela-hub jobs pose-image JOB_ID --revision 5 --choice original
+tela-hub jobs regenerate COMPLETED_JOB_ID
+~~~

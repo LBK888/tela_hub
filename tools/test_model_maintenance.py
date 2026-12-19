@@ -103,6 +103,42 @@ class RevisionTests(unittest.TestCase):
         args,_=native_job.command(job,self.folder,self.folder,False)
         self.assertEqual(str(self.folder/'blobs'/self.h.asset(self.f.source)['blob']),args[args.index('--audio')+1])
 
+    @patch('tela_hub.model_store.blackwell',return_value=False)
+    def test_read_only_shared_models(self, gpu):
+        tela=self.folder.resolve()/'primary'
+        comfy=self.folder.resolve()/'ComfyUI'
+        m=dict(self.h.machine('local'),comfy_root=str(comfy),env=dict(TELA_MODELS=str(tela),COMFYUI_MODELS='off'))
+        spec=dict(name='test_h3.safetensors',category='diffusion_models',repo='example')
+        header=json.dumps({'x.lora_A.weight':{'data_offsets':[0,1]}}).encode()
+        raw=struct.pack('<Q',len(header))+header+b'Z'
+        shared=comfy/'models'/'diffusion_models'/'nested'/spec['name']
+        with patch.dict(model_store.MODELS,fixture=spec):
+            def check():return model_store.inspect(m,['fixture'])['items'][0]
+            self.assertEqual(check()['status'],'download')
+            shared.parent.mkdir(parents=True)
+            shared.write_bytes(raw)
+            self.assertEqual(model_store.model_env(m)['COMFYUI_MODELS'],str(comfy/'models'))
+            self.assertEqual(check()['status'],'installed')
+            self.assertEqual(check()['location'],'ComfyUI')
+            self.assertEqual(native_job.model(spec['name'],m),str(shared))
+            self.assertIn(spec['name'],model_store.h3_models(m))
+            with patch.object(model_store,'publish') as publish:
+                model_store.install(m,['fixture'])
+                publish.assert_not_called()
+            self.assertEqual(list(shared.parent.iterdir()),[shared])
+            primary=tela/'diffusion_models'/spec['name']
+            primary.parent.mkdir(parents=True)
+            primary.write_bytes(raw)
+            self.assertEqual(check()['location'],'Tela')
+            self.assertEqual(native_job.model(spec['name'],m),str(primary))
+            primary.write_bytes(b'invalid')
+            self.assertEqual(check()['status'],'conflict')
+            for root in (tela,comfy/'models'):
+                (root/'loras').mkdir()
+                (root/'loras'/'same.safetensors').write_bytes(raw)
+            self.assertEqual([x['path'] for x in model_store.lora_models(m)],[str(tela/'loras'/'same.safetensors')])
+            self.assertEqual(model_store.model_env(dict(m,comfy_root=''))['COMFYUI_MODELS'],'off')
+
     def test_copy_resume_checksum_and_conflict_preserve_files(self):
         header=json.dumps({'x':{'dtype':'U8','shape':[1],'data_offsets':[0,1]}}).encode()
         raw=struct.pack('<Q',len(header))+header+b'Z'

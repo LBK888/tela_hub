@@ -10,7 +10,18 @@ TASKS = {
  'lip':task('Lip Sync（人物圖配長音訊，分段生成說話影片）',5,adapter='segments'),
  'multi_reference':task('Multi-Reference（融合多部影片、角色圖與聲音）',2,help='圖片、影片、聲音至少選一種；所選素材共同生成同一部影片，各類依勾選順序編號。',defaults={'audio':'generate'}),
  'native_long_video':task('Long Video（原生重疊視窗生成長影片）',3,defaults={'window_frames':141,'window_overlap':39,'window_blend':'average','window_rope':'local'}),
- 'image':task('H3 Image（文字或參考圖生成高解析度靜圖）',4,'png',defaults={'image_vae':'auto'},profile='image'),
+ 'image':task('H3 Image（文字或參考圖生成高解析度靜圖）',4,'png',defaults={'image_vae':'auto'},profile='image',batch='per_image'),
+ 'image_edit':task('H3 Image（多圖參考）',4,'png',defaults={'image_vae':'auto'},profile='image',help='主要圖片為 Picture 1，次要參考依勾選順序編號。所有圖片共同編輯，不做素材配對批次；可用不同 seed 生成多張候選圖。'),
+ 'ideogram':task('Ideogram 4.6 dev（文字生圖）',0,'png',profile='ideogram',minimum='0.5.25',megapixels_default=1.1,
+    help='無需參考圖。用引號標出畫面要出現的文字，並指定字型、配色和排版。'),
+ 'ideogram_edit':task('Ideogram 4.6 dev（多圖參考編輯）',0,'png',profile='ideogram',minimum='0.5.25',megapixels_default=1.1,
+    help='第一張為主圖，其餘依勾選順序編號。局部修改可開啟背景鎖定，全圖轉換或融合建議關閉。'),
+ 'controlnet':task('ControlNet（H3 結構控制影片）',0,minimum='0.5.25',defaults={'audio':'none'},
+    help='提供已處理的深度圖、骨架或 Canny 邊緣圖／影片。可另選外觀參考圖。起訖比例代表控制生效的採樣區間。'),
+ 'dub':task('Dub（保留影片重新配音）',0,minimum='0.5.25',defaults={'audio':'generate'},
+    help='沿用原片畫面、解析度和片長。描述要生成的音效或對白。'),
+ 'extend':task('Extend（影片續接）',0,minimum='0.5.25',defaults={'audio':'generate'},
+    help='指定開頭沿用的來源影格數。輸出長度包含開頭片段。硬鎖定時，含聲音用 39、90、141…幀，僅畫面用 5、22、39…幀。'),
  'reference_video':task('I2V + Audio（把參考圖變成有聲影片）',4,defaults={'audio':'generate'},batch='image_voice'),
  'talking_video':task('Talking Head（按完整對白生成說話影片）',5,help='生成對白請用 (S1) 與 <d>[語言]逐字對白</d>；指定音檔則鎖定該聲音。',defaults={'audio':'generate'},batch='image_voice'),
  'pi_video':task('pi-H3 DWD（用蒸餾模型直接解碼影片）',5,profile='pi',defaults={'sampler':'piflow','steps':4,'cfg':1,'shift':'12/3'}),
@@ -49,7 +60,13 @@ FORMS = {
  'motion_prompt':dict(fields=['cpu'],roles={'image':role('ref_pics','場景／人物圖（必選）',1)}),
  'multi_reference':dict(roles={'image':PICTURES,'source':VIDEOS,'voice':VOICES}),
  'native_long_video':dict(seconds=20,roles={'image':PICTURES,'source':VIDEOS,'voice':VOICES}),
- 'image':dict(fields=['resolution','seed','prompt','advanced'],roles={'image':PICTURES}),
+ 'image':dict(fields=['resolution','seed','prompt','advanced'],roles={'image':role('ref_pics,ref_char','圖片參考（每張各自生成，可不選）',0,10000)}),
+ 'image_edit':dict(fields=['resolution','seed','prompt','advanced','image_count'],roles={'image':role('ref_pics,ref_char','圖片參考（主要）',1,1),'secondary':role('ref_pics,ref_char','次要參考（可多選）',0,15)}),
+ 'ideogram':dict(fields=['resolution','seed','prompt','advanced','image_count'],roles={}),
+ 'ideogram_edit':dict(fields=['resolution','seed','prompt','advanced','image_count','snapback'],roles={'image':role('ref_pics,ref_char','圖片參考（主要）',1,1),'secondary':role('ref_pics,ref_char','次要參考（可多選）',0,15)}),
+ 'controlnet':dict(fields=['resolution','seed','duration','audio','prompt','advanced','controlnet'],roles={'source':role('ref_pics,ref_char,ref_vids','結構控制圖／影片（必選）',1,1),'image':PICTURES}),
+ 'dub':dict(fields=['seed','prompt','advanced'],roles={'source':role('ref_vids','配音影片（必選）',1,1)}),
+ 'extend':dict(fields=['resolution','seed','duration','prompt','advanced','extend'],roles={'source':role('ref_vids','續接影片（必選）',1,1)}),
  'reference_video':dict(roles={'image':role('ref_pics,ref_char','參考圖片（必選）',1),'voice':VOICES}),
  'talking_video':dict(roles={'image':PICTURES,'voice':VOICES}),
  'pi_video':dict(fields=['resolution','seed','duration','audio','prompt','advanced','keyframes'],roles={'voice':VOICES}),
@@ -78,6 +95,9 @@ TASKS['storyboard']['help']='逐鏡指定完整提示詞、長度與素材；共
 TASKS['keyframe_video']['help']='首幀與尾幀分別多選，依首幀 × 尾幀建立任務；只選一側時，每張各生成一部。可用同圖作循環。'
 TASKS['reference_video']['help']='一般圖片動畫，生成音訊適合環境音、動作音效或配樂；也可鎖定既有音檔。每張圖片 × 每個聲音分別生成。'
 TASKS['talking_video']['help']='人物說話影片：可生成文字對白，或鎖定既有音檔。生成對白可用 (S1) <d>[語言]逐字對白</d>；此格式為建議。'
+TASKS['image']['help']='不選圖片時使用文字生圖；多選圖片時，每張各自套用同一份 prompt，每項工作最多一張參考圖。'
+TASKS['motion']['pose_alignment_supported']=True
+for kind in ('image','image_edit'):TASKS[kind]['megapixels_default']=2.0
 for kind in ('reference_video','talking_video'):TASKS[kind]['audio_required']=True
 
 # Editable starting points, shared by UI and CLI. Tokens resolve per output,
@@ -88,7 +108,7 @@ TEMPLATES={
  'native_long_video':BASE+'A continuous shot with natural, gradual movement. Maintain the same identity, clothing, setting and lighting throughout. Avoid cuts, sudden pose changes and repeated motion loops. Natural ambience; no invented dialogue.',
  'image':BASE+'Create one detailed still image with consistent anatomy, deliberate composition and natural lighting. Preserve the reference identity and visual style.',
  'reference_video':BASE+'Animate the reference with subtle, coherent subject and camera movement. Preserve identity, clothing and setting. Generate natural ambience and synchronized action sounds. No invented dialogue or music.',
- 'talking_video':BASE+'A medium close-up of one speaker facing the camera. Natural expressions and small gestures; synchronize lips with the following exact dialogue. (S1) <d>[English] Hello, welcome to today\'s conversation.</d> Quiet room tone; no background music.',
+ 'talking_video':BASE+'A medium close-up of one person facing the camera. Natural expressions and small gestures. Speak only the supplied lines, once each, with synchronized lips during each phrase. Relax between phrases. Quiet room tone.',
  'pi_video':BASE+'A smooth, continuous shot with believable motion. Respect supplied first and last frames. Preserve identity, anatomy, composition and visual style. Natural ambience; no invented dialogue.',
  'keyframe_video':BASE+'Make a smooth, plausible transition from the supplied first frame to the supplied last frame. Follow the reference poses, camera framing and scene geometry. Keep identity and clothing consistent; avoid sudden cuts or morphing. Natural ambience; no invented dialogue.',
  'reference_cache':BASE+'A coherent scene based on the supplied references. Preserve subject identity, clothing and environment. Natural motion, stable anatomy and consistent lighting. No invented dialogue.',
@@ -101,6 +121,16 @@ TEMPLATES={
  'anyflow_video':BASE+'Animate the supplied references with clear, natural motion. Keep identity, clothing, anatomy and environment consistent. Smooth camera movement, natural ambience and no invented dialogue.',
 }
 for kind,text in TEMPLATES.items():TASKS[kind]['prompt_template']=text
+TASKS['image_edit']['prompt_templates']=[
+ {'id':'replace_person','label':'人物取代','label_en':'Replace person','prompt':'Replace the main person in <Picture 1> with the person from <Picture 2>. Preserve the identity, face, hair and clothing from <Picture 2>. Match the pose, camera angle, framing, lighting and background of <Picture 1>. Keep all other elements unchanged.'},
+ {'id':'place_in_scene','label':'人物融入場景','label_en':'Place person in scene','prompt':'Use <Picture 1> as the main scene. Place the person from <Picture 2> naturally in this scene. Preserve their face, hairstyle, body proportions and clothing. Match the perspective, scale, light direction, color temperature and contact shadows of <Picture 1>. Describe the intended position and action here.'},
+ {'id':'replace_object','label':'更換主照片物體','label_en':'Replace object','prompt':'In <Picture 1>, replace the specified object with the object from <Picture 2>. Describe the target object here. Preserve the reference object shape, material and details. Match the main image perspective, scale, lighting and contact shadows. Keep the rest of <Picture 1> unchanged.'},
+ {'id':'outfit','label':'更換衣物','label_en':'Change outfit','prompt':'Dress the person in <Picture 1> in the outfit shown in <Picture 2>. Preserve the face, hairstyle, body proportions, pose, camera angle and background of <Picture 1>. Fit the new clothing naturally with realistic folds, seams and lighting. Transfer clothing only, not the identity of the person in <Picture 2>.'},
+ {'id':'style','label':'風格轉換','label_en':'Transfer style','prompt':'Transfer the visual style, color palette, textures and rendering technique of <Picture 2> to <Picture 1>. Preserve the subjects, identities, pose, composition and scene geometry of <Picture 1>. Use <Picture 2> for style only.'},
+ {'id':'fusion','label':'多人物融合','label_en':'Combine people','prompt':'Create one coherent image using <Picture 1> as the main composition and setting. Include the people from the additional references, preserving each person distinct identity, face, hairstyle and clothing. Specify which person goes where. Match scale, perspective, lighting and shadows; avoid blending identities or adding duplicate people.'},
+]
+TASKS['image_edit']['prompt_template']=TASKS['image_edit']['prompt_templates'][0]['prompt']
+TASKS['image_edit']['prompt_guide']='https://github.com/MiniMax-AI/MiniMax-H3-Image#prompting-tips'
 for kind in ('reference_video','talking_video'):
     TASKS[kind]['prompt_template_locked']=BASE+('One speaker facing the camera. Synchronize mouth movements exactly with the supplied audio; preserve its words, timing and delivery. Natural expressions and small gestures. No added dialogue or music.' if kind=='talking_video' else 'Animate the reference in time with the supplied soundtrack. Preserve identity, clothing and setting. If the subject speaks, synchronize lips to the existing words. Keep the provided audio unchanged; no additional dialogue.')
 TASKS['storyboard']['shots_template']=[
@@ -112,8 +142,26 @@ for kind in ('motion','swap','lip','character_prompt','motion_prompt'):
 for kind in ('reference_video','talking_video'):
     TASKS[kind]['form']['roles']={name:dict(value,max=10000) for name,value in TASKS[kind]['form']['roles'].items()}
 
+for kind in ('ideogram','ideogram_edit'):
+    TASKS[kind]['defaults']=dict(checkpoint='ideogram_4.6_int8_convrot.safetensors',
+        text_encoder='qwen3vl_8b_int8_convrot.safetensors',vae='flux2-vae.safetensors',steps=12)
+TASKS['ideogram_edit']['defaults']['snapback']='off'
+TASKS['ideogram']['prompt_template']='A minimalist editorial poster featuring the exact words "OPEN STUDIO" in bold black type, warm ivory paper, a cobalt blue geometric shape and generous margins.'
+TASKS['ideogram_edit']['prompt_templates']=[dict(t,prompt=t['prompt'].replace('<Picture 1>','the first image').replace('<Picture 2>','the second image')) for t in TASKS['image_edit']['prompt_templates']]
+TASKS['ideogram_edit']['prompt_templates'].insert(0,dict(id='lettering',label='替換海報文字',label_en='Replace poster lettering',
+    prompt='In the first image, replace only the headline with "OPEN STUDIO". Match the original font, ink texture, alignment and perspective. Preserve all other text and artwork.'))
+TASKS['ideogram_edit']['prompt_template']='Edit the first image. Preserve the composition and lighting. Describe the change here.'
+TASKS['ideogram_edit']['prompt_guide']='https://github.com/sfumato-ai/tela/blob/v0.5.25/skills/tela/models/ideogram-4.6.md'
+TASKS['controlnet']['prompt_template']='Follow the supplied structure precisely. Natural movement, consistent shapes, steady camera.'
+TASKS['dub']['prompt_template']='Foley sound only. Soft footsteps and rustling leaves, synchronized to visible movement. No music.'
+TASKS['extend']['prompt_template']='Continue the opening shot smoothly with the same subject, light and camera motion. Natural ambient sound only.'
+for kind in ('motion','swap','lip','image','image_edit','reference_video','multi_reference','keyframe_video','talking_video','flow_sampler','pi_video','anyflow_video','reference_cache','refmod_render'):
+    TASKS[kind]['form']['fields'].append('spectral')
+
 def supports_vram(kind):
     return kind in TASKS and TASKS[kind].get('adapter') not in ('vlm','maintenance') and kind!='refmod_build'
+
+LORA_TASKS=frozenset(['motion','swap','lip','image','image_edit','ideogram','ideogram_edit','multi_reference','reference_video','talking_video','controlnet','dub','extend','flow_sampler','keyframe_video','native_long_video','reference_cache','storyboard','inpaint','facefix','refmod_render'])
 
 def catalog():
     # Labels are bilingual for API/agent discovery; prompts and IDs remain opaque.
@@ -124,6 +172,10 @@ def catalog():
     from .story_skills import choices
     tasks=deepcopy(TASKS)
     for kind,task in tasks.items():
+        task['lora_modes']=(['fold'] if kind.startswith('ideogram') else ['fold','branch']) if kind in LORA_TASKS else []
+        if kind=='motion':task['pose_methods']=['ideogram','outline','controlnet','h3']
+        if kind=='upscale':task['upscalers']=['relayvsr','seedvr2','seedvr2-7b']
+        if 'spectral' in task.get('form',{}).get('fields',[]):task['spectral_modes']=['off','on','speed']
         task['story_routes']=choices(kind)
         task['vram_budget_supported']=supports_vram(kind)
         task['label_en']=english[task['label']]

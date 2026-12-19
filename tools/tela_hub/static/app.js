@@ -6,35 +6,72 @@ let labels = {};let taskCatalog={};let rawCatalog={};
 const states = {draft:'草稿',queued:'排隊中',starting:'準備素材',waiting:'等待 GPU',running:'生成中',comparing:'製作比較影片',collecting:'收集結果',succeeded:'已完成',failed:'失敗',cancelled:'已中斷',cancelling:'中斷中',orphaned:'等待程序確認'};
 const cats = {ref_char:'角色圖',ref_pics:'場景／人物圖',ref_vids:'動作影片',ref_voice:'說話音訊',ref_masks:'重繪遮罩',ref_mods:'RefMod 參考檔'};
 const vm = {token:'',state:{machines:[],batches:[],assets:{}},assets:[],page:'queue',category:'ref_pics',batch:null,job:null,
-  canvasSet:new Set(),maskSet:new Set(),resultPage:1,firstSet:new Set(),lastSet:new Set(),imageSet:new Set(),sourceSet:new Set(),assetSet:new Set(),kind:'motion',voiceSet:new Set(),lastLog:0,logs:'',busy:false};
+  canvasSet:new Set(),maskSet:new Set(),secondarySet:new Set(),resultPage:1,firstSet:new Set(),lastSet:new Set(),imageSet:new Set(),sourceSet:new Set(),assetSet:new Set(),kind:'motion',voiceSet:new Set(),lastLog:0,logs:'',busy:false};
 I18N.registerMap(states);I18N.registerMap(cats);
 function badge(status){return `<span class="badge ${esc(status)}">${esc(states[status]||status)}</span>`;}
-function error(e){const box=$('#error');box.hidden=false;box.textContent=e.message||String(e);const b=document.createElement('button');b.textContent=I18N.t('關閉');b.onclick=()=>box.hidden=true;box.append(b);}
+function error(e){if($('#dialog').open){let p=$('#modal-error');if(!p){p=document.createElement('p');p.id='modal-error';p.className='error-text';p.role='alert';$('#dialog-body').prepend(p);}p.textContent=e.message||String(e);p.scrollIntoView({block:'nearest'});return;}const box=$('#error');box.hidden=false;box.textContent=e.message||String(e);const b=document.createElement('button');b.textContent=I18N.t('關閉');b.onclick=()=>box.hidden=true;box.append(b);}
 async function api(op,args={}){const r=await fetch('/api/call',{method:'POST',headers:{'Content-Type':'application/json','X-Hub-Token':vm.token},body:JSON.stringify({op,args})});const d=await r.json();if(!r.ok||d.error)throw Error(d.error||r.statusText);return d.result;}
-async function busy(button,action){if(button){button.disabled=true;button.dataset.old=button.textContent;button.textContent=I18N.t('處理中…');}try{return await action();}catch(e){error(e);}finally{if(button){button.disabled=false;button.textContent=button.dataset.old;}}}
+async function restartHub(){
+ const bootstrap=await fetch('/api/bootstrap').then(r=>r.json());vm.token=bootstrap.token;
+ const before=await fetch('/api/health').then(r=>r.json());
+ await api('hub.restart_idle');
+ vm.busy=true;
+ $('#connection-text').textContent=I18N.t('Hub 重新啟動中…');
+ try{
+  for(let attempt=0;attempt<30;attempt++){
+   await new Promise(resolve=>setTimeout(resolve,500));
+   try{const next=await fetch('/api/health').then(r=>r.json());if(next.ok&&next.pid!==before.pid){location.reload();return;}}catch{}
+  }
+  throw Error(I18N.t('Hub 重啟尚未完成，請稍後重新載入頁面。'));
+ }finally{vm.busy=false;}
+}
+async function busy(button,action){
+ const disabled=button?.disabled,previousBusy=button?.getAttribute('aria-busy');
+ if(button){button.disabled=true;button.setAttribute('aria-busy','true');}
+ try{return await action();}catch(e){error(e);}
+ finally{if(button){button.disabled=disabled;if(previousBusy===null)button.removeAttribute('aria-busy');else button.setAttribute('aria-busy',previousBusy);}}
+}
 function title(text,sub,action=''){return `<div class="title-row"><div><h1>${text}</h1><p class="muted">${sub}</p></div>${action}</div>`;}
-function thumb(a,cl=''){return a.category==='ref_mods'?'<div class="audio-icon">RefMod</div>':a.category==='ref_voice'?I18N.t('<div class="audio-icon">音訊</div>'):`<img class="${cl}" loading="lazy" src="/media/thumb/${esc(a.id)}" alt="${esc(a.name)}">`;}
+function isVideo(a){return /\.(mp4|mov|mkv|webm|avi|m4v|ts)$/i.test(a.blob||a.name);}
+function thumb(a,cl=''){return a.category==='ref_mods'?'<div class="audio-icon">RefMod</div>':a.category==='ref_voice'?I18N.t('<div class="audio-icon">音訊</div>'):isVideo(a)?`<video class="rollover ${cl}" preload="none" playsinline loop poster="/media/thumb/${esc(a.id)}" src="/media/asset/${esc(a.id)}" aria-label="${esc(a.name)}"></video>`:`<img class="${cl}" loading="lazy" src="/media/thumb/${esc(a.id)}" alt="${esc(a.name)}">`;}
 function assetById(id){for(const files of taskFiles.values())if(files.has(id))return files.get(id);return vm.assets.find(a=>a.id===id);}
 function duration(a){const s=a.info?.streams?.find(s=>s.codec_type===(a.category==='ref_voice'?'audio':'video'));const n=Number(s?.duration||a.info?.format?.duration);return Number.isFinite(n)?I18N.tpl`${n.toFixed(1)} 秒`:'';}
 async function refresh(){vm.state=await api('state');$('#connection').classList.add('online');$('#connection-text').textContent=I18N.t('調度器執行中');$('#freshness').textContent=I18N.t('更新 ')+new Date().toLocaleTimeString(I18N.locale(),{hour12:false});const n=vm.state.batches.filter(b=>['queued','running','cancelling'].includes(b.status)).length;$('#nav-count').textContent=n||'';}
 async function loadAssets(){vm.assets=await api('assets.list');}
-function go(page){vm.page=page;$('#new-task').disabled=page==='compose';$$('nav a').forEach(a=>a.classList.toggle('active',a.hash==='#'+page));$('#breadcrumb').textContent=I18N.t('工作室 / ')+({queue:I18N.t('任務佇列'),compose:I18N.t('建立任務'),assets:I18N.t('素材與提示詞'),machines:I18N.t('機器設定')}[page]||I18N.t('任務明細'));}
-async function route(){const hash=location.hash.slice(1)||'queue';if(hash.startsWith('batch/')){go('queue');vm.batch=await api('batches.get',{id:hash.slice(6)});renderBatch();}else{vm.batch=null;vm.job=null;go(hash);if(hash==='compose'||hash==='assets')await loadAssets();render();}}
-function render(){if(vm.page==='compose')renderCompose();else if(vm.page==='assets')renderAssets();else if(vm.page==='machines')renderMachines();else renderQueue();}
+function go(page){if(vm.page==='compose'&&page!=='compose')saveComposePreferences();if(page==='compose'&&vm.page!=='compose')clearComposeSelection();vm.page=page;$('#new-task').disabled=page==='compose';$$('nav a').forEach(a=>a.classList.toggle('active',a.hash==='#'+page));$('#breadcrumb').textContent=I18N.t('工作室 / ')+({queue:I18N.t('任務佇列'),gallery:I18N.t('生成畫廊'),stories:I18N.t('故事庫'),compose:I18N.t('建立任務'),assets:I18N.t('素材與提示詞'),machines:I18N.t('機器設定')}[page]||I18N.t('任務明細'));}
+async function route(){const hash=location.hash.slice(1)||'queue';if(hash.startsWith('batch/')){go('queue');vm.batch=await api('batches.get',{id:hash.slice(6)});renderBatch();}else{vm.batch=null;vm.job=null;go(hash);if(['compose','assets','stories'].includes(hash))await loadAssets();if(['compose','stories'].includes(hash))vm.templates=await api('comfy.templates');render();}}
+function render(){if(vm.page==='gallery')openGallery().catch(error);else if(vm.page==='stories')openStories().catch(error);else if(vm.page==='compose')renderCompose();else if(vm.page==='assets')renderAssets();else if(vm.page==='machines')renderMachines();else renderQueue();}
 function renderQueue(){
- const batches=vm.state.batches, active=batches.filter(b=>['queued','running','cancelling'].includes(b.status));
+ const batches=filteredBatches(), active=batches.filter(b=>['queued','running','cancelling'].includes(b.status));
  const drafts=batches.filter(b=>b.status==='draft');const done=batches.filter(b=>['succeeded','failed','cancelled'].includes(b.status));
  const pageSize=12,totalPages=Math.max(1,Math.ceil(done.length/pageSize));vm.resultPage=Math.min(Math.max(1,vm.resultPage),totalPages);const history=done.sort((a,b)=>(b.completed_at??b.created)-(a.completed_at??a.created)||b.created-a.created).slice((vm.resultPage-1)*pageSize,vm.resultPage*pageSize);
  const pager=I18N.tpl`<div class="pagination" aria-label="最近結果分頁"><button data-action="result-page" data-page="${vm.resultPage-1}" ${vm.resultPage===1?'disabled':''}>上一頁</button>${Array.from({length:totalPages},(_,i)=>i+1).filter(n=>n===1||n===totalPages||Math.abs(n-vm.resultPage)<=2).map((n,i,items)=>`${i&&n-items[i-1]>1?'<span>…</span>':''}<button data-action="result-page" data-page="${n}" class="${n===vm.resultPage?'active':''}" ${n===vm.resultPage?'aria-current="page"':''}>${n}</button>`).join('')}<button data-action="result-page" data-page="${vm.resultPage+1}" ${vm.resultPage===totalPages?'disabled':''}>下一頁</button><small>第 ${vm.resultPage} / ${totalPages} 頁 · 共 ${done.length} 組</small></div>`;
- const lane=m=>{const b=active.find(b=>b.machine===m.id&&['running','cancelling'].includes(b.status));const waiting=active.filter(x=>x.machine===m.id&&x!==b).length;return I18N.tpl`<section class="panel"><div class="machine-line"><div><div class="machine-name">${esc(m.name)}</div><small>${m.transport==='local'?I18N.t('Windows 本機'):esc(m.address)}</small></div><span class="badge">${m.paused?I18N.t('已暫停派單'):b?I18N.t('執行中'):m.health?.ok?I18N.t('已連線'):I18N.t('待檢查')}</span></div><div class="machine-state">${b?`<a href="#batch/${b.id}"><strong>${esc(b.name)}</strong></a><small>${Object.entries(b.counts).map(([s,n])=>`${states[s]} ${n}`).join(' · ')}</small>`:I18N.tpl`<strong>${m.paused?I18N.t('目前不派送新影片'):I18N.t('目前沒有執行任務')}</strong><small>${waiting} 組等待派送</small>`}</div><div class="actions"><button data-action="machine-pause" data-id="${m.id}" data-paused="${m.paused}">${m.paused?I18N.t('恢復派單'):I18N.t('暫停後續派單')}</button><button data-action="machine-check" data-id="${m.id}">檢查連線</button></div></section>`;};
- const rows=list=>list.length?list.map(b=>I18N.tpl`<div class="batch-row"><div><a class="batch-name" href="#batch/${b.id}">${esc(b.name)}</a><small>${esc(labels[b.kind])} · ${esc(vm.state.machines.find(m=>m.id===b.machine)?.name||b.machine)}</small>${b.completed_at?I18N.tpl`<small>結束時間 ${esc(new Date(b.completed_at*1000).toLocaleString(I18N.locale()))}</small>`:''}</div><div>${badge(b.status)}${b.cleanup?.status==='pending'?`<small title="${esc(b.cleanup.error||I18N.t('清除 log 與中間檔，保留最終輸出'))}">${b.cleanup.error?I18N.t('等待清理重試'):I18N.t('清理中')}</small>`:''}</div><div class="numeric"><small>${Object.values(b.counts).reduce((a,b)=>a+b,0)} 部／項</small></div><div class="actions">${b.status==='draft'?I18N.tpl`<button data-action="enqueue" data-id="${b.id}">送入排程</button>`:''}${['draft','queued'].includes(b.status)?I18N.tpl`<button data-action="move" data-id="${b.id}" data-dir="-1" aria-label="上移 ${esc(b.name)}">↑</button><button data-action="move" data-id="${b.id}" data-dir="1" aria-label="下移 ${esc(b.name)}">↓</button>`:''}<button data-action="delete" data-id="${b.id}">${['running','cancelling'].includes(b.status)?I18N.t('中斷工作'):['succeeded','failed','cancelled'].includes(b.status)?I18N.t('清除紀錄'):I18N.t('移除')}</button></div></div>`).join(''):I18N.t('<div class="empty">目前沒有任務。選好圖片與來源，先建立草稿再送入排程。</div>');
- $('#main').innerHTML=title(I18N.t('任務佇列'),I18N.tpl`${active.length} 組執行或排隊 · ${drafts.length} 組草稿待確認`)+I18N.tpl`<div class="lanes">${vm.state.machines.map(lane).join('')}</div><section class="panel"><div class="section-head"><h2>待執行與執行中</h2><small>同一台機器逐組執行</small></div>${rows(active)}</section><section class="panel"><div class="section-head"><h2>草稿</h2><small>送出前可逐部修改最終 prompt</small></div>${rows(drafts)}</section><section class="panel"><div class="section-head"><h2>最近結果</h2><div class="actions"><small>${done.length} 組</small><button data-action="clear-completed" ${done.some(b=>b.status==='succeeded')?'':'disabled'}>清除已完成</button></div></div><p class="help">清除已完成只整理成功的工作；失敗／已中斷工作可逐組清除。清除紀錄、log 和中間檔，最終輸出保留在 results 資料夾。</p>${pager}<div id="recent-results">${rows(history)}</div>${pager}</section>`;
+ const lane=m=>{const active=vm.state.batches.filter(x=>['queued','running','cancelling'].includes(x.status));const b=active.find(b=>b.machine===m.id&&['running','cancelling'].includes(b.status));const waiting=active.filter(x=>x.machine===m.id&&x!==b).length;return I18N.tpl`<section class="panel"><div class="machine-line"><div><div class="machine-name">${esc(m.name)}</div><small>${m.transport==='local'?I18N.t('Windows 本機'):esc(m.address)}</small></div><span class="badge">${m.paused?I18N.t('已暫停派單'):b?I18N.t('執行中'):m.health?.ok?I18N.t('已連線'):I18N.t('待檢查')}</span></div><div class="machine-state">${b?`<a href="#batch/${b.id}"><strong>${esc(b.name)}</strong></a><small>${Object.entries(b.counts).map(([s,n])=>`${states[s]} ${n}`).join(' · ')}</small>${batchMeter(b)}`:I18N.tpl`<strong>${m.paused?I18N.t('目前不派送新影片'):I18N.t('目前沒有執行任務')}</strong><small>${waiting} 組等待派送</small>`}</div><div class="actions"><button data-action="machine-pause" data-id="${m.id}" data-paused="${m.paused}">${m.paused?I18N.t('恢復派單'):I18N.t('暫停後續派單')}</button><button data-action="machine-check" data-id="${m.id}">檢查連線</button></div></section>`;};
+ const rows=list=>list.length?list.map(b=>I18N.tpl`<div class="batch-row" data-group="${b.id}" draggable="${['draft','queued'].includes(b.status)}"><div><a class="batch-name" href="#batch/${b.id}">${esc(b.name)}</a><small>${esc(labels[b.kind])} · ${esc(vm.state.machines.find(m=>m.id===b.machine)?.name||b.machine)}</small>${b.completed_at?I18N.tpl`<small>結束時間 ${esc(new Date(b.completed_at*1000).toLocaleString(I18N.locale()))}</small>`:''}</div><div>${badge(b.status)}${b.cleanup?.status==='pending'?`<small title="${esc(b.cleanup.error||I18N.t('清除 log 與中間檔，保留最終輸出'))}">${b.cleanup.error?I18N.t('等待清理重試'):I18N.t('清理中')}</small>`:''}</div><div class="numeric">${batchMeter(b)}</div><div class="actions">${b.status==='draft'?I18N.tpl`<button data-action="enqueue" data-id="${b.id}">送入排程</button>`:''}${['draft','queued'].includes(b.status)?I18N.tpl`<button data-action="move" data-id="${b.id}" data-dir="-1" aria-label="上移 ${esc(b.name)}">↑</button><button data-action="move" data-id="${b.id}" data-dir="1" aria-label="下移 ${esc(b.name)}">↓</button>`:''}<button data-action="delete" data-id="${b.id}">${['running','cancelling'].includes(b.status)?I18N.t('中斷工作'):['succeeded','failed','cancelled'].includes(b.status)?I18N.t('清除紀錄'):I18N.t('移除')}</button></div></div>`).join(''):I18N.t('<div class="empty">目前沒有任務。選好圖片與來源，先建立草稿再送入排程。</div>');
+ $('#main').innerHTML=title(I18N.t('任務佇列'),I18N.tpl`${active.length} 組執行或排隊 · ${drafts.length} 組草稿待確認`)+I18N.tpl`${queueTools()}<div class="lanes">${vm.state.machines.map(lane).join('')}</div><section class="panel"><div class="section-head"><h2>待執行與執行中</h2><small>同一台機器逐組執行</small></div>${rows(active)}</section><section class="panel"><div class="section-head"><h2>草稿</h2><small>送出前可逐部修改最終 prompt</small></div>${rows(drafts)}</section><section class="panel"><div class="section-head"><h2>最近結果</h2><div class="actions"><small>${done.length} 組</small><button data-action="clear-completed" ${done.some(b=>b.status==='succeeded')?'':'disabled'}>清除已完成</button></div></div><p class="help">清除已完成只整理成功的工作；失敗／已中斷工作可逐組清除。清除紀錄、log 和中間檔，最終輸出保留在 results 資料夾。</p>${totalPages>1?pager:''}<div id="recent-results">${rows(history)}</div>${totalPages>1?pager:''}</section>`;
 }
 function machineOptions(selected){return vm.state.machines.map(m=>`<option value="${m.id}" ${selected===m.id?'selected':''}>${esc(m.name)}${m.paused?I18N.t('（已暫停）'):''}</option>`).join('');}
 
 function taskForm(){return taskCatalog[vm.kind]?.form||{fields:[],roles:{}};}
 function taskField(name){return taskForm().fields.includes(name);}
-function pickSet(which){return {image:vm.imageSet,source:vm.sourceSet,voice:vm.voiceSet,first:vm.firstSet,last:vm.lastSet,canvas:vm.canvasSet,mask:vm.maskSet}[which];}
+function pickSet(which){return {image:vm.imageSet,secondary:vm.secondarySet,source:vm.sourceSet,voice:vm.voiceSet,first:vm.firstSet,last:vm.lastSet,canvas:vm.canvasSet,mask:vm.maskSet}[which];}
+const composePreferences=new Map();
+function preferenceFields(){return $$('input[id],select[id],textarea[id]',$('#main')).filter(x=>x.type!=='file'&&!x.matches('[data-pick]')&&!['task-kind','task-name','native-prompt','native-shots','native-refmods'].includes(x.id));}
+function saveComposePreferences(){
+ if(vm.page!=='compose'||!$('#task-kind'))return;
+ const values=Object.fromEntries(preferenceFields().map(x=>[x.id,{value:x.value,checked:x.checked}]));
+ composePreferences.set(vm.kind,values);
+ try{localStorage.setItem('telaHub.compose.'+vm.kind,JSON.stringify(values));}catch{}
+}
+function restoreComposePreferences(){
+ let values=composePreferences.get(vm.kind);
+ if(!values)try{values=JSON.parse(localStorage.getItem('telaHub.compose.'+vm.kind)||'{}');}catch{values={};}
+ for(const x of preferenceFields())if(values?.[x.id]){x.value=values[x.id].value;if(x.type==='checkbox')x.checked=values[x.id].checked;}
+ if($('#seed-mode'))$('#task-seed').disabled=$('#seed-mode').value!=='fixed';
+}
+function clearComposeSelection(){resetTaskFiles();for(const key of ['imageSet','secondarySet','sourceSet','voiceSet','firstSet','lastSet','canvasSet','maskSet'])vm[key].clear();}
+document.addEventListener('input',()=>saveComposePreferences());
+document.addEventListener('change',e=>{if(e.target.id!=='task-kind'&&vm.page==='compose')saveComposePreferences();});
 const oneOffKinds=['facefix','inpaint','upscale'];
 const taskFiles=new Map();
 const fileExtensions={image:'.png,.jpg,.jpeg,.webp,.bmp,.tif,.tiff',source:'.mp4,.mov,.mkv,.webm,.avi,.m4v,.ts',voice:'.wav,.mp3,.flac,.m4a,.aac,.ogg,.opus,.aiff'};
@@ -92,6 +129,7 @@ async function addTaskFiles(role,files){
   vm.uploading=false;plan.disabled=false;status.textContent='';
   if(zone.isConnected){
    $('.selection',zone.closest('.panel')).innerHTML=picks(categories,role);
+   filterPicker($('.pick-search',zone.closest('.panel')));
    if(['source','canvas'].includes(role)){updateCanvasControls();updateVoiceControls();}
    updatePairCount();
   }
@@ -124,6 +162,28 @@ document.addEventListener('change',e=>{
  busy(null,()=>addTaskFiles(input.dataset.taskFiles,files));
 });
 
+function filterPicker(input){
+ if(!input)return;
+ const panel=input.parentElement,terms=input.value.toLowerCase().trim().split(/\s+/);
+ let matches=0;
+ for(const item of $$('.pick,option',panel)){
+  const checkbox=$('[data-pick]',item),a=assetById(checkbox?.value||item.value);
+  const text=[a?.name,a?.description,a?.scene,a?.notes?.tags,a?.notes?.collection,item.textContent].join(' ').toLowerCase();
+  item.hidden=!terms.every(term=>text.includes(term));
+  if(!item.hidden)matches++;
+  else $$('video,audio',item).forEach(x=>x.pause());
+ }
+ $('.no-match',panel).hidden=matches>0||!$('.pick,option',panel);
+}
+function initPickerSearch(){
+ for(const panel of $$('[data-role],.field:has(#native-refmods)',$('#main'))){
+  const list=$('.selection,#native-refmods',panel);
+  if(!list)continue;
+  const name=$('h2,label',panel).textContent;
+  list.insertAdjacentHTML('beforebegin',`<input type="search" class="pick-search" aria-label="${esc(name)} · ${tr('搜尋素材','Search assets')}" placeholder="${tr('搜尋檔名、標記或描述','Search names, tags or descriptions')}"><small class="no-match" hidden>${tr('找不到符合的素材','No matching assets')}</small>`);
+ }
+}
+document.addEventListener('input',e=>{if(e.target.matches('.pick-search'))filterPicker(e.target);});
 function picks(category,which){
  const set=pickSet(which),frame=['first','last'].includes(which);
  return pickAssets(category,which).map(a=>`<article class="pick">
@@ -140,36 +200,101 @@ function renderCompose(){
  const machine=$('#task-machine')?.value||vm.composeMachine||'local';vm.composeMachine=machine;
  const form=taskForm(),kind=vm.kind,vlm=kind.endsWith('_prompt'),native=taskCatalog[kind]?.adapter!=='segments'&&!vlm;
  const ratios=[['9:16',I18N.t('9:16 · Portrait 直式')],['16:9',I18N.t('16:9 · Landscape 橫式')],['1:1',I18N.t('1:1 · 正方形')],['3:4',I18N.t('3:4 · 直式')],['4:3',I18N.t('4:3 · 橫式')],['2:3',I18N.t('2:3 · 直式')],['3:2',I18N.t('3:2 · 橫式')],['21:9',I18N.t('21:9 · 超寬')],['original',I18N.t('沿用原始素材比例')]];
- const resolution=taskField('resolution')?I18N.tpl`<div class="form-grid"><div class="field"><label for="task-mp">輸出像素上限（MP）</label><input id="task-mp" type="number" min="0.1" max="32" step="0.1" value="1.2" list="mp-options"><datalist id="mp-options">${[0.3,0.5,0.8,1,1.2,1.5,2,3,4,8].map(n=>`<option value="${n}">`).join('')}</datalist></div><div class="field"><label for="task-aspect">長寬比</label><select id="task-aspect">${ratios.map(([v,t])=>`<option value="${v}">${t}</option>`).join('')}</select></div></div><p class="help">保持所選比例，以裁切處理、不拉伸；Canvas 與遮罩使用相同變換。實際尺寸會列在草稿。</p>`:'';
+ const resolution=taskField('resolution')?I18N.tpl`<div class="form-grid"><div class="field"><label for="task-mp">輸出像素上限（MP）</label><input id="task-mp" type="number" min="0.1" max="32" step="0.1" value="${taskCatalog[kind]?.megapixels_default||1.2}" list="mp-options"><datalist id="mp-options">${[0.3,0.5,0.8,1,1.2,1.5,2,3,4,8].map(n=>`<option value="${n}">`).join('')}</datalist></div><div class="field"><label for="task-aspect">長寬比</label><select id="task-aspect">${ratios.map(([v,t])=>`<option value="${v}">${t}</option>`).join('')}</select></div></div><p class="help">保持所選比例，以裁切處理、不拉伸；Canvas 與遮罩使用相同變換。實際尺寸會列在草稿。</p>`:'';
  const segments=taskField('segments')?I18N.tpl`<div class="form-grid"><div class="field"><label for="task-overlap">多段重疊秒數</label><input id="task-overlap" type="number" min="0" max="10" step="0.5" value="3"></div><div class="field"><label for="task-chunk">每段主體長度（秒）</label><input id="task-chunk" type="number" min="1" max="60" value="10"></div></div><p class="help">重疊提供前後上下文，拼接時裁掉，不會延長成片。</p>`:'';
  const seed=taskField('seed')?I18N.tpl`<div class="form-grid"><div class="field"><label for="seed-mode">每項輸出的 seed</label><select id="seed-mode"><option value="random">隨機（預設）</option><option value="fixed">固定</option></select></div><div class="field"><label for="task-seed">固定 seed</label><input id="task-seed" type="number" min="0" max="4294967295" value="42" disabled></div></div>`:'';
  const performer=taskField('performer')?I18N.t('<div class="field"><label for="task-performer">動作來源的人物</label><input id="task-performer" value="the main performer in &lt;Video 1&gt;"></div>'):'';
  const pose=taskField('pose')?I18N.t('<label class="check"><input id="task-pose" type="checkbox" checked>以參考影片的起始姿勢、動作與攝影角度為優先</label>'):'';
  const keyframes=taskField('keyframes')?keyframePanel('first',kind==='keyframe_video'?I18N.t('首幀圖片（首尾至少選一張）'):I18N.t('首幀圖片（可選）'))+keyframePanel('last',I18N.t('尾幀圖片（可選）')):'';
- const selectors=keyframes+(taskField('canvas')?mediaPanel('canvas',I18N.t('原始圖片／影片（必選）'),'ref_pics,ref_char,ref_vids'):'')+Object.entries(form.roles).map(([key,r])=>`<section class="panel" data-role="${key}"><div class="section-head"><h2>${esc(r.label)}</h2>${r.max===1?I18N.tpl`<button data-action="clear-pick" data-which="${key}">清除選取</button>`:I18N.tpl`<button data-action="pick-all" data-which="${key}" data-category="${r.categories.join(',')}">全部／清除</button>`}</div>${r.max===1?I18N.t('<p class="help">最多選一個。</p>'):''}${taskDrop(key)}<div class="selection">${picks(r.categories.join(','),key)}</div></section>`).join('')+((taskField('canvas')||taskField('face_mask'))?mediaPanel('mask',I18N.t('手動遮罩（白色重畫、黑色保留）'),'ref_masks'):'');
- $('#main').innerHTML=title(I18N.t('建立任務'),I18N.t('選擇素材，檢查最終 prompt 後再執行。'))+I18N.tpl`<section class="panel"><div class="form-grid"><div class="field"><label for="task-kind">生成工作</label><select id="task-kind">${Object.entries(labels).filter(([k])=>taskCatalog[k]&&taskCatalog[k].adapter!=='maintenance').map(([k,v])=>`<option value="${k}" ${k===kind?'selected':''}>${v}</option>`).join('')}</select></div><div class="field"><label for="task-machine">執行機器</label><select id="task-machine">${machineOptions(machine)}</select></div></div><div class="field"><label for="task-name">任務組名稱</label><input id="task-name" placeholder="例如：新角色舞蹈測試"></div>
- ${vlm?I18N.t('<p class="help">同一批圖片共用一次本地 VLM 載入。</p><label class="check"><input id="task-cpu" type="checkbox">使用 CPU 生成提示詞</label>'):resolution+segments+seed+performer+pose+(native?nativeSettings(kind):'')}</section>
+ const selectors=keyframes+(taskField('canvas')?mediaPanel('canvas',I18N.t('原始圖片／影片（必選）'),'ref_pics,ref_char,ref_vids'):'')+Object.entries(form.roles).map(([key,r])=>`<section class="panel" data-role="${key}"><div class="section-head"><h2>${esc(r.label)}</h2>${r.max===1?I18N.tpl`<button data-action="clear-pick" data-which="${key}">清除選取</button>`:I18N.tpl`<button data-action="pick-all" data-which="${key}" data-category="${r.categories.join(',')}">${tr("全選／清除可見項目","Select / clear visible")}</button>`}</div>${r.max===1?I18N.t('<p class="help">最多選一個。</p>'):''}${taskDrop(key)}<div class="selection">${picks(r.categories.join(','),key)}</div></section>`).join('')+((taskField('canvas')||taskField('face_mask'))?mediaPanel('mask',I18N.t('手動遮罩（白色重畫、黑色保留）'),'ref_masks'):'');
+ $('#main').innerHTML=title(I18N.t('建立任務'),I18N.t('選擇素材，檢查最終 prompt 後再執行。'))+I18N.tpl`<section class="panel compose-settings"><div class="form-grid"><div class="field"><label for="task-kind">生成工作</label><select id="task-kind">${Object.entries(labels).filter(([k])=>taskCatalog[k]&&taskCatalog[k].adapter!=='maintenance').map(([k,v])=>`<option value="${k}" ${k===kind?'selected':''}>${v}</option>`).join('')}</select></div><div class="field"><label for="task-machine">執行機器</label><select id="task-machine">${machineOptions(machine)}</select></div></div><div class="field"><label for="task-name">任務組名稱</label><input id="task-name" placeholder="例如：新角色舞蹈測試"></div>
+ ${vlm?I18N.t('<p class="help">同一批圖片共用一次本地 VLM 載入。</p><label class="check"><input id="task-cpu" type="checkbox">使用 CPU 生成提示詞</label>'):resolution+segments+seed+performer+pose+extraSettings(kind)+(native?nativeSettings(kind):'')+loraPanel(kind)}</section>
  <div class="selectors section">${selectors}</div><div class="compose-foot"><div><span class="compose-count" id="pair-count">0</span><div class="count-line" id="pair-formula"></div></div><button class="primary" data-action="plan">建立草稿，查看最終設定 →</button></div>`;
  if($('#native-audio')&&taskCatalog[kind]?.defaults.audio==='forced')$('#native-audio').value='forced';
- updateCanvasControls();updateMaskControls();updateVoiceControls();updatePairCount();
+ initPickerSearch();
+ if(kind.startsWith('ideogram')){
+  $('#task-aspect').value='1:1';
+  $('#task-mp').max='16.77';
+  $('#native-prompt').nextElementSibling.textContent=kind==='ideogram'?tr('用雙引號標示海報上要印出的原文。','Quote the exact lettering to print.'):tr('請依序說明各張圖片提供的元素，以及要保留的細節。','Describe the role of each image and what to preserve.');
+ }
+ if(['extend','controlnet'].includes(kind))$('#task-aspect').value='original';
+ if(kind==='controlnet')$('#native-audio').value='none';
+ restoreComposePreferences();syncExtraSettings();
+ if($('#lora-panel'))$('#lora-panel').hidden=!!$('#workflow')?.value;
+ if(kind==='upscale'){restoreUpscale();syncScale();}
+ updateCanvasControls();updateMaskControls();updateVoiceControls();updatePairCount();updatePictureTokens();
+}
+function extraSettings(kind){
+ const field=(id,label,inner)=>`<div class="field"><label for="${id}">${label}</label>${inner}</div>`;
+ const select=(id,title,items)=>field(id,title,`<select id="${id}">${items.map(([key,label])=>opt(key,label)).join('')}</select>`);
+ const number=(id,title,value,min,max,step)=>field(id,title,`<input type="number" id="${id}" value="${value}" min="${min}" max="${max}" step="${step}">`);
+ let html='';
+ if(taskField('spectral'))html+=select('spectral','Spectral Tracing',[
+  ['off',tr('關閉','Off')],['on',tr('開啟 · 保留參考細節','On · preserve reference detail')],['speed',tr('加速 · 同時縮減參考','Speed · reduce references too')]]);
+ if(kind==='ideogram_edit')html+=select('snapback',tr('背景鎖定','Snapback'),[
+  ['off',tr('關閉 · 多圖融合或風格轉換','Off · fusion or restyling')],['on',tr('開啟 · 沿用主圖原尺寸','On · use original dimensions')]]);
+ if(kind==='controlnet')html+=number('control-strength',tr('控制強度','Strength'),1,0.01,10,0.01)
+  +number('control-start',tr('開始比例','Start fraction'),0,0,1,0.01)+number('control-end',tr('結束比例','End fraction'),1,0,1,0.01);
+ if(kind==='extend')html+=number('anchor-frames',tr('沿用開頭幀數','Opening frames'),39,1,14400,1)
+  +select('anchor-audio',tr('開頭聲音','Opening audio'),[['off',tr('重新生成','Regenerate')],['on',tr('沿用原聲','Keep original')]])
+  +select('anchor-mode',tr('續接方式','Conditioning'),[['hard',tr('鎖定開頭','Locked')],['soft',tr('柔性參考 · 任意幀數','Soft · arbitrary length')]]);
+ return html+`<p class="notice" id="version-warning" hidden>${tr('此功能需要 Tela 0.5.25 或更新版本。請先更新這台機器，或改選其他執行機器。','Requires Tela 0.5.25 or newer. Update this worker or choose a different one.')}</p>`;
+}
+function syncExtraSettings(){
+ const snap=$('#snapback');
+ if(snap)for(const id of ['#task-mp','#task-aspect'])$(id).disabled=snap.value==='on';
+ if($('#spectral'))$('#spectral').closest('.field').hidden=!!$('#workflow')?.value;
+ const m=vm.state.machines.find(m=>m.id===$('#task-machine')?.value);
+ const version=(m?.health?.checks?.tela?.detail||m?.engine_version||m?.tela||'').match(/(\d+)\.(\d+)\.(\d+)/);
+ const requires=taskCatalog[vm.kind]?.minimum==='0.5.25'||$('#upscale-model')?.value==='seedvr2-7b'||($('#spectral')&&!$('#workflow')?.value&&$('#spectral').value!=='off');
+ const warning=$('#version-warning');
+ if(warning)warning.hidden=!(requires&&version&&Number(version[1])===0&&(Number(version[2])<5||Number(version[2])===5&&Number(version[3])<25));
+}
+document.addEventListener('change',e=>{if(['snapback','workflow','task-machine','upscale-model','spectral'].includes(e.target.id))syncExtraSettings();});
+function syncScale(){
+ const relay=$('#upscale-model').value==='relayvsr',scale=$('#upscale-scale');
+ scale.querySelector('[value="3"]').disabled=relay;
+ if(relay&&scale.value==='3')scale.value='2';
+ $('#upscale-note').hidden=!relay||scale.value!=='4';
+}
+document.addEventListener('change',e=>{
+ if(['upscale-model','upscale-scale'].includes(e.target.id)){syncScale();saveComposePreferences();}
+});
+function restoreUpscale(){
+ const field=$('#native-options');
+ try{
+  const options=JSON.parse(field.value);
+  if(!options.upscaler)return;
+  if(options.upscaler==='relayvsr-x4')options.upscaler='relayvsr:x4';
+  const match=/^(relayvsr|seedvr2-7b|seedvr2)(?::x([234]))?(?::(.*))?$/.exec(options.upscaler);
+  if(!match)return;
+  $('#upscale-model').value=match[1];
+  $('#upscale-scale').value=match[2]||'2';
+  if(match[3])options.upscaler_modifiers=match[3];
+  delete options.upscaler;
+  field.value=JSON.stringify(options,null,2);
+ }catch{/* Let the JSON editor report invalid settings on submit. */}
 }
 function nativeSettings(kind){
  const d=taskCatalog[kind],form=d.form,fields=new Set(form.fields);
  const select=(id,title,items,multiple=false)=>I18N.tpl`<div class="field"><label for="${id}">${title}</label><select id="${id}" ${multiple?'multiple':''}><option value="">不指定</option>${items.map(a=>`<option value="${a.id}">${esc(a.name)}</option>`).join('')}</select>${!multiple?I18N.tpl`<button class="small" data-action="preview-selection" data-select="${id}">預覽所選素材</button>`:''}</div>`;
- let html=`<h2 class="top-spaced">${esc(d.label)}</h2><p class="help">${esc(d.help||I18N.t('選擇下方適用素材，或編輯下方通用提示詞。'))}</p>`;
+ let html=`<p class="help">${esc(d.help||I18N.t('選擇下方適用素材，或編輯下方通用提示詞。'))}</p>`;
+ if(kind==='upscale')html+=`<div class="field"><label for="upscale-model">${tr('放大模型','Upscaling model')}</label><select id="upscale-model"><option value="relayvsr">RelayVSR</option><option value="seedvr2">SeedVR2 3B</option><option value="seedvr2-7b">SeedVR2 7B Sharp</option></select></div>
+ <div class="field"><label for="upscale-scale">${tr('放大倍率','Scale')}</label><select id="upscale-scale"><option value="2">2×</option><option value="3">3×</option><option value="4">4×</option></select><small id="upscale-note" hidden>${tr('需要另裝 RelayVSR ×4 模型與對應 VAE。','Requires separate RelayVSR ×4 weights and matching VAE.')}</small></div>`;
  if(fields.has('duration'))html+=I18N.tpl`<div class="field"><label for="native-seconds">輸出長度（秒）</label><input id="native-seconds" type="number" min="0.2" max="600" step="0.1" value="${form.seconds}"></div>`;
- if(fields.has('audio'))html+=I18N.tpl`<div class="field"><label for="native-audio">音訊方式</label><select id="native-audio"><option value="generate">生成音訊${form.roles.voice?I18N.t('（所選聲音作為參考）'):''}</option>${d.audio_required?'':I18N.t('<option value="none">無音訊</option>')}${form.roles.voice?I18N.t('<option value="selected">鎖定所選音訊（不改內容）</option>'):''}${form.roles.source?.categories.includes('ref_vids')||fields.has('canvas')?I18N.t('<option value="forced">保留原始影片音訊</option>'):''}</select></div>`;
+ if(fields.has('image_count'))html+=I18N.tpl`<div class="field"><label for="image-count">生成張數</label><input id="image-count" type="number" min="1" max="100" value="${kind==='ideogram'?1:2}"><p class="help">所有參考圖共同編輯，每張候選圖使用不同 seed；不做素材配對批次。</p></div>`;
+ if(fields.has('audio'))html+=I18N.tpl`<div class="field"><label for="native-audio">音訊方式</label><select id="native-audio"><option value="generate">生成音訊${form.roles.voice?I18N.t('（所選聲音作為參考）'):''}</option>${d.audio_required?'':I18N.t('<option value="none">無音訊</option>')}${form.roles.voice?I18N.t('<option value="selected">鎖定所選音訊（不改內容）</option>'):''}${kind!=='controlnet'&&(form.roles.source?.categories.includes('ref_vids')||fields.has('canvas'))?I18N.t('<option value="forced">保留原始影片音訊</option>'):''}</select></div>`;
  if(fields.has('refmod_name'))html+=I18N.t('<div class="field"><label for="native-refmod-name">RefMod 名稱</label><input id="native-refmod-name" maxlength="160" placeholder="例如：紅外套角色"><p class="help">完成後自動加入 RefMod 素材庫，可直接用於 RefMod Render；留空則自動命名。</p></div>');
  if(fields.has('face_mask')||fields.has('canvas'))html+=I18N.tpl`<div class="field"><label for="mask-mode">${I18N.t(kind==='inpaint'?'重繪遮罩來源':'臉部遮罩來源')}</label><select id="mask-mode"><option value="sam3">SAM3.1 自動偵測與追蹤（預設）</option><option value="manual">手動提供遮罩</option></select></div><div id="sam3-fields" class="form-grid"><div class="field"><label for="mask-prompt">${I18N.t(kind==='inpaint'?'要重繪的目標（英文關鍵字）':'要修復的臉部')}</label><input id="mask-prompt" value="${kind==='facefix'?'face':''}" placeholder="${I18N.t(kind==='inpaint'?'例如 red shirt、cat、backpack':'例如 face of the woman')}"></div><div class="field"><label for="sam3-threshold">偵測信心門檻</label><input id="sam3-threshold" type="number" min="0.01" max="0.99" step="0.05" value="0.5"></div></div>`;
  if(fields.has('refmods'))html+=select('native-refmods',I18N.t('RefMod（必選，可複選）'),vm.assets.filter(a=>a.category==='ref_mods'),true);
- if(fields.has('prompt'))html+=I18N.tpl`<div class="field"><label for="native-prompt">最終 Prompt（可自由編寫）</label><textarea id="native-prompt" rows="8">${esc(d.prompt_template||'')}</textarea><p class="help">{{character}}、{{scene}} 會在每項草稿中換成該圖片的角色與場景描述；可直接改寫，無須六段格式。說話對白請換成要生成的文字。</p><div class="actions"><button data-action="prompt-template">套用通用模板</button><label class="file-button">讀取 Prompt txt<input id="native-prompt-file" type="file" accept=".txt"></label></div></div>`;
+ if(fields.has('prompt'))html+=imageEditTools(kind)+I18N.tpl`<div class="field"><label for="native-prompt">最終 Prompt（可自由編寫）</label><textarea id="native-prompt" rows="8">${esc(d.prompt_template||'')}</textarea><p class="help">{{character}}、{{scene}} 會在每項草稿中換成該圖片的角色與場景描述；可直接改寫，無須六段格式。要生成對白時，請填入說話者和實際台詞。</p><div class="actions"><button data-action="prompt-template">套用通用模板</button><label class="file-button">讀取 Prompt txt<input id="native-prompt-file" type="file" accept=".txt"></label></div></div>`;
  if(fields.has('shots'))html+=I18N.tpl`<div class="field"><label for="native-shots">分鏡 JSON（每鏡包含 prompt、frames／seconds，可指定 seed）</label><textarea id="native-shots" rows="12">${esc(JSON.stringify(d.shots_template||[],null,2))}</textarea><p class="help">範例含兩鏡，可自由改寫提示詞。素材可寫 asset:素材ID；每鏡設定會保存供送出前修改。</p></div>`;
- if(fields.has('advanced'))html+=`<details><summary>${kind==='refmod_build'?I18N.t('參考烘焙設定'):kind==='upscale'?I18N.t('放大倍率、模型與資源設定'):I18N.t('模型與進階生成參數')}</summary><p class="help">${kind==='refmod_build'?'concept、dtype、retention、max_seconds、bake_frames、bake_size。':kind==='upscale'?I18N.t('upscaler 可選 relayvsr:x2、seedvr2:x2；vram_budget 控制顯存預算。'):I18N.t('可指定 checkpoint、採樣器與本模式適用參數；不適用的設定會被拒絕。')}</p><textarea id="native-options" rows="7">${esc(JSON.stringify(d.defaults||{},null,2))}</textarea></details>`;
- return html;
+ if(fields.has('advanced'))html+=`<details><summary>${kind==='refmod_build'?I18N.t('參考烘焙設定'):kind==='upscale'?tr('進階資源設定','Advanced resources'):I18N.t('模型與進階生成參數')}</summary><p class="help">${kind==='refmod_build'?'concept、dtype、retention、max_seconds、bake_frames、bake_size。':kind==='upscale'?tr('vram_budget 控制顯存預算。進階 upscaler 會覆蓋選單。','vram_budget limits VRAM. An advanced upscaler overrides the menus.'):I18N.t('可指定 checkpoint、採樣器與本模式適用參數；不適用的設定會被拒絕。')}</p><textarea id="native-options" rows="7">${esc(JSON.stringify(kind==='upscale'?{}:Object.fromEntries(Object.entries(d.defaults||{}).filter(([k])=>k!=='snapback')),null,2))}</textarea></details>`;
+ return html+(['multi_reference','pi_video','talking_video','reference_video','keyframe_video'].includes(kind)?workflowField():'');
 }
 function composeRequest(){
  const form=taskForm(),request={kind:vm.kind,machine:$('#task-machine').value,name:$('#task-name').value||labels[vm.kind]};
- for(const [role,key,set] of [['image','images',vm.imageSet],['source','sources',vm.sourceSet],['voice','voices',vm.voiceSet]]){
+ for(const [role,key,set] of [['image','images',vm.imageSet],['secondary','secondary_images',vm.secondarySet],['source','sources',vm.sourceSet],['voice','voices',vm.voiceSet]]){
   const spec=form.roles[role];if(!spec)continue;if(role==='voice'&&$('[data-role=voice]')?.hidden)continue;
   const ids=[...set].filter(id=>spec.categories.includes(assetById(id)?.category));
   if(ids.length<spec.min||ids.length>spec.max)throw Error(spec.label+I18N.tpl`：請選 ${spec.min}–${spec.max} 個。`);
@@ -182,9 +307,27 @@ function composeRequest(){
  if(taskField('pose'))request.pose_priority=$('#task-pose').checked;
  if(taskField('cpu'))request.cpu=$('#task-cpu').checked;
  if($('#native-options'))request.options=JSON.parse($('#native-options').value);
+ if($('#version-warning')&&!$('#version-warning').hidden)throw Error($('#version-warning').textContent);
+ if($('#spectral')&&request.options)delete request.options.spectral;
+ if(vm.kind==='upscale'){
+  const {upscaler_modifiers:modifiers,...options}=request.options;
+  const model=$('#upscale-model').value,scale=$('#upscale-scale').value;
+  const spec=model==='relayvsr'&&scale==='4'?'relayvsr-x4':model+':x'+scale;
+  options.upscaler??=spec+(modifiers?':'+modifiers:'');
+  request.options=options;
+ }
  if($('#native-refmod-name')?.value.trim())request.options.name=$('#native-refmod-name').value.trim();
  if($('#native-seconds'))request.seconds=Number($('#native-seconds').value);
  if($('#native-prompt'))request.prompt=$('#native-prompt').value;
+ if(taskField('image_count'))request.image_count=Number($('#image-count').value);
+ if($('#spectral')&&!$('#workflow')?.value&&$('#spectral').value!=='off')(request.options??={}).spectral=$('#spectral').value;
+ if($('#snapback')){
+  request.options.snapback=$('#snapback').value;
+  if(request.options.snapback==='on'){delete request.megapixels;delete request.aspect_ratio;}
+ }
+ if(vm.kind==='controlnet')Object.assign(request.options,{control_strength:Number($('#control-strength').value),control_start:Number($('#control-start').value),control_end:Number($('#control-end').value)});
+ if(vm.kind==='extend')Object.assign(request.options,{anchor_frames:Number($('#anchor-frames').value),anchor_audio:$('#anchor-audio').value==='on',soft_anchor:$('#anchor-mode').value==='soft'});
+ if(request.secondary_images){if(request.secondary_images.some(id=>request.images.includes(id)))throw Error(I18N.t('主要與次要參考請使用不同圖片。'));}
  if($('#native-shots'))request.options.shots=JSON.parse($('#native-shots').value||'null');
  if(taskField('canvas')){if(!vm.canvasSet.size)throw Error(I18N.t('請選擇原始圖片或影片。'));delete request.options.canvas_id;request.options.canvas_ids=[...vm.canvasSet];}
  if(form.canvas_role==='source'){if(!request.sources?.length)throw Error(I18N.t('請選擇要修復的影片。'));delete request.options.canvas_id;}
@@ -199,16 +342,41 @@ function composeRequest(){
   if(audio==='selected'){if(!request.voices?.length)throw Error(I18N.t('請選擇要鎖定的聲音。'));if(taskCatalog[vm.kind]?.batch==='image_voice')request.options.audio='selected';else{if(request.voices.length!==1)throw Error(I18N.t('此模式鎖定音軌時請只選一個聲音。'));request.options.audio='asset:'+request.voices[0];}}
   else request.options.audio=audio;
  }else if($('#native-audio'))delete request.options.audio;
+ if($('#workflow')?.value)request.comfy=workflowValue();
+ const loras=loraRows();
+ if(loras.length){
+  request.options??={};
+  if(request.options.lora?.length)throw Error(tr('請先移除進階設定中的 lora','Remove lora in advanced options first'));
+  const policy=vm.state.machines.find(m=>m.id===request.machine)?.model_policy;
+  if(policy&&!['image','image_edit','ideogram','ideogram_edit'].includes(vm.kind)&&loras.some(x=>/lightx2v|turbo_fusion|turbo_8step/i.test(x)))
+   throw Error(tr('機器已使用融合加速模型，請移除重複加速 LoRA。','Remove redundant acceleration LoRAs for this fused model.'));
+  request.options.lora=loras;
+ }
  return request;
 }
 
+function sharedModelSettings(r){
+ return `<div class="field"><label for="model-comfy">${tr('ComfyUI 位置（選填）','ComfyUI folder (optional)')}</label>
+ <input id="model-comfy" value="${esc(r.comfy_root||'')}" placeholder="G:&#92;ComfyUI_windows_portable&#92;ComfyUI">
+ <small>${tr('請輸入執行機器上含 models 的目錄。先查 Tela，再唯讀共用 ComfyUI 模型與 LoRA。留空只查 Tela。','Enter the worker folder containing models. Tela first, then read-only ComfyUI weights and LoRAs. Leave empty for Tela only.')}</small>
+ ${r.comfy_root&&!r.comfy_available?`<small class="error-text">${tr('找不到獨立的 ComfyUI models 目錄，請確認位置。','No separate ComfyUI models directory found. Check the path.')}</small>`:''}
+ <div><button data-action="model-rescan">${tr('儲存位置並重新檢查','Save path and rescan')}</button></div></div>`;
+}
+function modelPathChanged(){
+ return $('#model-comfy').value.trim()!==(vm.maintenancePreview.models.comfy_root||'');
+}
 function showMaintenance(p){
  vm.maintenancePreview=p;
  let body='';
- if(p.models){const r=p.models;body=I18N.tpl`<p>模型目錄：${esc(r.root)}</p><p>預計需要 ${(r.required_bytes/1e9).toFixed(2)} GB；可用 ${(r.free_bytes/1e9).toFixed(2)} GB。已有權重會驗證後重用。</p><div class="model-list">${r.items.map(x=>`<label class="model-row"><input type="checkbox" data-model-id="${x.id}" checked><span>${esc(x.name)}<small>${({installed:I18N.t('已安裝'),copy:I18N.t('從本機 ComfyUI 複製'),download:I18N.t('下載官方固定版本'),missing:I18N.t('找不到來源'),conflict:I18N.t('既有檔案不符，保留原檔')})[x.status]} · ${(Number(x.bytes||0)/1e9).toFixed(2)} GB</small></span></label>`).join('')}</div>`;}
+ if(p.models){const r=p.models;body=sharedModelSettings(r)+I18N.tpl`<p>模型目錄：${esc(r.root)}</p><p>預計需要 <span id="model-bytes">${(r.required_bytes/1e9).toFixed(2)}</span> GB；可用 ${(r.free_bytes/1e9).toFixed(2)} GB。已有權重會驗證後重用。</p><p class="help">${tr('Ideogram 需先取得下載權，並在執行機器登入 Hugging Face。未取得權限時，請取消勾選 Ideogram 權重。','Get access and sign in to Hugging Face on the worker. Deselect Ideogram weights if access is unavailable.')} <a target="_blank" rel="noreferrer" href="https://huggingface.co/ideogram-ai/Ideogram-4.6-dev-Comfy">Ideogram 4.6 dev ↗</a></p><div class="actions">${[['ideogram,ideogram_text,ideogram_vae','Ideogram 4.6'],['controlnet','ControlNet'],['seedvr2_7b,seedvr_vae','SeedVR2 7B Sharp']].map(([ids,name])=>`<button type="button" data-action="model-group" data-models="${ids}">${tr('只選','Select only')} ${name}</button>`).join('')}</div><div class="model-list">${r.items.map(x=>`<label class="model-row"><input type="checkbox" data-model-id="${x.id}" ${x.status==='installed'?'':'checked'}><span>${x.gated?'Ideogram · ':''}${esc(x.name)}<small class="${x.status==='installed'?'model-installed':''}" title="${esc(x.source||x.target)}">${({installed:I18N.t('已安裝'),copy:I18N.t('從本機 ComfyUI 複製'),download:I18N.t('下載官方固定版本'),missing:I18N.t('找不到來源'),conflict:I18N.t('既有檔案不符，保留原檔')})[x.status]}${x.location?' · '+esc(x.location):''} · ${(Number(x.bytes||0)/1e9).toFixed(2)} GB</small></span></label>`).join('')}</div>`;}
  else if(vm.maintenance.kind==='update_hub')body=I18N.tpl`<p>將更新至 GitHub main 的固定版本：</p><code>${esc(p.target_version)}</code><p>更新完成後重新啟動 Hub；生成代理繼續獨立執行。</p>`;
  else body=I18N.tpl`<p>目前版本：${esc(p.current_version)}</p><p>已確認版本：<strong>${esc(p.target_version)}</strong> · ${esc(p.method)}</p><div class="form-grid"><div class="field"><label for="maint-version">要安裝的版本</label><input id="maint-version" value="${esc(p.target_version)}"></div><div class="field"><label for="maint-cuda">CUDA 套件</label><select id="maint-cuda"><option value="cu128" ${p.options.cuda==='cu128'?'selected':''}>CUDA 12.8</option><option value="cu134" ${p.options.cuda==='cu134'?'selected':''}>CUDA 13.4</option></select></div></div><button data-action="maintain-check">重新檢查版本</button>`;
  showDialog(labels[vm.maintenance.kind],body+I18N.tpl`<p class="help">加入所選機器的佇列，等待目前工作結束後執行。進度與 log 自動保存。</p><button class="primary" data-action="maintain-enqueue" ${p.ok?'':'disabled'}>${vm.maintenance.kind==='install_models'?I18N.t('確認模型並加入佇列'):I18N.t('確認版本並加入佇列')}</button>`);
+ if(p.models){
+  const update=()=>$('[data-model-id]')?.dispatchEvent(new Event('change',{bubbles:true}));
+  $('#model-comfy').oninput=update;
+  update();
+ }
  if(['arm64','aarch64'].includes(p.architecture?.toLowerCase()))$('#maint-cuda')?.closest('.field').remove();
 }
 
@@ -222,16 +390,26 @@ function updatePairCount(){
  if(taskField('canvas')){count=vm.canvasSet.size;formula=I18N.t('每個原始素材各自重繪，共用參考圖與遮罩設定。');}
  if(vm.kind==='facefix'){count=(a||1)*b;formula=a?I18N.tpl`${a} 張人臉圖 × ${b} 部影片`:I18N.t('未選人臉圖時，逐部修復原本的人臉。');}
  if(vm.kind==='upscale'){count=a+b;formula=I18N.tpl`${a} 張圖片 + ${b} 部影片`;}
+ if(vm.kind==='image'){count=a||1;formula=I18N.t('每張參考圖各自生成一張；不選圖片時使用文字生圖。');}
+ if(vm.kind==='ideogram'){count=Number($('#image-count')?.value||1);formula=tr('文字生圖，每張使用不同 seed。','Text to image, unique seeds.');}
+ if(['dub','extend','controlnet'].includes(vm.kind)){count=b;formula=taskCatalog[vm.kind].help;}
+ if(['image_edit','ideogram_edit'].includes(vm.kind)){count=Number($('#image-count')?.value||2);formula=I18N.tpl`${a+vm.secondarySet.size} 張參考圖共同編輯；${count} 張候選圖使用不同 seed。`;}
  if($('#pair-count'))$('#pair-count').textContent=vlm?I18N.tpl`${count.toLocaleString(I18N.locale())} 張圖片`:I18N.tpl`${count.toLocaleString(I18N.locale())} 個輸出任務`;
  if($('#pair-formula'))$('#pair-formula').textContent=formula;
+ updatePictureTokens();
+}
+function updatePictureTokens(){
+ const box=$('#picture-tokens');if(!box)return;
+ const ids=[...vm.imageSet,...vm.secondarySet];
+ box.innerHTML=ids.map((id,i)=>`<button data-action="insert-picture" data-index="${i+1}" title="${esc(assetById(id)?.name)}">${esc(pictureToken(i+1))} · ${esc(assetById(id)?.name)}</button>`).join('');
 }
 
-async function uploadAssets(files){if(vm.uploading)throw Error(I18N.t('正在匯入素材，請稍候。'));const category=vm.category;vm.uploading=true;try{let i=0;for(const file of files){const status=$('#drop-status');if(status)status.textContent=I18N.tpl`正在匯入 ${++i} / ${files.length}：${file.name}`;await uploadFile(file,category,'library');}await loadAssets();await refresh();if(vm.page==='assets')renderAssets();}finally{vm.uploading=false;}}
-function renderAssets(){const c=vm.category,assets=vm.assets.filter(a=>a.category===c),isImage=['ref_char','ref_pics'].includes(c);$('#main').innerHTML=title(I18N.t('素材與提示詞'),I18N.t('角色、服裝與場景描述可手動調整；已建立的任務保留原本的 prompt。'))+I18N.tpl`<div id="asset-drop" class="asset-drop" role="region" aria-label="拖曳匯入素材"><strong>拖曳檔案到此頁匯入 ${esc(cats[c])}</strong><small id="drop-status">可一次加入多個檔案，或使用下方「匯入檔案」按鈕。</small></div><div class="toolbar"><label class="file-button">＋ 匯入檔案<input id="asset-upload" type="file" multiple accept="${c==='ref_voice'?'audio/*':c==='ref_vids'?'video/*':c==='ref_mods'?'.safetensors':'image/*,video/*'}"></label><button data-action="scan">匯入既有 ref_* 資料夾</button>${isImage?I18N.t('<button data-action="vlm-selected">為已選圖片重新生成提示詞</button><button data-action="vlm-missing">補上所有缺的提示詞</button>'):''}<span class="muted" id="asset-selection">已選 ${vm.assetSet.size} 張</span></div><div class="tabs">${Object.entries(cats).map(([k,v])=>`<button class="${k===c?'active':''}" data-action="asset-tab" data-category="${k}">${v} · ${vm.assets.filter(a=>a.category===k).length}</button>`).join('')}</div><div class="toolbar"><input class="search" id="asset-search" placeholder="搜尋檔名" aria-label="搜尋素材檔名"><small>${assets.length} 個素材 · 原始檔與舊腳本的 sidecar 保留</small></div><div class="asset-grid" id="asset-grid">${assets.map(a=>I18N.tpl`<article class="asset-tile" data-name="${esc(a.name.toLowerCase())}">${isImage?I18N.tpl`<label class="check"><input type="checkbox" data-asset-pick="${a.id}" ${vm.assetSet.has(a.id)?'checked':''}>選取圖片</label>`:''}${thumb(a)}<div class="name">${esc(a.name)}</div>${isImage?I18N.tpl`<small>${missingPromptFields(a).length?I18N.t('提示詞待補齊'):I18N.t('已有提示詞 · revision ')+a.revision}</small><div><button data-action="asset-edit" data-id="${a.id}">查看／編輯描述</button></div>`:c==='ref_voice'?`<audio controls preload="none" src="/media/asset/${a.id}"></audio>`:I18N.tpl`<small>${duration(a)}</small><div><button data-action="asset-preview" data-id="${a.id}">觀看來源</button>${c==='ref_mods'?I18N.tpl`<button data-action="asset-rename" data-id="${a.id}">修改名稱</button>`:''}</div>`}<div><button data-action="asset-delete" data-id="${a.id}" data-revision="${a.revision}" title="從素材庫刪除，保留既有任務與原始檔">刪除</button></div></article>`).join('')||I18N.t('<div class="empty">此資料夾尚無素材。請匯入檔案。</div>')}</div>`;}
+async function uploadAssets(files){if(vm.uploading)throw Error(I18N.t('正在匯入素材，請稍候。'));const category=vm.category;vm.uploading=true;try{let i=0,reused=0;const known=new Set(vm.assets.map(x=>x.id));for(const file of files){const status=$('#drop-status');if(status)status.textContent=I18N.tpl`正在匯入 ${++i} / ${files.length}：${file.name}`;const asset=await uploadFile(file,category,'library');if(known.has(asset.id))reused++;known.add(asset.id);}await loadAssets();await refresh();if(vm.page==='assets'){renderAssets();$('#drop-status').textContent=tr('新素材 ','New ')+(i-reused)+tr(' · 重複沿用 ',' · Reused ')+reused;}}finally{vm.uploading=false;}}
+function renderAssets(){const c=vm.category,assets=vm.assets.filter(a=>a.category===c),isImage=['ref_char','ref_pics'].includes(c);$('#main').innerHTML=title(I18N.t('素材與提示詞'),I18N.t('角色、服裝與場景描述可手動調整；已建立的任務保留原本的 prompt。'))+I18N.tpl`<div id="asset-drop" class="asset-drop" role="region" aria-label="拖曳匯入素材"><strong>拖曳檔案到此頁匯入 ${esc(cats[c])}</strong><small id="drop-status">可一次加入多個檔案，或使用下方「匯入檔案」按鈕。</small></div><div class="toolbar"><label class="file-button">＋ 匯入檔案<input id="asset-upload" type="file" multiple accept="${c==='ref_voice'?'audio/*':c==='ref_vids'?'video/*':c==='ref_mods'?'.safetensors':'image/*,video/*'}"></label><button data-action="scan">匯入既有 ref_* 資料夾</button>${isImage?I18N.t('<button data-action="vlm-selected">為已選圖片重新生成提示詞</button><button data-action="vlm-missing">補上所有缺的提示詞</button>'):''}<span class="muted" id="asset-selection">已選 ${vm.assetSet.size} 項</span></div><div class="tabs">${Object.entries(cats).map(([k,v])=>`<button class="${k===c?'active':''}" data-action="asset-tab" data-category="${k}">${v} · ${vm.assets.filter(a=>a.category===k).length}</button>`).join('')}</div><div class="toolbar">${assetTools()}<input class="search" id="asset-search" placeholder="${tr('搜尋名稱、標籤或描述','Name, tags or description')}" aria-label="搜尋素材檔名"><small>${assets.length} 個素材 · 原始檔與舊腳本的 sidecar 保留</small></div><div class="asset-grid" id="asset-grid">${assets.map(a=>I18N.tpl`<article class="asset-tile" data-key="${a.id}" data-name="${esc([a.name,a.notes?.tags,a.notes?.collection,a.description].join(' ').toLowerCase())}">${mediaActions(a,'asset')}${I18N.tpl`<label class="check"><input type="checkbox" data-asset-pick="${a.id}" ${vm.assetSet.has(a.id)?'checked':''}>選取</label>`}${assetThumb(a)}<div class="name">${esc(a.name)}</div>${isImage?I18N.tpl`<small>${missingPromptFields(a).length?I18N.t('提示詞待補齊'):I18N.t('已有提示詞 · revision ')+a.revision}</small><div><button data-action="asset-edit" data-id="${a.id}">查看／編輯描述</button></div>`:c==='ref_voice'?`<audio controls preload="none" src="/media/asset/${a.id}"></audio>`:I18N.tpl`<small>${duration(a)}</small><div><button data-action="asset-preview" data-id="${a.id}">觀看來源</button>${c==='ref_mods'?I18N.tpl`<button data-action="asset-rename" data-id="${a.id}">修改名稱</button>`:''}</div>`}<div><button data-action="asset-delete" data-id="${a.id}" data-revision="${a.revision}" title="從素材庫刪除，保留既有任務與原始檔">刪除</button></div></article>`).join('')||I18N.t('<div class="empty">此資料夾尚無素材。請匯入檔案。</div>')}</div>`;}
 function renderMachines(){const field=m=>I18N.tpl`<article class="panel machine-card"><div class="section-head"><div><h2>${esc(m.name)}</h2><small>${m.transport==='local'?I18N.t('Windows 本機'):esc(m.address)} · ${esc(m.root)}</small></div><span class="badge">${m.health?.ok?I18N.t('檢查通過'):m.health?I18N.t('有項目待修正'):I18N.t('尚未檢查')}</span></div><p class="muted">${esc(m.health?.gpu||I18N.t('執行連線檢查後，會顯示 GPU 與 runtime 狀態。'))}</p><div class="actions"><button data-action="machine-check" data-id="${m.id}">檢查 Tela／VLM</button><button data-action="machine-edit" data-id="${m.id}">編輯設定</button><button data-action="maintain" data-kind="install_tela" data-id="${m.id}">安裝 Tela</button><button data-action="maintain" data-kind="update_tela" data-id="${m.id}">更新 Tela</button><button data-action="maintain" data-kind="install_models" data-id="${m.id}">檢查與安裝模型</button><button data-action="machine-pause" data-id="${m.id}" data-paused="${m.paused}">${m.paused?I18N.t('恢復派單'):I18N.t('暫停後續派單')}</button></div>${m.health?I18N.tpl`<details><summary>檢查結果 · ${new Date(m.checked*1000).toLocaleString(I18N.locale())}</summary><pre>${esc(JSON.stringify(m.health.checks,null,2))}</pre></details>`:''}</article>`;$('#main').innerHTML=title(I18N.t('機器設定'),I18N.t('本機直接執行 Tela；GB10 與其他 Linux 機器透過 SSH 執行。'),I18N.t('<button data-action="machine-edit">＋ 新增機器</button>'))+I18N.t('<section class="panel"><div class="section-head"><h2>程式維護</h2><button data-action="maintain" data-kind="update_hub" data-id="local">更新 Tela Hub</button></div><p class="help">確認版本或模型清單後，直接加入機器佇列。舊工作保留原執行版本。</p></section>')+vm.state.machines.map(field).join('')+I18N.t('<p class="help">遠端需先設定 SSH 金鑰與 known_hosts。每台實體機器只能登記一次。提示詞與素材會自動傳送，模型沿用目標機器既有的安裝。</p>');}
 function showDialog(name,html,preview=false){$('#dialog').dataset.preview=String(preview);$('#dialog-title').textContent=name;$('#dialog-body').innerHTML=html;$('#dialog').showModal();}
 function assetEditor(a){vm.editAsset=a;showDialog(a.name,I18N.tpl`<p class="help">描述角色固定特徵。場景描述只用於 Motion control；Character Swap 使用來源影片的背景。此修改只影響之後建立的新草稿。</p><div class="field"><label for="asset-description">角色完整描述</label><textarea id="asset-description" rows="10">${esc(a.description)}</textarea></div><div class="field"><label for="asset-scene">場景、畫風與光線</label><textarea id="asset-scene" rows="5">${esc(a.scene)}</textarea></div><button class="primary" data-action="asset-save">儲存提示詞</button>`);}
-function machineEditor(m){vm.editMachine=m;const x=m||{id:'',name:'',transport:'ssh',address:'',port:22,root:'/home/username/tela-works',python:'python3',vlm_python:'/home/username/python_Comfyui/bin/python',comfy_root:'/home/username/ComfyUI',tela:'/home/username/.local/bin/tela',preset:'/home/username/.local/presets/gb10-sulphur.txt',env:{}};showDialog(m?I18N.t('編輯機器'):I18N.t('新增機器'),I18N.tpl`<div class="form-grid"><div class="field"><label for="m-name">名稱</label><input id="m-name" value="${esc(x.name)}"></div><div class="field"><label for="m-transport">連線方式</label><select id="m-transport"><option value="ssh" ${x.transport==='ssh'?'selected':''}>SSH · Linux / GB10</option><option value="local" ${x.transport==='local'?'selected':''}>Windows 本機</option></select></div><div class="field"><label for="m-address">SSH user@IP</label><input id="m-address" value="${esc(x.address||'')}"></div><div class="field"><label for="m-port">SSH port</label><input id="m-port" value="${x.port||22}" type="number"></div></div>${[['root',I18N.t('工作資料夾')],['engine_home',I18N.t('Tela 安裝目錄（版本會放在 releases）')],['python',I18N.t('Python 執行檔')],['tela',I18N.t('Tela 原生執行檔')],['preset','Tela preset'],['vlm_python',I18N.t('VLM Python 執行檔')],['comfy_root',I18N.t('ComfyUI 資料夾')]].map(([k,l])=>`<div class="field"><label for="m-${k}">${l}</label><input id="m-${k}" value="${esc(x[k]||'')}"></div>`).join('')}<label class="check"><input id="m-gpu-guard" type="checkbox" ${x.wait_for_gpu!==false?'checked':''}>等待現有 GPU 工作完成後才開始</label><label class="check"><input id="m-h3-policy" type="checkbox" ${!m||x.model_policy?'checked':''}>標準 H3 固定使用 Sulphur；Video VAE 編碼與解碼共用 INT8</label><details><summary>專用模型設定</summary><p class="help">image、fl2va、pi、viggle_swap、viggle_edit、anyflow 各自可指定 checkpoint、lora、dwd_adapter。</p><textarea id="m-profiles" rows="6">${esc(JSON.stringify(x.model_profiles||{},null,2))}</textarea></details><details><summary>環境變數</summary><div class="field"><label for="m-env">JSON</label><textarea id="m-env" rows="5">${esc(JSON.stringify(x.env||{},null,2))}</textarea></div></details><p class="help">有執行或排隊中的任務時，需先完成或取消後才能變更設定。</p><button class="primary" data-action="machine-save">儲存設定</button>`);}
+function machineEditor(m){vm.editMachine=m;const x=m||{id:'',name:'',transport:'ssh',address:'',port:22,root:'/home/username/tela-works',python:'python3',vlm_python:'/home/username/python_Comfyui/bin/python',comfy_root:'/home/username/ComfyUI',tela:'/home/username/.local/bin/tela',preset:'/home/username/.local/presets/gb10-sulphur.txt',env:{}};showDialog(m?I18N.t('編輯機器'):I18N.t('新增機器'),I18N.tpl`<div class="form-grid"><div class="field"><label for="m-name">名稱</label><input id="m-name" value="${esc(x.name)}"></div><div class="field"><label for="m-transport">連線方式</label><select id="m-transport"><option value="ssh" ${x.transport==='ssh'?'selected':''}>SSH · Linux / GB10</option><option value="local" ${x.transport==='local'?'selected':''}>Windows 本機</option></select></div><div class="field"><label for="m-address">SSH user@IP</label><input id="m-address" value="${esc(x.address||'')}"></div><div class="field"><label for="m-port">SSH port</label><input id="m-port" value="${x.port||22}" type="number"></div></div>${[['root',I18N.t('工作資料夾')],['engine_home',I18N.t('Tela 安裝目錄（版本會放在 releases）')],['python',I18N.t('Python 執行檔')],['tela',I18N.t('Tela 原生執行檔')],['preset','Tela preset'],['vlm_python',I18N.t('VLM Python 執行檔')],['comfy_root',tr('ComfyUI 位置（選填，含 models 的目錄）','ComfyUI folder containing models (optional)')]].map(([k,l])=>`<div class="field"><label for="m-${k}">${l}</label><input id="m-${k}" value="${esc(x[k]||'')}"></div>`).join('')}<label class="check"><input id="m-gpu-guard" type="checkbox" ${x.wait_for_gpu!==false?'checked':''}>等待現有 GPU 工作完成後才開始</label>${h3Field(x)}<details><summary>專用模型設定</summary><p class="help">image、fl2va、pi、viggle_swap、viggle_edit、anyflow 各自可指定 checkpoint、lora、dwd_adapter。</p><textarea id="m-profiles" rows="6">${esc(JSON.stringify(x.model_profiles||{},null,2))}</textarea></details><details><summary>環境變數</summary><div class="field"><label for="m-env">JSON</label><textarea id="m-env" rows="5">${esc(JSON.stringify(x.env||{},null,2))}</textarea></div></details><p class="help">有執行或排隊中的任務時，需先完成或取消後才能變更設定。</p><button class="primary" data-action="machine-save">儲存設定</button>`);setupH3(x);}
 function elapsedLabel(j){return j.elapsed_seconds==null?'':I18N.tpl`<small class="elapsed" title="${j.elapsed_estimated?I18N.t('舊任務估計值，可能包含等待時間'):I18N.t('實際執行時間，包含前後處理，不含排程等待')}">耗時 ${Number(j.elapsed_seconds).toLocaleString(I18N.locale(),{maximumFractionDigits:1})} 秒${j.elapsed_estimated?I18N.t('（估計）'):''}</small>`;}
 function jobSpecLabel(c){if(c.kind==='enhance_prompt')return esc(storyName(c.items[0].kind,c.route))+' · '+c.items.length;if(c.adapter==='maintenance')return I18N.t('維護工作');if(c.kind.endsWith('_prompt'))return c.images.length+I18N.t(' 張圖片');if(c.kind==='upscale')return esc(c.options.upscaler)+I18N.t(' · 沿用來源時間線');if(c.kind==='refmod_build')return I18N.t('烘焙參考，產生 RefMod');if(c.kind==='storyboard'){const shots=c.options.shots;return (Array.isArray(shots)?shots.length:shots.shots.length)+I18N.t(' 鏡 · 提示詞與 seed 逐鏡保存');}return 'Seed '+c.seed+' · '+esc(resolutionLabel(c));}
 function resolutionLabel(c){const [w,h]=String(c.final_size||c.size||'').split('x').map(Number);return w&&h?`${w}×${h} · ${(w*h/1e6).toFixed(2)} MP`:'—';}
@@ -247,7 +425,7 @@ function canEnhance(j){
 function enhancing(j){
  return j.enhancement&&!['succeeded','failed','cancelled'].includes(j.enhancement.status);
 }
-function awaitingAutoApply(j){return canEnhance(j)&&enhancing(j)&&j.enhancement.auto_apply;}
+function awaitingAutoApply(j){const p=j.pose_alignment;return canEnhance(j)&&enhancing(j)&&j.enhancement.auto_apply||p&&(p.applied===0&&!['failed','cancelled'].includes(p.status)||['aligning','enhancing'].includes(p.phase));}
 function ready(j){
  const e=j.enhancement;
  return canEnhance(j)&&!enhancing(j)&&e?.result?.prompts?.length&&!e.stale&&!e.applied;
@@ -264,11 +442,12 @@ function enhancePanel(b){
  const jobs=b.jobs.filter(canEnhance);
  if(!jobs.length)return '';
  const pending=jobs.filter(enhancing),ok=jobs.filter(ready),available=jobs.length-pending.length;
- return I18N.tpl`<section class="panel enhance-panel"><div class="section-head"><h2>提示詞強化</h2><div class="actions">
+ const queuedAfter=pending.some(j=>j.enhancement.auto_enqueue);
+ return I18N.tpl`<section class="panel enhance-panel"><div class="section-head"><h2>提示詞強化</h2>${queuedAfter?tr('整批套用成功後將自動排入任務','Will queue after all prompts are applied'):''}<div class="actions">
  ${ok.length?I18N.tpl`<button data-action="enhance-apply">套用全部可用提案 (${ok.length})</button>`:''}
  <button data-action="enhance" ${available?'':'disabled'}>強化整批 (${available})</button></div></div>
  <p class="help">VLM 會逐組分析素材和故事連戲。預設自動套用成功的提示詞，完成後仍可編輯。</p>
- ${pending.some(awaitingAutoApply)?I18N.tpl`<p class="notice">正在強化提示詞，完成後即可送入排程。</p>`:''}
+ ${!queuedAfter&&pending.some(awaitingAutoApply)?I18N.tpl`<p class="notice">正在強化提示詞，完成後即可送入排程。</p>`:''}
  ${pending.length?I18N.tpl`<a class="button" href="#batch/${pending[0].enhancement.batch}">查看強化進度 (${pending.length})</a>`:''}</section>`;
 }
 function enhanceButtons(j){
@@ -280,9 +459,10 @@ function enhanceButtons(j){
  (failed?`<small class="error-text">${esc(e.result?.error||I18N.t('強化失敗'))}</small>`:'')+
  `<button data-action="enhance" data-id="${j.id}">${failed?I18N.t('重新強化此項'):I18N.t('提示詞強化')}</button>`;
 }
-async function openEnhance(id){
- const b=vm.batch,jobs=b.jobs.filter(j=>canEnhance(j)&&!enhancing(j)&&(!id||j.id===id));
- const previous=id&&jobs[0]?.enhancement;
+async function openEnhance(id,subset){
+ const b=vm.batch,jobs=b.jobs.filter(j=>canEnhance(j)&&!enhancing(j)&&(!id||j.id===id)&&(!subset||subset.has(j.id)));if(!jobs.length)throw Error(tr('沒有可強化項目','No eligible items'));
+ const whole=!id&&jobs.length===b.jobs.filter(j=>j.status==='draft'&&!j.skipped&&!j.dispatched).length;
+ const previous=(id||subset)?jobs[0]?.enhancement:null;
  const retry=(previous?.status==='failed'||previous?.result?.error)&&!previous.result?.prompts;
  const original=retry?(await api('jobs.get',{id:previous.worker})).config:null;
  if(vm.batch?.id!==b.id)return;
@@ -293,8 +473,11 @@ async function openEnhance(id){
  <p class="help">故事節奏會配合原片長。影片採樣關鍵畫面，音訊分析停頓，不會自動轉錄。</p>
  <div class="field"><label for="story-brief">故事方向與逐字對白（可留空）</label><textarea id="story-brief" rows="5" maxlength="12000"></textarea></div>
  <label class="check"><input type="checkbox" id="story-auto-apply" checked>自動套用強化成功的提示詞</label>
- <p class="help">強化期間改過的項目會保留你的修改。取消勾選可先比較再套用。生成仍須另行送入排程。</p>
+ ${whole?I18N.tpl`<label class="check"><input type="checkbox" id="story-auto-enqueue">套用後自動排入任務</label><p class="help">整批成功套用後才排隊。若有失敗、跳過或修改，會保留草稿供檢查。</p>`:''}
  <button class="primary" data-action="enhance-submit">開始強化 (${jobs.length})</button>`);
+ if(whole)$('#story-auto-apply').addEventListener('change',e=>{
+  const queue=$('#story-auto-enqueue');queue.disabled=!e.target.checked;if(queue.disabled)queue.checked=false;
+ });
  if(original){
   $('#story-brief').value=original.brief||'';
   $('#story-route').value=original.route;
@@ -310,7 +493,7 @@ async function reviewSuggestion(j){
   const oldShots=original.controls.shots;
   before=oldShots?(oldShots.shots||oldShots).map(s=>s.prompt):[original.prompt];
  }
- const compare=r.prompts.map((p,i)=>I18N.tpl`<p>${i+1} · ${esc(r.modes[i])}</p>
+ const compare=r.prompts.map((p,i)=>I18N.tpl`<p>${i+1} · ${esc(r.modes[i])}</p>${promptDiff(before[i],p)}
  <details><summary>${e.applied&&!e.stale?I18N.t('強化前提示詞'):I18N.t('目前提示詞')}</summary><p class="proposal-text">${esc(before[i])}</p></details>
  <div class="field"><label>強化提案</label><textarea readonly rows="10">${esc(p)}</textarea></div>`).join('');
  showDialog(storyName(j.config.kind,r.route),I18N.tpl`<details><summary>素材觀察與故事安排</summary><p class="proposal-text">${esc([...r.observations,r.story].join('\n\n'))}</p></details>
@@ -340,7 +523,7 @@ function enhancementResults(j){
   return `<details class="enhance-result" ${results.length===1?'open':''}><summary>${esc(names||labels[item.kind])}</summary>${r.error?`<p class="error-text">${esc(r.error)}</p>`:prompts}</details>`;
  }).join('');
 }
-function jobVersion(j){return [j.config?.kind==='enhance_prompt'?j.remote?.progress?.stage:'',j.status,j.revision,j.dispatched,j.skipped,j.enhancement?.worker,j.enhancement?.status].join(':');}
+function jobVersion(j){return [j.config?.kind==='enhance_prompt'?j.remote?.progress?.stage:'',j.status,j.revision,j.dispatched,j.skipped,j.enhancement?.worker,j.enhancement?.status,j.pose_alignment?.worker,j.pose_alignment?.status,j.pose_alignment?.applied,j.pose_alignment?.phase,j.recycled].join(':');}
 function jobBadge(j){return j.skipped&&j.status==='cancelled'?I18N.tpl`<span class="badge cancelled">已跳過</span>`:badge(j.status);}
 function vramValue(c){
  if(Object.hasOwn(c,'vram_gb'))return c.vram_gb??'';
@@ -359,7 +542,7 @@ function jobActions(j){
  const editable=!j.dispatched&&['draft','queued'].includes(j.status),form=taskCatalog[j.config.kind]?.form;
  const prompt=j.config.prompt!==undefined&&(taskCatalog[j.config.kind]?.adapter==='segments'||form?.fields.some(x=>['prompt','shots'].includes(x)));
  const stoppable=['draft','queued','running'].includes(vm.batch.status)&&!['succeeded','failed','cancelled','cancelling'].includes(j.status);
- return jobBadge(j)+enhanceButtons(j)+(prompt?`<button data-action="job-edit" data-id="${j.id}">${editable?I18N.t('編輯 prompt'):I18N.t('最終 prompt')}</button>`:'')+
+ return jobBadge(j)+enhanceButtons(j)+extraJobButtons(j)+(prompt?`<button data-action="job-edit" data-id="${j.id}">${editable?I18N.t('編輯 prompt'):I18N.t('最終 prompt')}</button>`:'')+
  (!prompt&&editable&&taskCatalog[j.config.kind]?.vram_budget_supported?I18N.tpl`<button data-action="job-resource" data-id="${j.id}">設定 VRAM</button>`:'')+
  (stoppable?`<button data-action="job-stop" data-id="${j.id}">${j.dispatched?I18N.t('中斷此項'):I18N.t('跳過此項')}</button>`:'')+
  (j.config.kind==='enhance_prompt'&&j.status==='failed'
@@ -367,34 +550,36 @@ function jobActions(j){
    :['failed','cancelled'].includes(j.status)&&vm.batch.status!=='cancelling'?`<button data-action="job-retry" data-id="${j.id}">${j.skipped&&!j.dispatched?I18N.t('恢復此項'):I18N.t('續跑重試')}</button>`:'');
 }
 function renderBatch(){
+ prepareSelection(vm.batch);
  const b=vm.batch,tasks=b.jobs,current=tasks.find(j=>j.id===vm.job?.id)||tasks.find(j=>!['succeeded','cancelled'].includes(j.status))||tasks[0];
- $('#main').innerHTML=title(esc(b.name),I18N.tpl`${esc(labels[b.kind])} · ${esc(vm.state.machines.find(m=>m.id===b.machine)?.name||b.machine)} · ${tasks.length} 部／項`,I18N.tpl`<div class="actions">${b.status==='draft'?I18N.tpl`<button class="primary" data-action="enqueue" data-id="${b.id}" ${tasks.some(awaitingAutoApply)?'disabled':''}>確認後送入排程</button>`:''}<a class="button" href="#queue">回到佇列</a></div>`)+enhancePanel(b)+batchResources(b)+I18N.tpl`<div class="two-pane"><section class="panel"><div class="section-head"><h2>逐項任務</h2>${badge(b.status)}</div><p class="help">尚未派送的任務可修改最終 prompt、seed 與 VRAM。跳過或中斷一項不會停止其他項目。</p>${tasks.map((j,i)=>`<div class="job-row ${j.id===current?.id?'selected':''}" data-job-id="${j.id}" data-job-version="${jobVersion(j)}" tabindex="0" role="option" aria-selected="${j.id===current?.id}"><div class="pair-thumbs">${jobImages(j.config).slice(0,2).map(a=>I18N.tpl`<img loading="lazy" src="/media/thumb/${a.id}" alt="角色">`).join('')}${j.config.source&&j.config.kind!=='lip'?I18N.tpl`<img loading="lazy" src="/media/thumb/${j.config.source.id}" alt="動作來源">`:''}</div><div><div class="job-name">${i+1}. ${esc(jobImages(j.config).map(a=>a.name).join(j.config.images.length?'、':' → ')||labels[j.config.kind])}${j.config.source?'<br>× '+esc(j.config.source.name):jobVoiceNames(j.config)?'<br>× '+esc(jobVoiceNames(j.config)):''}</div><small>${jobSpecLabel(j.config)}</small>${taskCatalog[j.config.kind]?.vram_budget_supported?`<small>VRAM ${vramValue(j.config)===''?I18N.t('不設限（自動）'):esc(vramValue(j.config))+' GB'}</small>`:''}${elapsedLabel(j)}${j.error?`<div class="error-text">${esc(j.error)}</div>`:''}</div><div class="actions job-controls">${jobActions(j)}</div></div>`).join('')}</section><section class="panel preview" id="job-preview"></section></div>`;
- if(current)selectJob(current);
+ $('#main').innerHTML=title(esc(b.name),I18N.tpl`${esc(labels[b.kind])} · ${esc(vm.state.machines.find(m=>m.id===b.machine)?.name||b.machine)} · ${tasks.length} 部／項`,I18N.tpl`<div class="actions">${b.status==='draft'?I18N.tpl`<button class="primary" data-action="enqueue" data-id="${b.id}" ${tasks.some(awaitingAutoApply)?'disabled':''}>確認後送入排程</button>`:''}<a class="button" href="#queue">回到佇列</a></div>`)+enhancePanel(b)+resourcePanel(b)+selectionBar(b)+I18N.tpl`<div class="two-pane"><section class="panel"><div class="section-head"><h2>逐項任務</h2><small class="job-legend"><span class="view-tone">${tr("查看","View")}</span> · <span class="run-tone">${tr("執行","Run")}</span> · <span class="edit-tone">${tr("設定與編輯","Edit")}</span></small>${badge(b.status)}</div><p class="help">尚未派送的任務可修改最終 prompt、seed 與 VRAM。跳過或中斷一項不會停止其他項目。</p>${tasks.map((j,i)=>`<div class="job-row ${j.id===current?.id?'selected':''}" data-job-id="${j.id}" data-job-version="${jobVersion(j)}" tabindex="0" role="option" aria-selected="${j.id===current?.id}"><div class="pair-thumbs">${draftCheck(j)}${jobImages(j.config).slice(0,2).map(a=>I18N.tpl`<img loading="lazy" src="/media/thumb/${a.id}" alt="角色">`).join('')}${j.config.source&&j.config.kind!=='lip'?I18N.tpl`<img loading="lazy" src="/media/thumb/${j.config.source.id}" alt="動作來源">`:''}</div><div><div class="job-name">${i+1}. ${j.config.story_ref?esc(j.config.story_ref.name)+' · ':''} ${esc(jobImages(j.config).map(a=>a.name).join(j.config.images.length?'、':' → ')||labels[j.config.kind])}${j.config.source?'<br>× '+esc(j.config.source.name):jobVoiceNames(j.config)?'<br>× '+esc(jobVoiceNames(j.config)):''}</div><small>${jobSpecLabel(j.config)}</small>${!j.config.comfy&&taskCatalog[j.config.kind]?.vram_budget_supported?`<small>VRAM ${vramValue(j.config)===''?I18N.t('不設限（自動）'):esc(vramValue(j.config))+' GB'}</small>`:''}${elapsedLabel(j)}${j.error?`<div class="error-text">${esc(j.error)}</div>`:''}</div><div class="actions job-controls">${jobActions(j)}</div></div>`).join('')}</section><section class="panel preview" id="job-preview"></section></div>`;
+ if(current)selectJob(current);filterDraft();watchJobList();
 }
 function resultPreview(j){
  const c=j.config,ext=c.output_ext||'mp4',name='output.'+ext,url=`/media/result/${j.id}/${name}`;
- const comparison=!!j.remote?.files?.['comparison.mp4'];
- let media=ext==='png'?I18N.tpl`<img class="result-image" src="${url}" alt="生成圖片">`:ext==='safetensors'?`<p class="notice">${j.remote?.refmod_asset_id?I18N.t('RefMod 已加入素材庫，可直接選用 RefMod Render。'):I18N.t('RefMod 已完成，可命名並加入素材庫。')}</p>`:ext==='wav'?`<audio controls preload="none" src="${url}"></audio>`:`<video id="result-video" controls preload="none" src="${url}"></video>`;
- return I18N.tpl`${comparison?I18N.t('<div class="actions"><button data-action="show-result" data-name="output.mp4">生成影片</button><button data-action="show-result" data-name="comparison.mp4">左右比較</button></div>'):''}${media}<div class="actions"><button data-action="result-import" data-id="${j.id}">改名並加入素材庫</button></div><p class="help">${comparison?I18N.t('比較影片左側來源、右側結果，每格寬高縮為50%。'):I18N.t('原生模式失敗重試會重新執行；已提交且驗證一致的成品可重用。')}</p><a class="button" id="result-download" download="${j.id}.${ext}" href="${url}">下載 ${j.id}${name==='comparison.mp4'?'_compare.mp4':'.'+ext}</a>`;
+ const comparison=!!j.remote?.files?.['comparison.mp4']&&!j.recycled?.includes('comparison.mp4');
+ if(j.recycled?.includes(name))return `<p class="notice">${tr('主成品已移至 Windows 資源回收桶。','The main output was moved to the Windows Recycle Bin.')}</p>${comparison?`<button data-action="show-result" data-name="comparison.mp4">${tr('顯示比較','Show comparison')}</button><video id="result-video" controls playsinline preload="auto" src="/media/result/${j.id}/comparison.mp4#t=0.1"></video><a class="button" id="result-download" download="${j.id}_compare.mp4" href="/media/result/${j.id}/comparison.mp4">${tr('下載比較影片','Download comparison')}</a>`:''}`;
+ let media=ext==='png'?I18N.tpl`<img class="result-image" src="${url}" alt="生成圖片">`:ext==='safetensors'?`<p class="notice">${j.remote?.refmod_asset_id?I18N.t('RefMod 已加入素材庫，可直接選用 RefMod Render。'):I18N.t('RefMod 已完成，可命名並加入素材庫。')}</p>`:ext==='wav'?`<audio controls preload="none" src="${url}"></audio>`:`<video id="result-video" controls playsinline preload="auto" src="${url}#t=0.1"></video>`;
+ return I18N.tpl`${comparison?I18N.t('<div class="actions"><button data-action="show-result" data-name="output.mp4">顯示結果</button><button data-action="show-result" data-name="comparison.mp4">顯示比較</button></div>'):''}${media}<div class="actions"><button data-action="result-import" data-id="${j.id}">改名並加入素材庫</button></div><p class="help">${comparison?I18N.t('比較影片左側來源、右側結果，每格寬高縮為50%。'):I18N.t('原生模式失敗重試會重新執行；已提交且驗證一致的成品可重用。')}</p><a class="button" id="result-download" download="${j.id}.${ext}" href="${url}">下載 ${j.id}${name==='comparison.mp4'?'_compare.mp4':'.'+ext}</a>`;
 }
-function selectJob(j){const changed=vm.job?.id!==j.id;vm.job=j;if(changed){vm.lastLog=0;vm.logs='';}const c=j.config,r=j.remote||{},p=r.progress||{};$('#job-preview').innerHTML=I18N.tpl`<div class="section-head"><h2>執行紀錄與結果</h2>${jobBadge(j)}</div><small class="mono">${j.id.slice(0,12)}</small>${elapsedLabel(j)}${p.total&&c.kind!=='enhance_prompt'?I18N.tpl`<progress id="job-progress" value="${p.done}" max="${p.total}"></progress><p id="progress-label" class="help">已完成 ${p.done} / ${p.total} 段。單段生成細節見下方 Tela log。</p>`:''}${c.kind==='enhance_prompt'?enhanceProgress(j)+enhancementResults(j):j.status==='succeeded'&&c.adapter==='maintenance'?I18N.t('<div class="notice">程式維護已完成。新建立的任務使用目前設定的版本；既有工作保持原執行版本。</div>'):(j.remote?.files?.['output.'+(c.output_ext||'mp4')]||j.status==='succeeded')&&!c.kind.endsWith('_prompt')?resultPreview(j):c.kind.endsWith('_prompt')&&j.status==='succeeded'?I18N.t('<div class="notice">提示詞已生成。請到素材頁查看、編輯；新建影片任務會使用這次描述。</div>'):'<div class="notice">'+(j.skipped&&j.status==='cancelled'?I18N.t('此項已跳過；其他項目照常排程。'):j.status==='draft'?I18N.t('草稿尚未執行。檢查 prompt 後送入排程。'):j.status==='queued'?I18N.t('等待同一台機器前面的任務完成。'):I18N.t('執行狀態與日誌會自動更新。'))+'</div>'}${(r.prompt_conflicts||[]).map((x,i)=>I18N.tpl`<div class="notice">有較新的人工修改，已保留目前描述。<button data-action="prompt-proposal" data-index="${i}">查看 VLM 提案</button></div>`).join('')}<div class="section-head top-spaced"><h3>自動保存的 log</h3><a class="button small" href="/api/health" data-action="download-log">下載</a></div><pre class="log" id="run-log"></pre><details open><summary>執行程式即時 log</summary><pre class="log" id="native-log"></pre></details>`;$('#run-log').textContent=vm.logs;$('#native-log').textContent=p.native_tail||I18N.t('尚無分段 log。');pollLog().catch(error);}
+function selectJob(j){alignJobPreview();$('#job-preview').scrollTop=0;const changed=vm.job?.id!==j.id;vm.job=j;if(changed){vm.lastLog=0;vm.logs='';}const c=j.config,r=j.remote||{},p=r.progress||{};if(j.status==='draft'&&('prompt' in c||c.kind==='storyboard'))return previewDraft(j);$('#job-preview').innerHTML=I18N.tpl`<div class="section-head"><h2>執行紀錄與結果</h2>${jobBadge(j)}</div><small class="mono">${j.id.slice(0,12)}</small>${elapsedLabel(j)}${p.total&&c.kind!=='enhance_prompt'?I18N.tpl`<progress id="job-progress" value="${p.done}" max="${p.total}"></progress><p id="progress-label" class="help">已完成 ${p.done} / ${p.total} 段。單段生成細節見下方 Tela log。</p>`:''}${c.kind==='enhance_prompt'?enhanceProgress(j)+enhancementResults(j):j.status==='succeeded'&&c.adapter==='maintenance'?I18N.t('<div class="notice">程式維護已完成。新建立的任務使用目前設定的版本；既有工作保持原執行版本。</div>'):(j.remote?.files?.['output.'+(c.output_ext||'mp4')]||j.status==='succeeded')&&!c.kind.endsWith('_prompt')?resultPreview(j):c.kind.endsWith('_prompt')&&j.status==='succeeded'?I18N.t('<div class="notice">提示詞已生成。請到素材頁查看、編輯；新建影片任務會使用這次描述。</div>'):'<div class="notice">'+(j.skipped&&j.status==='cancelled'?I18N.t('此項已跳過；其他項目照常排程。'):j.status==='draft'?I18N.t('草稿尚未執行。檢查 prompt 後送入排程。'):j.status==='queued'?I18N.t('等待同一台機器前面的任務完成。'):I18N.t('執行狀態與日誌會自動更新。'))+'</div>'}${(r.prompt_conflicts||[]).map((x,i)=>I18N.tpl`<div class="notice">有較新的人工修改，已保留目前描述。<button data-action="prompt-proposal" data-index="${i}">查看 VLM 提案</button></div>`).join('')}<div class="section-head top-spaced"><h3>自動保存的 log</h3><a class="button small" href="/api/health" data-action="download-log">下載</a></div><pre class="log" id="run-log"></pre><details open><summary>執行程式即時 log</summary><pre class="log" id="native-log"></pre></details>`;$('#run-log').textContent=vm.logs;$('#native-log').textContent=p.native_tail||I18N.t('尚無分段 log。');pollLog().catch(error);}
 async function pollLog(){if(!vm.job||!$('#run-log'))return;const id=vm.job.id;const d=await api('jobs.logs',{id,offset:vm.lastLog});if(vm.job?.id!==id)return;vm.lastLog=d.offset;vm.logs=(vm.logs+d.text).slice(-120000);const el=$('#run-log');if(el){const bottom=el.scrollHeight-el.scrollTop-el.clientHeight<40;el.textContent=vm.logs;if(bottom)el.scrollTop=el.scrollHeight;}}
 function jobEditor(j){
  vm.editJob=j;const editable=!j.dispatched&&['draft','queued'].includes(j.status),story=j.config.kind==='storyboard';
  const fields=story?I18N.tpl`<div class="field"><label for="edit-shots">逐鏡 Prompt、seed 與設定（JSON）</label><textarea class="prompt" id="edit-shots" ${editable?'':'readonly'}>${esc(JSON.stringify(j.config.options.shots,null,2))}</textarea></div>`:I18N.tpl`<div class="field"><label for="edit-seed">Seed</label><input id="edit-seed" type="number" min="0" max="4294967295" value="${j.config.seed}" ${editable?'':'readonly'}></div><div class="field"><label for="edit-prompt">最終 prompt</label><textarea class="prompt" id="edit-prompt" ${editable?'':'readonly'}>${esc(j.config.prompt)}</textarea></div>`;
- showDialog(story?I18N.t('分鏡最終設定'):I18N.t('最終 prompt'),`<p class="help">${editable?I18N.t('修改只影響這項尚未送出的工作。'):I18N.t('此任務已派送，以下為實際送出的設定。')}</p>${fields}${taskCatalog[j.config.kind]?.vram_budget_supported?vramField('edit-vram',vramValue(j.config),!editable):''}${editable?I18N.t('<button class="primary" data-action="job-save">儲存此項設定</button>'):''}`);
+ showDialog(story?I18N.t('分鏡最終設定'):I18N.t('最終 prompt'),`<p class="help">${editable?I18N.t('修改只影響這項尚未送出的工作。'):I18N.t('此任務已派送，以下為實際送出的設定。')}</p>${posePanel(j,'editor')}${fields}${!j.config.comfy&&taskCatalog[j.config.kind]?.vram_budget_supported?vramField('edit-vram',vramValue(j.config),!editable):''}${editable?I18N.t('<button class="primary" data-action="job-save">儲存此項設定</button>'):''}`);
 }
 function resourceEditor(j){vm.editJob=j;showDialog(I18N.t('設定 VRAM'),vramField('edit-vram',vramValue(j.config))+I18N.t('<button class="primary" data-action="job-save">儲存此項設定</button>'));}
 const actions={
  'copy-enhanced':async b=>{
   const field=b.closest('.field').querySelector('textarea');
   field.focus();field.select();await navigator.clipboard.writeText(field.value);
-  b.dataset.old=I18N.t('已複製');
+  b.textContent=I18N.t('已複製');
   setTimeout(()=>{b.textContent=I18N.t('複製提示詞');},1800);
  },
  'enhance':b=>openEnhance(b.dataset.id),
  'enhance-submit':async()=>{
-   const args={...vm.enhanceRequest,route:$('#story-route').value,machine:$('#story-machine').value,brief:$('#story-brief').value,auto_apply:$('#story-auto-apply').checked};
+   const args={...vm.enhanceRequest,route:$('#story-route').value,machine:$('#story-machine').value,brief:$('#story-brief').value,auto_apply:$('#story-auto-apply').checked,auto_enqueue:!!$('#story-auto-enqueue')?.checked};
    await api('batches.enhance',args);$('#dialog').close();await refreshDraft(args.id);await refresh();
  },
  'enhance-review':b=>reviewSuggestion(vm.batch.jobs.find(j=>j.id===b.dataset.id)),
@@ -416,15 +601,16 @@ const actions={
  'refmod-save':async()=>{const job=vm.refmodJob,name=$('#refmod-name').value.trim();if(!name)throw Error(I18N.t('請輸入 RefMod 名稱。'));await api('jobs.import_refmod',{id:job.id,name});await loadAssets();const batch=await api('batches.get',{id:job.batch});if(vm.batch?.id===job.batch){vm.batch=batch;renderBatch();}$('#dialog').close();},
  'asset-rename':b=>{vm.renameAsset=assetById(b.dataset.id);showDialog(I18N.t('修改素材名稱'),I18N.tpl`<div class="field"><label for="asset-name">名稱</label><input id="asset-name" value="${esc(vm.renameAsset.name)}"></div><button data-action="asset-rename-save">儲存名稱</button>`);},
  'asset-rename-save':async()=>{await api('assets.rename',{id:vm.renameAsset.id,revision:vm.renameAsset.revision,name:$('#asset-name').value});$('#dialog').close();await loadAssets();renderAssets();},
- 'refresh':async()=>{await refresh();if(vm.batch){vm.batch=await api('batches.get',{id:vm.batch.id});renderBatch();}else{if(['assets','compose'].includes(vm.page))await loadAssets();render();}},
+ 'refresh':async()=>{await refresh();if(vm.batch){vm.batch=await api('batches.get',{id:vm.batch.id});renderBatch();}else{if(['assets','compose','stories'].includes(vm.page))await loadAssets();render();}},
+ 'restart-hub':restartHub,
  'close-dialog':()=>$('#dialog').close(),
  'scan':async()=>{const r=await api('assets.scan');await loadAssets();await refresh();renderAssets();},
  'asset-tab':async b=>{vm.category=b.dataset.category;vm.assetSet.clear();renderAssets();},
  'asset-edit':b=>assetEditor(assetById(b.dataset.id)),
  'asset-save':async()=>{const a=vm.editAsset;await api('assets.edit',{id:a.id,revision:a.revision,description:$('#asset-description').value,scene:$('#asset-scene').value});$('#dialog').close();await loadAssets();renderAssets();},
- 'asset-preview':b=>{const a=assetById(b.dataset.id);showDialog(a.name,a.category==='ref_voice'?`<audio controls preload="none" src="/media/asset/${a.id}" style="width:100%"></audio>`:a.category==='ref_mods'?I18N.tpl`<a class="button" download href="/media/asset/${a.id}">下載 RefMod</a>`:/\.(png|jpe?g|webp|bmp)$/i.test(a.blob)?I18N.tpl`<img class="result-image" src="/media/asset/${a.id}" alt="素材">`:`<video controls preload="metadata" src="/media/asset/${a.id}"></video>`,true);},
+ 'asset-preview':async b=>{const a=assetById(b.dataset.id)||await api('assets.get',{id:b.dataset.id});showDialog(a.name,a.category==='ref_voice'?`<audio controls preload="none" src="/media/asset/${a.id}" style="width:100%"></audio>`:a.category==='ref_mods'?I18N.tpl`<a class="button" download href="/media/asset/${a.id}">下載 RefMod</a>`:/\.(png|jpe?g|webp|bmp)$/i.test(a.blob)?I18N.tpl`<img class="result-image" src="/media/asset/${a.id}" alt="素材">`:`<video controls preload="metadata" src="/media/asset/${a.id}"></video>`,true);},
  'clear-pick':b=>{pickSet(b.dataset.which).clear();$$(`[data-pick="${b.dataset.which}"]`).forEach(x=>x.checked=false);if(b.dataset.which==='canvas'||b.dataset.which==='source'&&taskForm().canvas_role){updateCanvasControls();updateVoiceControls();}updatePairCount();},
- 'pick-all':b=>{const set=pickSet(b.dataset.which),items=pickAssets(b.dataset.category,b.dataset.which);const all=items.every(a=>set.has(a.id));items.forEach(a=>all?set.delete(a.id):set.add(a.id));$$(`[data-pick="${b.dataset.which}"]`).forEach(x=>x.checked=set.has(x.value));if(b.dataset.which==='source'&&taskForm().canvas_role){updateCanvasControls();updateVoiceControls();}updatePairCount();},
+ 'pick-all':b=>{const set=pickSet(b.dataset.which),items=$$('.pick:not([hidden]) [data-pick]',b.closest('[data-role]')).map(x=>({id:x.value}));const all=items.every(a=>set.has(a.id));items.forEach(a=>all?set.delete(a.id):set.add(a.id));$$(`[data-pick="${b.dataset.which}"]`).forEach(x=>x.checked=set.has(x.value));if(b.dataset.which==='source'&&taskForm().canvas_role){updateCanvasControls();updateVoiceControls();}updatePairCount();},
  'plan':async()=>{if(vm.uploading)throw Error(I18N.t('正在匯入素材，請稍候。'));const b=await api('batches.plan',composeRequest());resetTaskFiles();location.hash='batch/'+b.id;},
  'vlm-selected':async()=>{if(!vm.assetSet.size)throw Error(I18N.t('請先選擇圖片。'));showDialog(I18N.t('生成本地 VLM 提示詞'),I18N.tpl`<p>將為 ${vm.assetSet.size} 張圖片產生提示詞。</p><div class="field"><label for="vlm-machine">執行機器</label><select id="vlm-machine">${machineOptions('local')}</select></div><button class="primary" data-action="vlm-plan">建立 VLM 任務草稿</button>`);},
  'vlm-missing':async()=>{
@@ -448,22 +634,57 @@ const actions={
  'machine-check':async b=>{const h=await api('machines.check',{id:b.dataset.id});await refresh();if(vm.page==='machines')renderMachines();else renderQueue();if(!h.ok)error(Error(I18N.t('部分檢查未通過；請在機器設定展開檢查結果。')));},
 
  'preview-selection':b=>{const id=$('#'+b.dataset.select).value;if(!id)throw Error(I18N.t('請先選擇素材。'));return actions['asset-preview']({dataset:{id}});},
- 'maintain':async b=>{vm.maintenance={kind:b.dataset.kind,machine:b.dataset.id};showDialog(labels[b.dataset.kind],I18N.t('<p>正在檢查版本與已安裝檔案…</p>'));const p=await api('maintenance.prepare',{...vm.maintenance});showMaintenance(p);},
+ 'model-rescan':async()=>{
+   const request=vm.maintenance,root=$('#model-comfy').value.trim(),preview=vm.maintenancePreview;
+   if(modelPathChanged()){
+    await api('machines.set_comfy_root',{id:request.machine,comfy_root:root,expected:preview.models.comfy_root});
+    await refresh();
+   }
+   const p=await api('maintenance.prepare',{...request});
+   if(request===vm.maintenance&&$('#dialog').open&&$('#model-comfy'))showMaintenance(p);
+ },
+ 'model-group':b=>{
+   const selected=new Set(b.dataset.models.split(','));
+   const inputs=$$('[data-model-id]');
+   for(const input of inputs)input.checked=selected.has(input.dataset.modelId)&&!input.closest(".model-row").querySelector(".model-installed");
+   inputs[0]?.dispatchEvent(new Event('change',{bubbles:true}));
+ },
+ 'maintain':async b=>{const request=vm.maintenance={kind:b.dataset.kind,machine:b.dataset.id};showDialog(labels[b.dataset.kind],I18N.t('<p>正在檢查版本與已安裝檔案…</p>'));const p=await api('maintenance.prepare',{...request});if(request===vm.maintenance&&$('#dialog').open)showMaintenance(p);},
  'maintain-check':async()=>{const options={version:$('#maint-version').value,cuda:$('#maint-cuda')?.value||'cu128'};const p=await api('maintenance.prepare',{...vm.maintenance,options});showMaintenance(p);},
- 'maintain-enqueue':async()=>{let p=vm.maintenancePreview;if(p.models){const models=$$('[data-model-id]:checked').map(x=>x.dataset.modelId);if(!models.length)throw Error(I18N.t('請選擇要檢查與安裝的模型。'));if(models.length!==p.models.items.length)p=await api('models.check',{machine:vm.maintenance.machine,models});}const b=await api('maintenance.enqueue',{id:p.id});$('#dialog').close();await refresh();location.hash='batch/'+b.id;},
+ 'maintain-enqueue':async()=>{let p=vm.maintenancePreview;if(p.models){if(modelPathChanged())throw Error(tr('請先儲存位置並重新檢查','Save and rescan first'));const models=$$('[data-model-id]:checked').map(x=>x.dataset.modelId);if(!models.length)throw Error(I18N.t('請選擇要檢查與安裝的模型。'));if(models.length!==p.models.items.length)p=await api('models.check',{machine:vm.maintenance.machine,models});}const b=await api('maintenance.enqueue',{id:p.id});$('#dialog').close();await refresh();location.hash='batch/'+b.id;},
  'machine-edit':b=>machineEditor(vm.state.machines.find(m=>m.id===b.dataset.id)),
- 'machine-save':async()=>{const c={id:vm.editMachine?.id};if($('#m-h3-policy').checked)c.model_policy={checkpoint:'Sulphur3_10ErosMax_SingularityV2_TriPRISM_TurboFusion_realism_int8_convrot.safetensors',video_vae:'minimax_h3_video_vae_int8_convrot.safetensors'};for(const k of ['name','transport','address','root','engine_home','python','vlm_python','comfy_root','tela','preset'])c[k]=$('#m-'+k).value;c.wait_for_gpu=$('#m-gpu-guard').checked;c.port=Number($('#m-port').value);c.env=JSON.parse($('#m-env').value);c.model_profiles=JSON.parse($('#m-profiles').value);await api('machines.save',{config:c});$('#dialog').close();await refresh();renderMachines();},
+ 'machine-save':async()=>{const c={...vm.editMachine};delete c.model_policy;if($('#m-h3-policy').checked)c.model_policy={checkpoint:$('#m-h3').value.trim(),video_vae:'minimax_h3_video_vae_int8_convrot.safetensors'};for(const k of ['name','transport','address','root','engine_home','python','vlm_python','comfy_root','tela','preset'])c[k]=$('#m-'+k).value;c.wait_for_gpu=$('#m-gpu-guard').checked;c.port=Number($('#m-port').value);c.env=JSON.parse($('#m-env').value);c.model_profiles=JSON.parse($('#m-profiles').value);await api('machines.save',{config:c});$('#dialog').close();await refresh();renderMachines();},
  'machine-pause':async b=>{await api('machines.pause',{id:b.dataset.id,paused:b.dataset.paused!=='true'});await refresh();render();},
 
  'job-edit':b=>jobEditor(vm.batch.jobs.find(j=>j.id===b.dataset.id)),
  'job-save':async()=>{const args={id:vm.editJob.id,revision:vm.editJob.revision};if($('#edit-shots'))args.shots=JSON.parse($('#edit-shots').value);else if($('#edit-prompt'))Object.assign(args,{prompt:$('#edit-prompt').value,seed:Number($('#edit-seed').value)});if($('#edit-vram'))args.vram_gb=readVram('edit-vram');await api('jobs.edit',args);$('#dialog').close();vm.batch=await api('batches.get',{id:vm.batch.id});renderBatch();},
  'job-retry':async b=>{await api('jobs.retry',{id:b.dataset.id});vm.batch=await api('batches.get',{id:vm.batch.id});renderBatch();},
- 'show-result':b=>{const name=b.dataset.name;$('#result-video').src=`/media/result/${vm.job.id}/${name}`;$('#result-download').href=`/media/result/${vm.job.id}/${name}`;$('#result-download').download=vm.job.id+(name==='comparison.mp4'?'_compare.mp4':'.mp4');$('#result-download').textContent=I18N.t('下載 ')+$('#result-download').download;},
+ 'show-result':async b=>{const name=b.dataset.name;$('#result-video').src=`/media/result/${vm.job.id}/${name}`;$('#result-download').href=`/media/result/${vm.job.id}/${name}`;$('#result-download').download=vm.job.id+(name==='comparison.mp4'?'_compare.mp4':'.mp4');$('#result-download').textContent=I18N.t('下載 ')+$('#result-download').download;
+   try{await $('#result-video').play();}catch(e){if(e.name!=='AbortError')throw e;}
+ },
  'download-log':async()=>{let offset=0,text='';for(;;){const d=await api('jobs.logs',{id:vm.job.id,offset});text+=d.text;if(d.offset===offset)break;offset=d.offset;}const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([text],{type:'text/plain;charset=utf-8'}));a.download=vm.job.id+'.log';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);},
  'prompt-proposal':b=>{const x=vm.job.remote.prompt_conflicts[Number(b.dataset.index)];const a=assetById(x.id);vm.proposal=x;showDialog(I18N.t('VLM 提案（保留人工修改）'),I18N.tpl`<p class="help">套用時會以目前 revision 再次檢查，確認後才替換素材描述。</p><div class="field"><label for="proposal-description">角色描述</label><textarea id="proposal-description" rows="10">${esc(x.description)}</textarea></div><div class="field"><label for="proposal-scene">場景描述</label><textarea id="proposal-scene" rows="5">${esc(x.scene)}</textarea></div><button class="primary" data-action="proposal-apply">套用此提案</button>`);},
  'proposal-apply':async()=>{const a=await api('assets.get',{id:vm.proposal.id});await api('assets.edit',{id:a.id,revision:a.revision,description:$('#proposal-description').value,scene:$('#proposal-scene').value});$('#dialog').close();},
  'startup':async()=>{const s=await api('autostart');const r=await api('autostart',{action:s.enabled?'disable':'enable'});vm.startupEnabled=r.enabled;updateStartup();},
 };
+let jobListObserver;
+function alignJobPreview(){
+ const panel=$('#job-preview'),row=$('.job-row.selected:not([hidden])');
+ if(!panel)return;
+ const pane=panel.parentElement;
+ const offset=row&&pane.contains(row)&&matchMedia('(min-width:1101px)').matches
+   ? Math.max(0,row.getBoundingClientRect().top-pane.getBoundingClientRect().top):0;
+ panel.style.marginTop=offset+'px';
+}
+window.addEventListener('resize',alignJobPreview);
+function watchJobList(){
+ jobListObserver?.disconnect();
+ const list=$('#job-preview')?.previousElementSibling;
+ if(!list)return;
+ jobListObserver=new ResizeObserver(alignJobPreview);
+ jobListObserver.observe(list);
+ alignJobPreview();
+}
 function chooseJobRow(row){
  const j=vm.batch?.jobs.find(j=>j.id===row.dataset.jobId);if(!j)return;
  $$('.job-row').forEach(r=>{const selected=r===row;r.classList.toggle('selected',selected);r.setAttribute('aria-selected',String(selected));});
@@ -476,16 +697,25 @@ document.addEventListener('click',e=>{
  if(row&&!e.target.closest('button,a,input,select,textarea,video,audio'))chooseJobRow(row);
 });
 document.addEventListener('keydown',e=>{if(e.target.matches('[data-job-id]')&&['Enter',' '].includes(e.key)){e.preventDefault();chooseJobRow(e.target);}});
-document.addEventListener('change',async e=>{const x=e.target;if(x.id==='native-prompt-file'&&x.files[0])$('#native-prompt').value=await x.files[0].text();if(x.matches('[data-pick]')){const which=x.dataset.pick,set=pickSet(which),single=which==='mask'||taskForm().roles[which]?.max===1;if(x.checked&&single){set.clear();$$(`[data-pick="${which}"]`).forEach(y=>y.checked=y===x);}x.checked?set.add(x.value):set.delete(x.value);if(which==='canvas'||which==='source'&&taskForm().canvas_role){updateCanvasControls();updateVoiceControls();}updatePairCount();}if(x.matches('[data-asset-pick]')){x.checked?vm.assetSet.add(x.dataset.assetPick):vm.assetSet.delete(x.dataset.assetPick);$('#asset-selection').textContent=I18N.tpl`已選 ${vm.assetSet.size} 張`;}if(x.id==='task-kind'){resetTaskFiles();vm.kind=x.value;vm.imageSet.clear();vm.sourceSet.clear();vm.voiceSet.clear();vm.firstSet.clear();vm.lastSet.clear();vm.canvasSet.clear();vm.maskSet.clear();renderCompose();}if(x.id==='seed-mode')$('#task-seed').disabled=x.value!=='fixed';if(x.id==='asset-upload')await busy(null,()=>uploadAssets([...x.files]));});
-document.addEventListener('input',e=>{if(e.target.id==='asset-search'){$$('.asset-tile').forEach(a=>a.hidden=!a.dataset.name.includes(e.target.value.toLowerCase()));}});
+document.addEventListener('change',async e=>{const x=e.target;if(x.id==='native-prompt-file'&&x.files[0])$('#native-prompt').value=await x.files[0].text();if(x.matches('[data-pick]')){const which=x.dataset.pick,set=pickSet(which),single=which==='mask'||taskForm().roles[which]?.max===1;if(x.checked&&single){set.clear();$$(`[data-pick="${which}"]`).forEach(y=>y.checked=y===x);}x.checked?set.add(x.value):set.delete(x.value);if(which==='canvas'||which==='source'&&taskForm().canvas_role){updateCanvasControls();updateVoiceControls();}updatePairCount();}if(x.matches('[data-asset-pick]')){x.checked?vm.assetSet.add(x.dataset.assetPick):vm.assetSet.delete(x.dataset.assetPick);$('#asset-selection').textContent=I18N.tpl`已選 ${vm.assetSet.size} 項`;}if(x.id==='task-kind'){saveComposePreferences();clearComposeSelection();vm.kind=x.value;renderCompose();}if(x.id==='seed-mode')$('#task-seed').disabled=x.value!=='fixed';if(x.id==='asset-upload')await busy(null,()=>uploadAssets([...x.files]));});
+document.addEventListener('input',e=>{if(e.target.id==='asset-search')filterAssets();});
 window.addEventListener('hashchange',()=>route().catch(error));
-async function init(){await I18N.init();const d=await fetch('/api/bootstrap').then(r=>r.json());vm.token=d.token;const catalog=await api('catalog');rawCatalog=catalog.tasks;localizeCatalog();await refresh();await route();api('autostart').then(s=>{vm.startupEnabled=s.enabled;updateStartup();}).catch(()=>{});setInterval(async()=>{if(document.hidden||vm.busy)return;vm.busy=true;try{await refresh();if(vm.page==='queue'&&!vm.batch)renderQueue();if(vm.batch){const b=await api('batches.get',{id:vm.batch.id});if(vm.batch?.id!==b.id)return;const redraw=b.jobs.some((j,i)=>jobVersion(j)!==jobVersion(vm.batch.jobs[i]||{}))||b.status!==vm.batch.status;vm.batch=b;if(redraw)vm.refreshBatch=true;if(vm.refreshBatch&&!$('#dialog').open){vm.refreshBatch=false;renderBatch();return;}for(const j of b.jobs){const row=document.querySelector('[data-job-id="'+j.id+'"]');if(row&&row.dataset.jobVersion!==jobVersion(j)){row.dataset.jobVersion=jobVersion(j);row.querySelector('.job-controls').innerHTML=jobActions(j);}}if(vm.job){const j=b.jobs.find(j=>j.id===vm.job.id);if(j){const changed=j.status!==vm.job.status;vm.job=j;if(changed&&!$('#dialog').open)renderBatch();else{const prog=j.remote?.progress;if(prog?.total&&$('#job-progress')){$('#job-progress').value=prog.done;$('#job-progress').max=prog.total;$('#progress-label').textContent=I18N.tpl`已完成 ${prog.done} / ${prog.total} 段。單段生成細節見下方 Tela log。`;}if($('#native-log'))$('#native-log').textContent=j.remote?.progress?.native_tail||I18N.t('尚無分段 log。');await pollLog();}}}}}catch(e){$('#connection').classList.remove('online');$('#connection-text').textContent=I18N.t('連線中斷，重新確認中');}finally{vm.busy=false;}},3000);}
-init().catch(error);
+async function init(){await I18N.init();const d=await fetch('/api/bootstrap').then(r=>r.json());vm.token=d.token;const catalog=await api('catalog');rawCatalog=catalog.tasks;localizeCatalog();await refresh();await route();api('autostart').then(s=>{vm.startupEnabled=s.enabled;updateStartup();}).catch(()=>{});setInterval(async()=>{if(document.hidden||vm.busy)return;vm.busy=true;try{await refresh();if(vm.page==='queue'&&!vm.batch&&!document.activeElement?.closest('.queue-tools')&&!vm.dragGroup)renderQueue();if(vm.batch){const b=await api('batches.get',{id:vm.batch.id});if(vm.batch?.id!==b.id)return;const redraw=b.jobs.some((j,i)=>jobVersion(j)!==jobVersion(vm.batch.jobs[i]||{}))||b.status!==vm.batch.status;vm.batch=b;if(redraw)vm.refreshBatch=true;if(vm.refreshBatch&&!$('#dialog').open){vm.refreshBatch=false;renderBatch();return;}for(const j of b.jobs){const row=document.querySelector('[data-job-id="'+j.id+'"]');if(row&&row.dataset.jobVersion!==jobVersion(j)){row.dataset.jobVersion=jobVersion(j);row.querySelector('.job-controls').innerHTML=jobActions(j);}}if(vm.job){const j=b.jobs.find(j=>j.id===vm.job.id);if(j){const changed=j.status!==vm.job.status;vm.job=j;if(changed&&!$('#dialog').open)renderBatch();else{const prog=j.remote?.progress;if(prog?.total&&$('#job-progress')){$('#job-progress').value=prog.done;$('#job-progress').max=prog.total;$('#progress-label').textContent=I18N.tpl`已完成 ${prog.done} / ${prog.total} 段。單段生成細節見下方 Tela log。`;}if($('#native-log'))$('#native-log').textContent=j.remote?.progress?.native_tail||I18N.t('尚無分段 log。');await pollLog();}}}}}catch(e){$('#connection').classList.remove('online');$('#connection-text').textContent=I18N.t('連線中斷，重新確認中');}finally{vm.busy=false;}},3000);}
+async function startUI(){
+ if(typeof renderGallery!=='function'||typeof openStories!=='function'||typeof openAssetViewer!=='function'){
+  throw Error(I18N.t('介面模組載入不完整。請按「重啟 Hub」重新載入後端程式；關閉瀏覽器不會重啟 Hub。'));
+ }
+ await init();
+}
+// Deferred modules must all finish before init uses their renderers/actions.
+document.addEventListener('DOMContentLoaded',()=>startUI().catch(error),{once:true});
 
 document.addEventListener('play',e=>{$$('video,audio').forEach(x=>{if(x!==e.target)x.pause();});},true);
 document.addEventListener('input',e=>{if(['maint-version','maint-cuda'].includes(e.target.id)){const b=$('[data-action=maintain-enqueue]');if(b){b.disabled=true;b.textContent=I18N.t('請先重新檢查版本');}}});
 
-document.addEventListener('change',e=>{if(e.target.matches('[data-model-id]')){const p=vm.maintenancePreview,ids=new Set($$('[data-model-id]:checked').map(x=>x.dataset.modelId)),items=p.models.items.filter(x=>ids.has(x.id));$('[data-action=maintain-enqueue]').disabled=!items.length||items.some(x=>['missing','conflict'].includes(x.status))||[...new Map(items.filter(x=>['copy','download'].includes(x.status)).map(x=>[x.target,x])).values()].reduce((n,x)=>n+(x.bytes||0),0)+536870912>p.models.free_bytes;}});
+document.addEventListener('change',e=>{if(e.target.matches('[data-model-id]')){const p=vm.maintenancePreview,ids=new Set($$('[data-model-id]:checked').map(x=>x.dataset.modelId)),items=p.models.items.filter(x=>ids.has(x.id));const bytes=[...new Map(items.filter(x=>['copy','download'].includes(x.status)).map(x=>[x.target,x])).values()].reduce((n,x)=>n+(x.bytes||0),0);
+ $('#model-bytes').textContent=(bytes/1e9).toFixed(2);
+ $('[data-action=maintain-enqueue]').disabled=modelPathChanged()||!items.length||items.some(x=>['missing','conflict'].includes(x.status))||bytes+536870912>p.models.free_bytes;}});
 
 function updateCanvasControls(){if(!taskField('canvas')&&!taskForm().canvas_role)return;const a=canvasAsset(),video=a?.category==='ref_vids',audio=$('#native-audio'),voices=$('[data-role=voice]');if(audio){audio.closest('.field').hidden=!video;}if(voices)voices.hidden=!video;if(!video){vm.voiceSet.clear();$$('[data-pick=voice]').forEach(x=>x.checked=false);}}
 function updateVoiceControls(){const voice=$('[data-role=voice]'),audio=$('#native-audio');if(!voice||!audio)return;const canvas=taskField('canvas')||taskForm().canvas_role,available=!['forced','none'].includes(audio.value)&&(!canvas||canvasAsset()?.category==='ref_vids');voice.hidden=!available;if(!available){vm.voiceSet.clear();$$('[data-pick=voice]').forEach(x=>x.checked=false);}}
@@ -514,7 +744,7 @@ function updateStartup(){if(vm.startupEnabled!==undefined)$('#startup-status').t
 function switchLanguage(language){
  if(language===I18N.language||$('#dialog').open)return;
  const controls=$$('input[id],select[id],textarea[id]', $('#main')).filter(x=>x.type!=='file').map(x=>({id:x.id,value:x.value,checked:x.checked,selected:x.multiple?[...x.selectedOptions].map(o=>o.value):null}));
- const sets=Object.fromEntries(['imageSet','sourceSet','voiceSet','firstSet','lastSet','canvasSet','maskSet','assetSet'].map(key=>[key,[...vm[key]]]));
+ const sets=Object.fromEntries(['imageSet','secondarySet','sourceSet','voiceSet','firstSet','lastSet','canvasSet','maskSet','assetSet'].map(key=>[key,[...vm[key]]]));
  const scrolls=$$('[data-role] .selection,pre.log').map(x=>({id:x.id,role:x.closest('[data-role]')?.dataset.role,top:x.scrollTop,left:x.scrollLeft}));
  const details=$$('main details').map(x=>x.open),focus=document.activeElement,selection=focus?.selectionStart;
  const x=window.scrollX,y=window.scrollY;

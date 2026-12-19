@@ -30,7 +30,7 @@ class FakeVLM:
         self.config, self.closed, self.calls = config, False, 0
         self.instances.append(self)
 
-    def analyze(self, url):
+    def analyze(self, url, correction=''):
         self.calls += 1
         return self.response, self.reason
 
@@ -82,6 +82,31 @@ class WriterTests(unittest.TestCase):
             writer.parse_analysis(json.dumps(FACTS)[:-7], 'motion')
         self.assertEqual(writer.parse_analysis(json.dumps(FACTS), 'swap')['scene'], '')
 
+    def test_extra_note_is_ignored_but_required_fields_remain_validated(self):
+        raw = dict(FACTS, uncertain_details_note='Not a key; see uncertain_details above.')
+        self.assertEqual(writer.parse_analysis(json.dumps(raw), 'motion'), FACTS)
+        del raw['scene']
+        with self.assertRaisesRegex(ValueError, 'Missing VLM JSON fields: scene'):
+            writer.parse_analysis(json.dumps(raw), 'motion')
+
+    def test_schema_retry_then_continue_after_an_individual_failure(self):
+        with patch.object(FakeVLM, 'analyze', side_effect=[('{}', 'stop'), (json.dumps(FACTS), 'stop')]) as analyze:
+            self.assertEqual(self.run_main(), 0)
+        self.assertIn('Fix this validation error', analyze.call_args.args[1])
+        self.assertEqual(analyze.call_count, 2)
+
+        other = self.root / 'ref_pics/another.png'
+        other.write_bytes(b'another image')
+        with patch.object(FakeVLM, 'analyze', side_effect=[('{}', 'stop'), ('{}', 'stop'), (json.dumps(FACTS), 'stop')]):
+            self.assertEqual(self.run_main('--refresh'), 1)
+        progress = json.loads((self.root / '.vlm-prompts/progress.json').read_text())
+        self.assertEqual((2, 1), (progress['done'], len(progress['errors'])))
+        receipt = json.loads((self.root / '.vlm-prompts/completed.json').read_text())
+        self.assertEqual([self.image.name], receipt['images'])
+        saved = writer.output_paths(self.root, 'motion', self.image)['description'].read_bytes()
+        self.assertEqual(self.run_main(), 0)
+        self.assertEqual(saved, writer.output_paths(self.root, 'motion', self.image)['description'].read_bytes())
+
     def test_new_motion_is_read_automatically_and_audio_is_separate(self):
         self.assertEqual(self.run_main(), 0)
         paths = writer.output_paths(self.root, 'motion', self.image)
@@ -123,6 +148,7 @@ class WriterTests(unittest.TestCase):
         self.assertEqual(FakeVLM.instances, [])
         self.image.write_bytes(b'different image')
         self.assertEqual(self.run_main(), 2)
+        self.assertEqual([], json.loads((self.root / '.vlm-prompts/completed.json').read_text())['images'])
         self.assertEqual(FakeVLM.instances, [])
         self.assertEqual(self.run_main('--refresh'), 0)
         self.assertEqual(len(FakeVLM.instances), 1)
@@ -144,12 +170,11 @@ class WriterTests(unittest.TestCase):
         paths['description'].write_text('Manually reviewed character.', encoding='utf-8')
         for response, reason in [('not JSON', 'stop'), (json.dumps(FACTS), 'length')]:
             FakeVLM.response, FakeVLM.reason = response, reason
-            with self.assertRaises(ValueError):
-                self.run_main('--refresh')
+            self.assertEqual(self.run_main('--refresh'), 1)
             self.assertEqual(paths['description'].read_text(), 'Manually reviewed character.')
             self.assertFalse(paths['scene'].exists())
             self.assertTrue(FakeVLM.instances[-1].closed)
-        self.assertEqual(len(list((self.root / '.vlm-prompts').rglob('raw-*.txt'))), 2)
+        self.assertEqual(len(list((self.root / '.vlm-prompts').rglob('raw-*.txt'))), 4)
 
     def test_interrupted_publication_resumes_and_external_edit_is_preserved(self):
         plan = writer.plan_image(self.root, 'motion', self.image, self.config, False)

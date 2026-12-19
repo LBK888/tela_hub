@@ -164,7 +164,7 @@ tela-hub --data G:\my_hub_data --port 8766 open
 
 「機器設定 → 檢查與安裝模型」列出已安裝、可從該機 ComfyUI 複製及需要下載的權重，並顯示空間。確認後直接排程執行；每台機器仍一次執行一組。模型使用固定官方版本、SHA-256 與可續傳暫存檔，已有衝突檔案會保留。成功後只更新未來工作使用的模型設定。
 
-模型目錄的通用安裝選項與每台機器的實際生成設定分開；本專案已設定的本機與 GB10 以 `model_policy` 強制使用 Sulphur 主模型與同一份 INT8 Video VAE 編解碼。Viggle 仍需專用權重，pi-H3／AnyFlow 保留必要 adapter。詳見下方「本專案的 Sulphur／INT8 模型設定」。
+模型目錄的通用安裝選項與每台機器的實際生成設定分開；本專案已設定的本機與 GB10 以 `model_policy` 為影片工作指定 Sulphur 主模型與同一份 INT8 Video VAE 編解碼。Viggle 仍需專用權重，pi-H3／AnyFlow 保留必要 adapter。詳見下方「本專案的 Sulphur／INT8 模型設定」。
 
 CLI 與 UI 相同：
 
@@ -189,7 +189,7 @@ CLI 與 UI 相同：
 | Talking Head | 人物對鏡說話；可直接從對白文字生成聲音 | 生成對白，或鎖定既有音檔 |
 | I2V＋Audio | 一般圖片動畫，包含動作聲、環境音等 | 生成音訊，或鎖定既有音檔 |
 
-後兩者是原生生成的用途模板，並非各自獨立的模型。Talking Head 的範例對白請換成實際台詞；生成模式中的聲音參考用於條件參考，鎖定模式才保留原音檔內容。三者的 UI 均不提供「無音訊」。I2V 生成音訊對環境聲／音效有用途，已有完整配音時建議鎖定音檔。
+後兩者共用原生生成模型。Talking Head 模板不預填台詞。要生成對白，請填入說話者和原文，例如 `(S1) <d>[Chinese] 你來啦。</d>`。生成模式中的人聲樣本用於引導音色，已有完整配音時建議鎖定音檔。三者的 UI 均不提供「無音訊」。I2V 也能生成環境聲和動作聲。
 
 CLI 與 UI 使用同一組操作：
 
@@ -227,7 +227,7 @@ ComfyUI 需具有核心 `SAM3_VideoTrack`、`SAM3_TrackToMask` 節點及 PyTorch
 
 ## 本專案的 Sulphur／INT8 模型設定
 
-依本機與 GB10 的 `model_policy`，標準 MiniMax-H3 工作固定使用 `Sulphur3_10ErosMax_SingularityV2_TriPRISM_TurboFusion_realism_int8_convrot.safetensors`。FL2VA、Ref2VA、一般圖像、FaceFix、分鏡、AnyFlow 與 pi-H3 的標準主模型選擇均套用此設定，沒有 NVFP4 主模型自動回退；不額外疊加 LightX2V／Turbo Fusion LoRA。Text encoder 沿用指定 Heretic 模型。
+依本機與 GB10 的 `model_policy`，標準 MiniMax-H3 影片工作固定使用 `Sulphur3_10ErosMax_SingularityV2_TriPRISM_TurboFusion_realism_int8_convrot.safetensors`。FL2VA、Ref2VA、FaceFix、分鏡、AnyFlow 與 pi-H3 的標準主模型選擇均套用此設定，沒有 NVFP4 主模型自動回退；不額外疊加 LightX2V／Turbo Fusion LoRA。Text encoder 沿用指定 Heretic 模型。
 
 Video VAE 編碼、解碼共用 `minimax_h3_video_vae_int8_convrot.safetensors`，並明確指定 INT8 運算；這也適用於 RefMod 的視覺編碼。Viggle Remake 是獨立架構，仍需專用 checkpoint，介面會清楚說明；其 Video VAE 同樣為 INT8。pi-H3 與 AnyFlow 各自必要的專用 adapter 保留。
 
@@ -282,6 +282,8 @@ tela-hub batches plan --kind lip --machine local --image "D:\incoming\person.png
 2. 按「開始強化」只排程 VLM。每組獨立檢視素材，整理人物與場景，再處理動機、手部與道具連戲、視線、機位和時間，最後撰寫英文提示詞。對白及畫面文字保留原文。純文字工作依文字推演，RefMod 權重無法當成圖片看，可加參考圖或補充描述。
 3. 預設勾選「自動套用強化成功的提示詞」。即使關閉瀏覽器，成功的項目也會更新草稿。失敗、跳過或等待期間改過的項目會保留原稿。點「已套用提案」可比較強化前後的文字。若想先審閱再手動套用，請在開始強化前取消勾選。等強化完成後仍可編輯，確認後再送入生成排程。
 
+強化會核對 `<d>` 原文和次數。需要重複同一句時，請在原稿中按次數寫出。無言表演可保留動作聲，完全靜音的任務請省略對白。必要的可見文字請指定道具和位置。檢查成片時，逐句確認說話者、停頓、切鏡與片尾有沒有多餘人聲或字幕。提示詞中的時間僅供引導。
+
 | 工作 | 建議故事方式 |
 | --- | --- |
 | 故事影片、首尾幀、分鏡 | 場景與逐字對白、15 秒情緒微劇、18 秒因果微喜劇、20 秒近距離互動。也可選街訪跟拍、產品實證、固定鏡位揭曉或首尾動作銜接 |
@@ -292,6 +294,63 @@ tela-hub batches plan --kind lip --machine local --image "D:\incoming\person.png
 
 原生首幀、尾幀及雙端定位使用 I2VA、L2VA、FL2VA。一般圖片參考（含 I2V + Audio）依 Tela 的 `--ref` 使用 Ref2VA 六段格式。無參考影片生成採 T2VA。H3 Image 分純文字與圖片編輯。放大、烘焙、素材描述及維護工作不消費生成提示詞，因此不顯示強化。
 
-每部影片依影像軌長度取樣五個時間點，避開片尾只剩音訊的部分。若取不到畫面，系統會往前取樣並在紀錄中標示調整後的時間。快速動作可能漏掉，重要細節請寫進故事方向。音訊會讀取長度與前 180 秒的靜音區間，沒有語音轉文字。分段工作沿用同一提示詞。VLM 使用 65,536 tokens 的上下文，每輪最多生成 8,192 tokens（含思考）。素材觀察、故事、撰稿與一次格式修正的思考上限依序為 1,024、1,536、2,304、768。VLM 另有顯存需求，不受 Tela 渲染預算控制。
+每部影片依影像軌長度取樣五個時間點，避開片尾只剩音訊的部分。若取不到畫面，系統會往前取樣並在紀錄中標示調整後的時間。快速動作可能漏掉，重要細節請寫進故事方向。音訊會讀取長度與前 180 秒的靜音區間，沒有語音轉文字。分段工作沿用同一提示詞。VLM 使用 65,536 tokens 的上下文，每輪最多生成 8,192 tokens（含思考）。素材觀察、故事、撰稿與一次格式修正的思考上限依序為 1,024、1,536、2,304、1,536。VLM 另有顯存需求，不受 Tela 渲染預算控制。
+
+Motion control 的單圖／單影片配對會共用圖片與影片各自的觀察結果；抽樣畫面、影片長度及靜音分析也會快取。同一 VLM 機器上的不同工作或批次可重用，素材、模型或分析設定改變時會重新分析。每個配對仍獨立規劃與撰稿，撰稿時仍提供完整的五張影片抽樣。快取存於工作根目錄的 `.hub/enhance-cache`，紀錄中的 `Evidence cache hit` 表示已重用。
+
+素材庫補提示詞會忽略 JSON 的額外附註欄位，仍驗證所有必要欄位；格式不合時重試該張一次，失敗後繼續其他圖片。已完成的結果會匯回素材庫，即使整批有失敗；既有文字與版本衝突保護仍有效。批次維持失敗狀態並顯示錯誤，下一次「補上所有缺的提示詞」只選仍缺少內容的素材。已派送工作的程式快照不會改變，修正後請建立新的補缺工作。
 
 寫作及推理設計參考 [MiniMax H3](https://github.com/MiniMax-AI/MiniMax-H3/tree/main/skills/h3-prompt-writing) · [MiniMax H3 Image](https://github.com/MiniMax-AI/MiniMax-H3-Image/tree/main/skills/h3-image-prompt-writing) · [T8 Creative DNA](https://github.com/T8mars/minimax-h3-prompt-skill-T8) · [ComfyUI-llama-cpp VLM](https://github.com/LBK888/ComfyUI-llama-cpp_vlm)
+
+
+## 媒體瀏覽與 H3 圖片編輯
+
+建立任務、生成畫廊及素材庫的影片縮圖支援滑鼠懸停有聲播放，移開即暫停。瀏覽器若禁止有聲自動播放，先點擊縮圖播放一次。素材庫和畫廊可直接點縮圖放大；圖片和影片保持比例，高度不超過視窗的 80%。查看彈窗支援 ←／→ 上一筆／下一筆、↑／↓ 捲動、空白鍵播放／暫停影片、Delete 刪除（會先確認）。文字輸入欄內保留原本的編輯按鍵。畫廊「重新生成」先建立新 seed 的可編輯草稿，確認 prompt 後再送入排程。
+
+建立任務只記住每種工作上次的參數設定，例如重疊秒數、每段主體長度、輸出尺寸及 seed 模式；重新進入時不保留素材勾選。設定保存在目前瀏覽器。
+
+- **H3 Image**：零張參考圖為文字生圖；多選時逐張建立獨立工作，套用同一份 prompt，每項工作最多一張參考圖。
+- **H3 Image（多圖參考）**：主要圖一張，次要圖零至十五張；所有圖片共同編輯，不做素材配對批次。主要圖為 `<Picture 1>`，次要圖依勾選順序編號，可點標籤插入 prompt。提供人物取代、人物融入場景、更換物體、換衣、風格轉換和多人物融合模板。生成張數預設二，每張使用不同 seed。
+- 兩種 H3 圖片工作預設上限為 **2.0 MP**。模板參考 [MiniMax H3 Image 官方提示詞指南](https://github.com/MiniMax-AI/MiniMax-H3-Image#prompting-tips)，仍應明確寫出各圖提供的內容、位置及要保留的部分。
+
+### Motion Control 起始姿勢一致
+
+草稿可逐項、整批或只校正勾選項目。每次都取原始人物圖及驅動影片第 10 幀，若畫面接近全黑、全白或純色，會在前 60 幀內尋找替代。相同影片只抽取一次。人物側身或遮擋時，可用動作補充欄明確指定頭部方向、左右手和構圖。
+
+- 預設 Ideogram 骨架引導。執行機器的 ComfyUI/models/detection 下需要 vitpose-l-wholebody.onnx，VLM Python 需要 numpy、OpenCV 及 onnxruntime。適合畫面中央單人，無可靠骨架時會停止該項。
+- Ideogram 輪廓引導以 FFmpeg 產生邊緣圖，無需骨架模型。H3 Image 保留原雙圖法。ControlNet 採用五幀短片的首幀，屬實驗選項。
+- 勾選提示詞強化後，校正完成才會把新圖交給 VLM，自動套用成功結果。再勾選自動排程，所有指定項目都成功且未改動時才會送出。只選一部分會另外建立生成批次，其餘項目保留草稿。可關閉瀏覽器。完成代表檔案與版本驗證通過，不保證動作、外觀和手指完全符合。建議先用一項測試。
+
+### LoRA
+
+建立任務時展開 LoRA，按「掃描 LoRA」。掃描執行機器的 Tela 及 ComfyUI 模型目錄下的 loras 子目錄。可同時指定多個相容的 safetensors 權重並設定強度、Fold 或 Branch。切換執行機器會清除選擇。請確認基底架構、量化與授權，避免在已融合加速權重的模型上疊加同類加速器。LoRA 只影響最終生成，姿勢校正由獨立的輔助模型執行。
+
+
+### 重新載入更新後的 Hub
+
+Hub 是背景服務，關閉瀏覽器或再次執行 UI 啟動器都會沿用既有程序。更新程式後，請等佇列閒置，再按頂端的「重啟 Hub」。它使用閒置檢查，完成後自動重載網頁；不會中斷生成。亦可用 CLI `call hub.restart_idle`。每次服務啟動會固定當時的 HTML、JavaScript 與樣式，避免舊後端搭配新前端而出現缺少功能或 404。
+
+## 工作設定與批次強化
+
+- 每個素材區可分別搜尋檔名、描述、標記與收藏集，空格分隔的關鍵字需全部符合。全選／清除可見項目會保留其他勾選。
+- Upscale 可選 RelayVSR 2× 或 4×（需匹配的模型與 VAE），SeedVR2 3B 可選 2×、3×、4×。進階 JSON 的 upscaler 優先。
+- H3 Image 與 H3 Image（多圖參考）使用 MiniMax H3 Image 與自動圖片 VAE。影片的模型設定不會覆蓋這些工作。
+- 「強化整批」可勾選「套用後自動排入任務」。必須開啟自動套用。所有項目成功且版本仍吻合才會送出原草稿。若中途修改、跳過、取消或失敗，請回草稿檢查。暫停派單的機器會保留已排隊的工作。
+- 完成影片預設停在 0.1 秒。點「顯示結果」或「顯示比較」會從頭播放。
+- 透過 Hub 更新引擎成功後會清理比前一版更舊的受管理安裝。草稿、未完成工作或其他機器仍引用的版本會保留到後續更新。保留的前版可由機器設定指定執行檔。
+
+## Tela 0.5.25 工作
+
+「機器設定」中按「檢查與安裝模型」，可只選 Ideogram、ControlNet 或 SeedVR2 7B Sharp。下載前確認機器和空間。Ideogram 使用 [官方權重](https://huggingface.co/ideogram-ai/Ideogram-4.6-dev-Comfy)，請先取得存取權並在執行機器以 `hf auth login` 登入。Hub 在該機器讀取登入資訊，不要把 token 寫進工作設定。
+
+| 工作 | 設定 |
+|---|---|
+| Ideogram 4.6 dev（文字生圖） | 預設方圖、12 步。用雙引號指定正確字樣。張數預設 1。 |
+| Ideogram 4.6 dev（多圖參考編輯） | 一張主圖及最多 15 張次要圖，依序點標籤插入 the first image、the second image 等。每組預設產出兩張。背景鎖定沿用主圖尺寸，適合局部修改。融合與換風格請關閉。所有參考共用 20,480 個影像 token 的限制。 |
+| ControlNet | 使用 Fun ControlNet Union 2.0。控制圖或影片須預先製作深度、骨架或邊緣。另可選外觀參考圖。強度預設 1，採樣比例預設 0 到 1。 |
+| Dub | 選一部影片，輸入音效或對白描述。保留原影像，重新生成音軌。 |
+| Extend | 輸出秒數包含保留的開頭。影格數以 24 fps 計算。硬鎖定影片可用 5、22、39、56…幀，保留音訊用 39、90、141…幀。柔性參考允許其他幀數。 |
+| Spectral Tracing | 在支援的 H3 工作可選關閉、開啟或加速。加速模式也會簡化參考影像。僅適用單階段相容採樣器，不能套用於 ControlNet、Dub、Extend 或原生長片視窗。 |
+| Upscale | SeedVR2 7B Sharp 使用 7B Sharp FP16 檔及 EMA VAE。支援 2×、3×、4×。 |
+
+[官方 CLI 參考](https://github.com/sfumato-ai/tela/blob/v0.5.25/docs/cli.md)

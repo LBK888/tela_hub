@@ -35,6 +35,44 @@ class ExternalPlanningTests(unittest.TestCase):
 
     def plan(self,kind,files,**rest):return self.h.plan(dict(kind=kind,machine='local',files=files,seed=42,**rest))
 
+    def test_library_round_trip_from_agent(self):
+        service=Service(self.h)
+        def run(*argv,expected=0):
+            out,err=io.StringIO(),io.StringIO()
+            with patch.object(sys,'argv',['tela-hub','--data',str(self.h.data),*argv]),contextlib.redirect_stdout(out),contextlib.redirect_stderr(err),patch.object(cli,'call',side_effect=lambda data,port,op,args:service.call(op,args)):
+                code=cli.main()
+            self.assertEqual(expected,code,err.getvalue())
+            return json.loads(err.getvalue() if code else out.getvalue())
+        asset=run('assets','add',self.images[0],'--category','ref_pics','--description','紅色外套','--scene','窗邊')
+        key=asset['id']
+        again=run('assets','import',self.images[0],'--category','ref_pics','--description','duplicate')
+        self.assertEqual((again['id'],again['description']),(key,'紅色外套'))
+        service.call('media.notes',dict(scope='asset',ids=[key],tags='portrait'))
+        for term in ('紅色','窗邊','PORTRAIT'):
+            self.assertEqual([key],[a['id'] for a in run('assets','list','--category','ref_pics','--search',term)])
+        target=self.h.data/'agent copy.png'
+        info=run('assets','read',key,'--output',str(target))
+        self.assertEqual(info['media_path'],'/media/asset/'+key)
+        self.assertEqual(info['notes']['tags'],'portrait')
+        self.assertEqual(target.read_bytes(),Path(self.images[0]).read_bytes())
+        run('assets','read',key,'--output',str(target),expected=1)
+        self.assertEqual(target.read_bytes(),Path(self.images[0]).read_bytes())
+        plan=run('batches','plan','--kind','image','--machine','local','--image-id',key,'--prompt','Edit the portrait')
+        self.assertEqual(plan['jobs'][0]['config']['images'][0]['id'],key)
+
+    def test_cli_edit_and_guide_paths(self):
+        def plan(kind,*flags):
+            args=cli.parser().parse_args(['batches','plan','--kind',kind,'--machine','local','--prompt','Follow the pose',*flags])
+            return self.h.plan(cli.plan_request(args))['jobs']
+        for kind in ('ideogram_edit','image_edit'):
+            jobs=plan(kind,'--image',self.images[0],'--secondary-image',self.images[1],'--image-count','3','--seed','1')
+            self.assertEqual([1,2,3],[j['config']['seed'] for j in jobs])
+            self.assertEqual([Path(x).name for x in self.images],[a['name'] for a in jobs[0]['config']['images']])
+        job,=plan('controlnet','--control-image',self.images[0],'--image',self.images[1],'--control-strength','0.8')
+        self.assertEqual(job['config']['source']['name'],Path(self.images[0]).name)
+        self.assertEqual(job['config']['options']['control_strength'],.8)
+        with self.assertRaises(ValueError):plan('controlnet','--control-image',self.images[0],'--video',self.videos[0])
+
     def test_task_only_face_cartesian_and_mixed_upscale(self):
         before=self.h.asset_counts()
         face=self.plan('facefix',dict(images=self.images,videos=self.videos),task_only=True)

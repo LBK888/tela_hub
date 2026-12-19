@@ -34,6 +34,7 @@ END = ('succeeded', 'failed', 'cancelled')
 UNSET = object()
 
 def set_vram(config, value):
+    if config.get('comfy') and value is not None:raise ValueError('ComfyUI manages VRAM in its own workflow')
     if not supports_vram(config['kind']):raise ValueError('VRAM budget does not apply to this task')
     if value is not None and (isinstance(value,bool) or not isinstance(value,(int,float)) or not math.isfinite(value) or value<=0):
         raise ValueError('vram_gb must be a positive finite number or null for automatic memory management')
@@ -73,8 +74,9 @@ class Hub:
         self.data.mkdir(parents=True, exist_ok=True)
         for name in ('blobs', 'logs', 'results', 'thumbs'):
             (self.data / name).mkdir(exist_ok=True)
+        from .studio import SCHEMA
         with self.db() as db:
-            db.executescript('''
+            db.executescript(SCHEMA+'''
                 CREATE TABLE IF NOT EXISTS machines (
                     id TEXT PRIMARY KEY, config TEXT NOT NULL, health TEXT, checked REAL, paused INTEGER DEFAULT 0);
                 CREATE TABLE IF NOT EXISTS assets (
@@ -158,13 +160,41 @@ class Hub:
     def _missing(what):
         raise ValueError(f'Unknown {what}')
 
-    def machine_save(self, config):
+    def set_comfy_root(self, key, path, expected=None):
+        current=self.machine(key)
+        if expected is not None and expected!=current.get('comfy_root',''):
+            raise ValueError('Machine settings changed. Inspect again.')
+        snapshot={k:v for k,v in current.items() if k not in ('health','checked','paused')}
+        saved=self.machine_save(dict(snapshot,comfy_root=path),expected=snapshot)
+        return dict(id=key,comfy_root=saved['comfy_root'])
+
+    def machine_save(self, config, *, expected=None):
         from .agent import safe_id
         config = dict(config)
         for name in ('health', 'checked', 'paused'):
             config.pop(name, None)
         config['id'] = safe_id(config.get('id') or identifier())
-        for key in ('name', 'root', 'python', 'vlm_python', 'comfy_root', 'tela', 'preset'):
+        policy=config.get('model_policy')
+        if policy is not None and not isinstance(policy,dict):
+            raise ValueError('Invalid model policy')
+        if policy and 'checkpoint' in policy:
+            name=policy['checkpoint']
+            if (not isinstance(name,str) or not name.lower().endswith('.safetensors')
+                    or name.startswith('-') or any(c in name for c in '/\\:\n\r\x00')):
+                raise ValueError('Choose an H3 checkpoint filename')
+        comfy = config.get('comfy_root','')
+        if not isinstance(comfy,str):raise ValueError('Invalid ComfyUI root')
+        comfy = comfy.strip().strip('"')
+        if comfy:
+            from pathlib import PurePosixPath
+            folder = (PurePosixPath if config.get('transport')=='ssh' else Path)(comfy)
+            if not folder.is_absolute():raise ValueError('Use an absolute ComfyUI path on the selected machine')
+            if folder.name.lower()=='models':folder=folder.parent
+            if config.get('transport')=='local' and (folder/'ComfyUI'/'models').is_dir() and not (folder/'models').is_dir():
+                folder=folder/'ComfyUI'
+            comfy=str(folder)
+        config['comfy_root']=comfy
+        for key in ('name', 'root', 'python', 'vlm_python', 'tela', 'preset'):
             if not isinstance(config.get(key), str) or not config[key].strip():
                 raise ValueError(f'Missing machine field: {key}')
         if config.get('transport') not in ('local', 'ssh'):
@@ -181,11 +211,16 @@ class Hub:
         with self.db(True) as db:
             if db.execute('SELECT 1 FROM batches WHERE machine=? AND status IN ("running","queued")', (config['id'],)).fetchone():
                 raise ValueError('Pause and finish/cancel this machine queue before changing its configuration')
+            if expected is not None:
+                row=db.execute('SELECT config FROM machines WHERE id=?',(config['id'],)).fetchone()
+                if not row or json.loads(row[0])!=expected:raise ValueError('Machine settings changed. Inspect again.')
             db.execute('INSERT INTO machines(id,config) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET config=excluded.config,health=NULL,checked=NULL',
                        (config['id'], encode(config)))
         return config
 
-    def asset_import(self, path, category, name=None, original=None, *, task_only=False):
+    def asset_import(self, path, category, name=None, original=None, *, task_only=False, description=None, scene=None):
+        if any(text is not None and not isinstance(text,str) for text in (description,scene)):
+            raise ValueError('Asset description and scene must be strings')
         if category not in CATEGORIES:
             raise ValueError('Unknown asset category')
         path = Path(path).resolve(strict=True)
@@ -223,7 +258,9 @@ class Hub:
                 key=old['id']
             else:
                 db.execute('INSERT INTO assets(id,category,name,blob,original,info,description,scene,created,task_only) VALUES(?,?,?,?,?,?,?,?,?,?)',
-                           (key, category, name, blob, original or str(path), encode(info), sidecar('description'), sidecar('scene'), time.time(),int(task_only)))
+                           (key, category, name, blob, original or str(path), encode(info),
+                            description if description is not None else sidecar('description'),
+                            scene if scene is not None else sidecar('scene'), time.time(),int(task_only)))
         return self.asset(key)
 
     def asset_rename(self, key, revision, name):
@@ -309,7 +346,8 @@ class Hub:
 
     def assets(self, category=None):
         with self.db() as db:
-            return [self.asset_row(r) for r in db.execute('SELECT * FROM assets WHERE deleted=0 AND task_only=0 AND (? IS NULL OR category=?) ORDER BY category,name', (category, category))]
+            notes={r[0]:json.loads(r[1]) for r in db.execute("SELECT item,data FROM media_notes WHERE scope='asset'")}
+            return [dict(self.asset_row(r),notes=notes.get(r['id'],{})) for r in db.execute('SELECT * FROM assets WHERE deleted=0 AND task_only=0 AND (? IS NULL OR category=?) ORDER BY category,name', (category, category))]
 
     def asset_counts(self):
         with self.db() as db:
@@ -320,6 +358,19 @@ class Hub:
             row = db.execute('SELECT * FROM assets WHERE id=?', (key,)).fetchone()
             return self.asset_row(row) if row else self._missing('asset')
 
+    def asset_read(self, key):
+        from .agent import blob_name
+        with self.db() as db:
+            row=db.execute('SELECT * FROM assets WHERE id=? AND deleted=0',(key,)).fetchone()
+            if not row:raise ValueError('Unknown or removed asset')
+            asset=self.asset_row(row)
+            notes=db.execute("SELECT data FROM media_notes WHERE scope='asset' AND item=?",(key,)).fetchone()
+        path=self.data/'blobs'/blob_name(asset['blob'])
+        if not path.is_file():raise ValueError('Managed asset file is unavailable')
+        return dict(asset,notes=json.loads(notes[0]) if notes else {},bytes=path.stat().st_size,
+                    sha256=asset['blob'].split('.')[0],media_path='/media/asset/'+key,
+                    thumbnail_path=None if asset['category'] in ('ref_mods','ref_voice') else '/media/thumb/'+key)
+
     def asset_edit(self, key, revision, description, scene):
         with self.db(True) as db:
             updated = db.execute('UPDATE assets SET description=?,scene=?,revision=revision+1 WHERE id=? AND revision=? AND deleted=0',
@@ -329,6 +380,10 @@ class Hub:
         return self.asset(key)
 
     def plan(self, request):
+        if 'image_count' in request and request.get('kind') not in ('image_edit','ideogram','ideogram_edit'):
+            raise ValueError('image_count applies only to image_edit, ideogram and ideogram_edit')
+        if request.get('secondary_images') and request.get('kind') not in ('image_edit','ideogram_edit'):
+            raise ValueError('Use image_edit or ideogram_edit for secondary references')
         if 'files' in request:
             from .external_inputs import import_files
             request=import_files(self,request)
@@ -342,6 +397,15 @@ class Hub:
         machine['bundle'] = freeze_bundle(self.data)
         images = [self.asset(i) for i in dict.fromkeys(request.get('images', []))]
         if any(a.get('deleted') for a in images):raise ValueError('An image was removed from the library; reimport it before creating a new task')
+        from .native_job import validate_loras
+        loras=validate_loras(request.get('options',{}).get('lora',[]))
+        if machine.get('model_policy') and any(any(t in item.lower() for t in ('lightx2v','turbo_fusion','turbo_8step')) for item in loras):
+            raise ValueError('Do not stack a turbo LoRA on the fused video model')
+        spectral=request.get('options',{}).get('spectral','off')
+        if spectral!='off':
+            from .native_job import requirements
+            if kind.endswith('_prompt') or spectral not in ('on','speed'):raise ValueError('Invalid spectral mode')
+            requirements(kind,dict(spectral=spectral),machine)
         category = 'ref_char' if kind in ('swap', 'character_prompt') else 'ref_pics'
         if not images or any(a['category'] != category for a in images):
             raise ValueError(f'Select images from {category}')
@@ -413,6 +477,8 @@ class Hub:
                                         chunk_seconds=chunk, context_seconds=context, overlap_seconds=context*2,
                                         ref_size='0.92mp', guide_size='0.28mp',
                                         has_audio=has_audio))
+                    if loras:configs[-1]['lora']=loras
+                    if spectral!='off':configs[-1]['spectral']=spectral
         key = identifier()
         now = time.time()
         with self.db(True) as db:
@@ -459,7 +525,7 @@ class Hub:
             if options.get('canvas_id') and options['canvas_id']!=sources[0]['id']:raise ValueError('Canvas and selected target video must match')
             options['canvas_id']=sources[0]['id']
         if any(x['category'] not in ('ref_char','ref_pics') for x in images):raise ValueError('Image references must be character/scene images')
-        if any(x['category']!='ref_vids' for x in sources) or any(x['category']!='ref_voice' for x in voices):raise ValueError('Invalid reference category')
+        if (kind!='controlnet' and any(x['category']!='ref_vids' for x in sources)) or any(x['category']!='ref_voice' for x in voices):raise ValueError('Invalid reference category')
         extra_ids=[]
         for field in ('first_frame_id','last_frame_id','canvas_id','mask_id'):
             if options.get(field):extra_ids.append(options[field])
@@ -493,16 +559,37 @@ class Hub:
         if canvas and canvas['category']=='ref_vids' and not request.get('frames') and 'seconds' not in request:
             seconds=float(canvas['info'].get('format',{}).get('duration') or canvas['info']['streams'][0].get('duration',5))
         frames=1 if output in ('png','safetensors') else int(request.get('frames') or native_frames(math.ceil(float(seconds)*24-0.05)))
+        if kind=='dub' and sources:
+            frames=max(1,round(float(sources[0]['info'].get('format',{}).get('duration') or 5)*24))
         native_job.validate(kind,options,images,sources,voices,extras,frames)
+        if kind=='extend':
+            duration=float(sources[0]['info'].get('format',{}).get('duration') or 0)
+            if duration and options.get('anchor_frames',39)>math.ceil(duration*24):
+                raise ValueError('Opening anchor exceeds the source duration at 24 fps')
         native_job.requirements(kind,options,machine)
-        mp=Fraction(str(request.get('megapixels',1.2)))
+        mp=Fraction(str(request.get('megapixels',definition.get('megapixels_default',1.2))))
         if not Fraction(1,10)<=mp<=32:raise ValueError('MP must be 0.1..32')
-        aspect=str(request.get('aspect_ratio','9:16'))
+        aspect=str(request.get('aspect_ratio','1:1' if kind in native_job.IDEO else '9:16'))
         frame_id=options.get('first_frame_id') or options.get('last_frame_id')
         sizing_ref=canvas or next(iter(sources+images),None) or next((a for a in extras if a['id']==frame_id),None)
         if aspect=='original' and not sizing_ref:raise ValueError('Original aspect ratio requires an image or video')
         ratio=batch.display_ratio(sizing_ref['info']) if aspect=='original' else Fraction(aspect.replace(':','/'))
         geo=batch.geometry(ratio,math.floor(mp*1_000_000))
+        if kind=='dub' or options.get('snapback')=='on':
+            stream=next(s for s in sizing_ref['info']['streams'] if s.get('codec_type')=='video')
+            dims=[int(stream['width']),int(stream['height'])]
+            geo=dict(native=dims,final=dims)
+        if kind in native_job.IDEO:
+            w,h=geo['native']
+            if min(w,h)<256 or max(w,h)>8192 or w*h>4096**2 or max(w,h)>6*min(w,h):
+                raise ValueError('Ideogram requires 256–8192 px sides, <=16.78 MP and aspect <=6:1')
+            budget=0
+            for image in images:
+                stream=next(s for s in image['info']['streams'] if s.get('codec_type')=='video')
+                width,height=stream['width'],stream['height']
+                scale=min(1,math.sqrt(4096**2/(width*height)))
+                budget+=max(1,int(width*scale)//32)*max(1,int(height*scale)//32)
+            if budget>20480:raise ValueError('Ideogram reference token budget exceeded. Reduce image dimensions or reference count.')
         prompt_images=images or [a for a in extras if a['category'] in ('ref_char','ref_pics')]
         subject=prompt_images[0]['description'] if prompt_images else ''
         scene=prompt_images[0]['scene'] if prompt_images else ''
@@ -520,18 +607,25 @@ class Hub:
                 shot['prompt']=fill_prompt(shot['prompt'])
                 shot.setdefault('seed',(seed+index)%(2**32))
         asset_map={x['id']:dict(self.snapshot(x),category=x['category']) for x in images+sources+voices+extras}
-        reference_sources=[] if definition.get('form',{}).get('canvas_role')=='source' else sources
-        refs=[dict(self.snapshot(x),size='0.92mp' if x in images else '0.28mp' if x in sources else None) for x in images+reference_sources+voices]
+        reference_sources=[] if kind in ('controlnet','dub','extend') or definition.get('form',{}).get('canvas_role')=='source' else sources
+        refs=[dict(self.snapshot(x),size=None if kind in native_job.IDEO else '0.92mp' if x in images else '0.28mp' if x in sources else None) for x in images+reference_sources+voices]
         base=dict(kind=kind,adapter='native',machine=machine,images=[self.snapshot(x) for x in images],
                   refs=refs,asset_map=asset_map,options=options,prompt=text,seed=seed,frames=frames,
                   output_ext=output,size='x'.join(map(str,geo['native'])),final_size='x'.join(map(str,geo['final'])),
                   megapixels=float(mp),aspect_ratio=aspect)
+        if kind=='dub' or options.get('snapback')=='on':base.update(megapixels=None,aspect_ratio='original')
         if sources:base['source']=self.snapshot(sources[0])
         elif canvas and canvas['category']=='ref_vids':base['source']=self.snapshot(canvas)
         configs=[]
         for sampler in options.get('samplers') or [options.get('sampler')]:
             config=dict(base,options=dict(options))
             if sampler:config['options']['sampler']=sampler
+            if request.get('comfy'):
+                if kind in native_job.IDEO or kind in ('controlnet','dub','extend'):raise ValueError('Native Tela job required')
+                from .comfy_job import bind
+                if request.get('options',{}).keys()-{'audio','first_frame_id','last_frame_id'}:
+                    raise ValueError('ComfyUI uses workflow settings. Clear Tela advanced options first')
+                bind(config,request['comfy'],seconds)
             configs.append(config)
         return configs
 
@@ -609,11 +703,14 @@ class Hub:
                                                name=f'補上缺少提示詞 · {category} · {len(images)} 張')))
         return {'batches': batches, 'images': sum(len(j['config']['images']) for b in batches for j in b['jobs'])}
 
-    @staticmethod
-    def job_row(row):
+    def job_row(self,row):
         item = dict(row)
         item['config'] = json.loads(item['config'])
         item['remote'] = json.loads(item['remote']) if item['remote'] else None
+        if (item['remote'] or {}).get('recycled'):
+            from .artifacts import result_path
+            item['recycled']=[key for key in item['remote']['recycled']
+                              if not result_path(self.data,item['id'],key).is_file()]
         remote=item['remote'] or {};elapsed=remote.get('elapsed_seconds');estimated=False
         if item.get('skipped') and not item['dispatched']:elapsed=0
         if elapsed is None and item['status'] in END:
@@ -646,6 +743,8 @@ class Hub:
             jobs = [self.job_row(j) for j in db.execute('SELECT * FROM jobs WHERE batch=? ORDER BY position', (key,))]
             if row['status']=='draft':
                 attach(db,jobs)
+                from .pose_alignment import attach as attach_pose
+                attach_pose(db,jobs,self.data)
             return dict(row, jobs=jobs)
 
     def enhance(self, key, **kwargs):
@@ -721,6 +820,9 @@ class Hub:
 
     def enqueue(self, key):
         with self.db(True) as db:
+            from .pose_alignment import pending as pending_pose
+            if pending_pose(db,[r[0] for r in db.execute("SELECT id FROM jobs WHERE batch=? AND status='draft' AND skipped=0",(key,))]):
+                raise ValueError('Wait for starting-pose alignment before enqueueing')
             pending = db.execute('''SELECT 1 FROM jobs t JOIN enhancements e ON e.target=t.id
                 JOIN jobs w ON w.id=e.worker WHERE t.batch=? AND t.status='draft' AND t.skipped=0
                 AND e.applied=0 AND w.status NOT IN ('succeeded','failed','cancelled')
@@ -777,10 +879,38 @@ class Hub:
                 self._missing('machine')
         return self.machine(key)
 
+    def run_once(self,key):
+        # A single, explicitly requested job at a paused boundary. Keep the prior
+        # group sticky after completion, even across a Hub restart.
+        with self.db(True) as db:
+            target=db.execute("SELECT machine FROM batches WHERE id=? AND deleted=0 AND status='queued'",(key,)).fetchone()
+            if not target:raise ValueError('Choose a queued batch')
+            machine=target[0]
+            if not db.execute('SELECT paused FROM machines WHERE id=?',(machine,)).fetchone()[0]:
+                raise ValueError('Pause dispatch first')
+            if db.execute("SELECT count(*) FROM jobs WHERE batch=? AND status='queued'",(key,)).fetchone()[0]!=1:
+                raise ValueError('Only a single queued job can run once')
+            if db.execute('SELECT 1 FROM settings WHERE key=?',('once:'+machine,)).fetchone() or db.execute(
+                '''SELECT 1 FROM batches b JOIN jobs j ON j.batch=b.id WHERE b.machine=? AND
+                   (b.status='cancelling' OR j.status NOT IN ('draft','queued','succeeded','failed','cancelled'))''',(machine,)).fetchone():
+                raise ValueError('Wait for an idle worker')
+            prior=db.execute("SELECT id FROM batches WHERE machine=? AND status='running'",(machine,)).fetchone()
+            if prior:db.execute("UPDATE batches SET status='queued' WHERE id=?",(prior[0],))
+            db.execute("UPDATE batches SET status='running' WHERE id=?",(key,))
+            db.execute('INSERT INTO settings VALUES(?,?)',('once:'+machine,encode([key,prior[0] if prior else None])))
+        return self.batch(key)
+
     def claim(self, machine):
         with self.db(True) as db:
+            once=db.execute('SELECT value FROM settings WHERE key=?',('once:'+machine,)).fetchone()
+            if once:
+                key,prior=json.loads(once[0])
+                if not db.execute("SELECT 1 FROM batches WHERE id=? AND status IN ('running','cancelling')",(key,)).fetchone():
+                    db.execute("UPDATE batches SET status='running' WHERE id=? AND status='queued' AND deleted=0",(prior,))
+                    db.execute('DELETE FROM settings WHERE key=?',('once:'+machine,))
+                    once=None
             # Active group is sticky; queue reordering never interleaves its pairs.
-            row = db.execute('SELECT * FROM batches WHERE machine=? AND status IN ("running","cancelling") ORDER BY created LIMIT 1', (machine,)).fetchone()
+            row = db.execute('SELECT * FROM batches WHERE machine=? AND status IN ("running","cancelling") ORDER BY (id=?) DESC,created LIMIT 1', (machine,json.loads(once[0])[0] if once else '')).fetchone()
             paused = db.execute('SELECT paused FROM machines WHERE id=?', (machine,)).fetchone()[0]
             if not row:
                 if paused:
@@ -793,7 +923,8 @@ class Hub:
             if active:
                 return self.job_row(active)
             queued = db.execute('SELECT * FROM jobs WHERE batch=? AND status="queued" ORDER BY position LIMIT 1', (row['id'],)).fetchone()
-            if queued and not paused:
+            single=once and json.loads(once[0])[0]==row['id']
+            if queued and (not paused or single) and row['status']!='cancelling':
                 db.execute('UPDATE jobs SET status="starting",dispatched=1,updated=? WHERE id=?', (time.time(), queued['id']))
                 return dict(self.job_row(queued), status='starting', dispatched=1)
             if not queued:
@@ -802,6 +933,9 @@ class Hub:
                 stopped = row['status']=='cancelling' and all_statuses!={'succeeded'}
                 final = 'cancelled' if stopped or not statuses else 'failed' if 'failed' in statuses else 'cancelled' if 'cancelled' in statuses else 'succeeded'
                 db.execute('UPDATE batches SET status=?,completed_at=? WHERE id=?', (final,time.time(),row['id']))
+                if single:
+                    db.execute("UPDATE batches SET status='running' WHERE id=? AND status='queued' AND deleted=0",(json.loads(once[0])[1],))
+                    db.execute('DELETE FROM settings WHERE key=?',('once:'+machine,))
         return None
 
     def update_job(self, key, status, remote=None, error=None):
@@ -814,6 +948,10 @@ class Hub:
                 apply_completed(db, key, remote)
             db.execute('UPDATE jobs SET status=?,remote=COALESCE(?,remote),error=?,updated=? WHERE id=?',
                        (status, encode(remote) if remote is not None else None, error, time.time(), key))
+
+            if status=='succeeded' and current!='cancelling' and remote and remote.get('suggestions'):
+                from .enhancement import enqueue_completed
+                enqueue_completed(db,key)
 
     def apply_prompts(self, results):
         conflicts = []

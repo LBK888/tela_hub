@@ -53,6 +53,68 @@ Traditional Chinese versions use `.zh-TW.md`. These files live beside this entry
 in the repository. If only this file was supplied, resolve references under
 `https://github.com/LBK888/tela_hub/blob/main/`.
 
+## Read and add library content
+
+Use `capabilities.asset_categories` for accepted extensions. Categories are
+`ref_char` (characters), `ref_pics` (people/scenes), `ref_vids` (motion),
+`ref_voice` (speech), `ref_masks` and `ref_mods` (RefMod weights).
+Search by name, ID, description, scene, tag or collection. Read an asset before
+reusing its ID. The original media is available through `assets.read` at
+`media_path` relative to the active Hub loopback URL. Use a new local output
+path for a checksum-verified copy. Never modify the internal blob store.
+
+~~~text
+tela-hub assets list --category ref_pics --search portrait --limit 20
+tela-hub assets read ASSET_ID --output review.png
+tela-hub assets add portrait.png --category ref_pics --description-file portrait.txt --scene "Window light"
+tela-hub assets usage ASSET_ID
+tela-hub batches plan --kind image_edit --machine local --image-id PRIMARY_ID --secondary-id STYLE_ID --prompt-file edit.txt
+~~~
+
+`assets add` and `assets import` both use `assets.import`. Supply an absolute
+Hub-host path in API JSON. Initial `description` and `scene` override sidecar
+text on new imports. Identical content in a category reuses its ID and preserves
+existing text. Use `assets edit` with a fresh revision to change it. Use
+`--source-id` for motion videos or Lip audio and `--voice-id` for voice references.
+Use `jobs import-result` to add an existing output directly to the library.
+
+## Studio commands for agents
+
+Use `capabilities` to discover Service operations and `catalog` for task roles,
+`lora_modes`, `spectral_modes`, `pose_methods` and `upscalers`. An empty LoRA
+list in a task definition means the Hub UI offers no LoRA for that task.
+Use `call OP --file request.json` for other operations including `batches.bulk`,
+`stories.start`, `comfy.templates` and `comfy.check`.
+
+- Inspect `machines h3-models MACHINE`, `machines loras MACHINE` and
+  `models check --machine MACHINE`. Use the returned worker path for
+  `--lora "PATH:0.6:fold"`. Confirm architecture compatibility. For a move,
+  `machines set-comfy-root MACHINE --path WORKER_DIRECTORY` sets the folder
+  containing models. Use `--clear` for Tela only. Changing this setting requires
+  an idle machine and affects new plans. Check Tela first, then read-only ComfyUI.
+  Exclude installed models and review conflicts. Preview desired downloads
+  with repeated `--model ID` before `maintenance enqueue PREVIEW_ID`.
+- Use `image` for zero or one reference per output. Multiple `--image` values
+  produce separate jobs. For `image_edit` or `ideogram_edit` supply one
+  `--image`, then ordered `--secondary-image` paths and `--image-count N`.
+  Use `ideogram` for text only. ControlNet accepts one `--control-image` or
+  `--video` as guide, plus optional `--image` references. Use `dub` and
+  `extend` with `--video`. Use `--spectral on` only on compatible tasks and
+  `--upscaler seedvr2-7b:x2` for the separate Upscale task.
+- `batches align-pose BATCH --job ID:REVISION --method ideogram` schedules
+  alignment immediately. Repeat `--job` or use `--all` or `--failed`.
+  Add `--enhance` to enhance and apply prompts. Add `--auto-enqueue` only
+  for explicitly requested automatic rendering. Inspect the original
+  `batches get BATCH` for each job's `pose_alignment.status`, `phase`,
+  `guide_id` and `skeleton_failed`. Consider `--method outline` for failed
+  skeleton detection. Review the original, guide and aligned images before
+  manual enqueue. `jobs pose-image JOB --revision REV --choice original`
+  immediately restores the original on a draft. Use the new revision with
+  `--choice aligned` to reapply. Switching stops pending pose automation.
+- `jobs regenerate JOB` makes an editable draft with a new seed by default.
+  Review and edit the new draft before dispatch. Use `--same-seed` to preserve
+  the seed. `batches enhance BATCH --auto-enqueue` requires the entire draft.
+
 ## External files and per-job controls
 
 For external files, prefer direct planning: `batches plan --kind motion
@@ -66,7 +128,7 @@ inputs from the library while retaining managed copies. FaceFix expands face ima
 × videos, Inpainting renders per canvas, and Upscale processes each input separately.
 Default output is a draft; add `--enqueue` only when execution is requested.
 
-JSON/API uses `files` with images/videos/audio/first_frames/last_frames/canvas/mask.
+JSON/API uses `files` with images/secondary_images/control_image/videos/audio/first_frames/last_frames/canvas/mask.
 Existing ID arrays can be mixed with these paths. Flag paths resolve from cwd;
 relative JSON paths resolve from the JSON file's directory. Direct HTTP requires
 absolute Hub-host paths, not paths existing only on the GPU machine. Imports keep

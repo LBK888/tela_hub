@@ -5,6 +5,7 @@ from unittest.mock import Mock,patch
 from pathlib import Path
 
 import test_tela_hub as fixtures
+from batch_render import template_prompt
 from tela_hub import enhance_worker as w
 from tela_hub.catalog import catalog
 from tela_hub.core import Hub
@@ -32,6 +33,41 @@ class EnhancementTests(unittest.TestCase):
             dict(id=j['id'],prompts=prompts or ['proposal '+str(i)]) for i,j in enumerate(b['jobs'])]))
         self.h.claim('local')
         return self.h.batch(b['id'])
+
+    def test_auto_enqueue_only_complete_unchanged_batch(self):
+        k=self.b['id']
+        with self.assertRaises(ValueError):self.h.enhance(k,auto_apply=False,auto_enqueue=True)
+        with self.assertRaises(ValueError):self.h.enhance(k,ids=[self.b['jobs'][0]['id']],auto_enqueue=True)
+        self.service.call('batches.enhance',dict(id=k,auto_enqueue=True))
+        worker=self.h.claim('local')
+        remote=dict(suggestions=[dict(id=j['id'],prompts=['improved']) for j in self.b['jobs']])
+        Hub(self.h.data).update_job(worker['id'],'succeeded',remote)
+        self.assertEqual('queued',self.h.batch(k)['status'])
+        for j in self.h.batch(k)['jobs']:
+            self.assertEqual('queued',j['status'])
+            self.assertEqual('improved',j['config']['prompt'])
+
+    def test_auto_enqueue_waits_for_all_workers_and_respects_edits(self):
+        images=[self.f.add_asset('ref_pics',str(i)+'.png',format(i+100,'064x')+'.png') for i in range(9)]
+        batch=self.f.plan(images=images,seed=42)
+        workers=self.h.enhance(batch['id'],auto_enqueue=True)['jobs']
+        self.assertEqual(2,len(workers))
+        for i,worker in enumerate(workers):
+            self.assertEqual(self.h.claim('local')['id'],worker['id'])
+            remote=dict(suggestions=[dict(id=t['id'],prompts=['updated']) for t in worker['config']['items']])
+            self.h.update_job(worker['id'],'succeeded',remote)
+            draft=self.h.batch(batch['id'])
+            self.assertEqual('draft',draft['status'])
+            if not i:
+                first=draft['jobs'][0]
+                self.h.job_edit(first['id'],first['revision'],prompt='manual')
+        self.assertEqual('manual',draft['jobs'][0]['config']['prompt'])
+
+    def test_partial_enhancement_does_not_auto_enqueue(self):
+        self.h.enhance(self.b['id'],auto_enqueue=True)
+        w=self.h.claim('local')
+        self.h.update_job(w['id'],'succeeded',dict(suggestions=[dict(id=self.b['jobs'][0]['id'],prompts=['improved'])]))
+        self.assertEqual('draft',self.h.batch(self.b['id'])['status'])
 
     def test_uncaptioned_visual_draft(self):
         with self.h.db(True) as db:
@@ -218,6 +254,57 @@ class EnhancementTests(unittest.TestCase):
         self.assertIn('start=1',media[1][0])
         self.assertEqual(dict(Picture=1,Video=1,Audio=1),counts)
 
+    def test_motion_reuses_source_evidence_across_workers_and_keeps_final_frames(self):
+        cfg=self.h.enhance(self.b['id'])['jobs'][0]['config']
+        for asset in cfg['asset_map'].values():
+            (self.h.data/asset['blob']).write_bytes(asset['id'].encode())
+        settings_for_cache=settings(Path('missing'),'motion',False)
+        folder=self.h.data/'evidence'
+        raw=template_prompt('motion','A cat','the guide',True,'A quiet street')
+        def answer(engine, instruction, media, budget):
+            if instruction==w.EVIDENCE:
+                return 'Independent evidence '+media[0][0]
+            if 'short production brief' in instruction:
+                return 'Pair-specific plan'
+            return raw
+        with patch.object(w,'inspect_clip',return_value=(10,True)) as inspect, \
+             patch.object(w,'frame',side_effect=lambda p,t:(t,'frame')) as frame, \
+             patch.object(w,'pauses',return_value='start=1') as pauses, \
+             patch.object(w,'image_url',side_effect=lambda p:p.name),patch.object(w,'ask',side_effect=answer) as ask:
+            for item in cfg['items']:
+                w.enhance_one(None,item,cfg,self.h.data,Mock(),w.EvidenceCache(folder,settings_for_cache))
+            observations=[c for c in ask.call_args_list if c.args[1]==w.EVIDENCE]
+            self.assertEqual(3,len(observations))  # two pictures and one shared video
+            self.assertEqual(1,inspect.call_count)
+            self.assertEqual(5,frame.call_count)
+            self.assertEqual(1,pauses.call_count)
+            final=[c for c in ask.call_args_list if c.args[3]==2304]
+            self.assertEqual([6,6],[len(c.args[2]) for c in final])
+            self.assertNotIn('source_prompt',observations[0].args[1])
+            ask.reset_mock()
+            changed=dict(settings_for_cache,image_max_tokens=512)
+            w.enhance_one(None,cfg['items'][0],cfg,self.h.data,Mock(),w.EvidenceCache(folder,changed))
+            self.assertEqual(2,sum(c.args[1]==w.EVIDENCE for c in ask.call_args_list))
+            self.assertEqual(5,frame.call_count)
+
+    def test_evidence_cache_rejects_corruption_and_changed_media(self):
+        path=self.h.data/'clip.mp4'
+        path.write_bytes(b'first clip')
+        folder=self.h.data/'evidence'
+        cfg=settings(Path('missing'),'motion',False)
+        produce=Mock(return_value='sample')
+        cache=w.EvidenceCache(folder,cfg)
+        cache.sample('frame',path,dict(when=0),produce)
+        self.assertEqual(1,produce.call_count)
+        for record in (folder/'frame').glob('*.json'):
+            record.write_text('{corrupt',encoding='utf-8')
+        w.EvidenceCache(folder,cfg).sample('frame',path,dict(when=0),produce)
+        self.assertEqual(2,produce.call_count)
+        path.write_bytes(b'different clip')
+        cache.sample('frame',path,dict(when=0),produce)
+        cache.sample('frame',path,dict(when=5),produce)
+        self.assertEqual(4,produce.call_count)
+
     def test_text_only_without_attached_picture(self):
         b=self.h.plan(dict(kind='image',machine='local',prompt='Poster'))
         c=self.h.enhance(b['id'])['jobs'][0]['config']
@@ -229,6 +316,113 @@ class EnhancementTests(unittest.TestCase):
 
 
 class PromptTests(unittest.TestCase):
+    def test_segment_templates_pass_enhancement_checks(self):
+        for kind in ('motion','swap','lip'):
+            for audio in ([True] if kind=='lip' else [False,True]):
+                with self.subTest(kind=kind,audio=audio):
+                    raw=template_prompt(kind,'A cat','the guide',audio,'An empty studio')
+                    counts=dict(Picture=1,Video=int(kind!='lip'),Audio=int(audio))
+                    w.normalize(raw,'Ref2VA',counts,10,'')
+                    self.assertNotRegex(raw.lower(),r'subtitles?|overlays?|captions?')
+                    self.assertEqual(audio,'<Audio 1>' in raw)
+
+    def test_legacy_motion_missing_video_in_definitions(self):
+        raw=('subject_definitions: <Subject 1> from <Picture 1>\n<Audio 1>: Original sound.\n'
+             'summary: [reference generation] Follow the guide.\n'
+             'retention_analysis: <Video 1> motion attribute_transfer.\n'
+             'detailed_description: [Shot 1] A cat walks.\noverall_soundscape: Original.\nnon_diegetic_music: N/A')
+        counts=dict(Picture=1,Video=1,Audio=1)
+        item=dict(id='one',kind='motion',controls={},output='mp4',audio='generate',has_audio=True,
+                  frames=None,chunk=12,prompt=raw,size='810x1440',refmods=[])
+        config=dict(route='auto',brief='',asset_map={})
+        with patch.object(w,'inputs',return_value=([('guide',None)],counts,10)), \
+             patch.object(w,'ask',side_effect=['inventory','plan',raw,raw]) as ask:
+            result=w.enhance_one(None,item,config,Path('.'),Mock())
+        self.assertEqual(3,ask.call_count)
+        definitions=result['prompts'][0].split('summary:')[0]
+        for label in ('<Picture 1>','<Video 1>','<Audio 1>'):
+            self.assertEqual(1,definitions.count(label))
+        self.assertIn('fully_copy',ask.call_args.args[1])
+        with self.assertRaisesRegex(ValueError,'<Video 1>.*subject_definitions'):
+            w.normalize(raw,'Ref2VA',counts,10,'')
+        with self.assertRaisesRegex(ValueError,'Unavailable Video 2'):
+            w.normalize(raw.replace('<Video 1>','<Video 2>'),'Ref2VA',counts,10,'')
+
+    def test_spoken_lines_only_in_shots_and_only_as_often_as_supplied(self):
+        line='<d>[Chinese] 字幕呢？</d>'
+        raw=('integrated_multimodal_description: [Shot 1] (S1) '+line+
+             '\noverall_soundscape: Wind.\nnon_diegetic_music: N/A')
+        self.assertIn(line,w.normalize(raw,'T2VA',{},5,line))
+        twice=raw.replace(line,line+' (S1) '+line)
+        self.assertIn(line,w.normalize(twice,'T2VA',{},5,line+line))
+        for bad,source in [(twice,line),(raw,line+line),(raw.replace('Wind.',line),line),
+                           (raw.replace(line,'').replace('Wind.',line),line)]:
+            with self.subTest(bad=bad,source=source),self.assertRaisesRegex(ValueError,'dialogue'):
+                w.normalize(bad,'T2VA',{},5,source)
+
+    def test_locked_script_and_clean_repair(self):
+        a='<d>[Chinese] 你好。<scenetrans></d>'
+        b='<d>[English] Good morning.</d>'
+        ids='(S1) [[HUB_LINE_1]] (S2) [[HUB_LINE_2]]'
+        script='(S1) '+a+' (S2) '+b
+        self.assertEqual(script,w.restore_lines(ids,[a,b]))
+        self.assertEqual(script,w.restore_lines(script.replace('] ',']').replace('<scenetrans>',''),[a,b]))
+        for bad in [ids.replace('2]]','1]]'),ids.replace('1]]','3]]'),a,b+a,a+a,script.replace('好','壞'),script+b]:
+            with self.assertRaisesRegex(ValueError,'dialogue'):w.restore_lines(bad,[a,b])
+        item=dict(id='one',kind='multi_reference',controls={},output='mp4',audio='generate',
+                  has_audio=None,frames=120,chunk=None,prompt=script,size='810x1440',refmods=[],
+                  assets=[],shared=[],story_ref={'name':'test'})
+        raw=('integrated_multimodal_description: [Shot 1] '+ids+
+             '\noverall_soundscape: Wind.\nnon_diegetic_music: N/A')
+        with patch.object(w,'ask',side_effect=['plan','bad previous message',raw]) as ask:
+            result=w.enhance_one(None,item,dict(route='scene',brief='',asset_map={}),Path('.'),Mock())
+        self.assertNotIn('bad previous message',ask.call_args.args[1])
+        self.assertIn('[[HUB_LINE_1]]',ask.call_args.args[1])
+        self.assertIn(script,result['prompts'][0])
+
+    def test_talking_template_has_no_example_speech(self):
+        self.assertNotIn('<d>',catalog()['tasks']['talking_video']['prompt_template'])
+
+    def test_sound_policy_matches_connected_inputs(self):
+        for audio,has_audio,n,expected,rule in [
+            ('generate',True,1,'locked','fully_copy'),('generate',False,0,'silent','Silent'),
+            ('asset:voice',None,1,'locked','fully_copy'),('forced',None,1,'locked','fully_copy'),
+            ('none',None,0,'silent','Silent'),('generate',None,0,'generate','No audio input'),
+            ('generate',None,1,'generate','timbre only')]:
+            with self.subTest(audio=audio,has_audio=has_audio,n=n):
+                mode,policy=w.sound_policy(audio,has_audio,dict(Audio=n))
+                self.assertEqual(expected,mode)
+                self.assertIn(rule,policy)
+                if mode=='generate':
+                    self.assertIn('<scenetrans>',policy)
+                else:
+                    self.assertNotIn('<d>',policy)
+        line='<d>[English] Hello.</d>'
+        raw=('integrated_multimodal_description: [Shot 1] (S1) '+line+
+             '\noverall_soundscape: Room.\nnon_diegetic_music: N/A')
+        for policy in ('locked','silent'):
+            with self.assertRaisesRegex(ValueError,'dialogue'):
+                w.normalize(raw,'T2VA',{},5,'',policy=policy)
+        self.assertIn(line,w.normalize(raw,'T2VA',{},5,line,brief=line,policy='locked'))
+
+    def test_storyboard_audio_is_local_and_brief_dialogue_is_not_replayed(self):
+        line='<d>[English] Hello.</d>'
+        raw=('integrated_multimodal_description: [Shot 1] A wave.\n'
+             'overall_soundscape: N/A\nnon_diegetic_music: N/A')
+        speaking=raw.replace('A wave.','(S1) '+line)
+        shots=[dict(prompt='Wave',audio='none'),dict(prompt='Reply',audio='generate')]
+        item=dict(id='one',kind='storyboard',controls=dict(shots=shots),output='mp4',audio='generate',
+                  has_audio=None,frames=None,chunk=None,prompt='',size='810x1440',refmods=[],assets=[],shared=[])
+        config=dict(route='scene',brief=line,asset_map={})
+        with patch.object(w,'ask',side_effect=['plan',raw,speaking]) as ask:
+            result=w.enhance_one(None,item,config,Path('.'),Mock())
+        self.assertIn('Silent track',ask.call_args_list[1].args[1])
+        self.assertIn('Generate synchronized sound',ask.call_args_list[2].args[1])
+        self.assertEqual(1,''.join(result['prompts']).count(line))
+        shots[0]['audio']='generate'
+        with patch.object(w,'ask',side_effect=['plan',speaking,speaking]),self.assertRaisesRegex(ValueError,'dialogue'):
+            w.enhance_one(None,item,config,Path('.'),Mock())
+
     def test_multiple_reasoning_boundaries_never_return_intermediate_text(self):
         model=Mock()
         for text in ('hidden</think>more</think>result',
@@ -324,5 +518,9 @@ class PromptTests(unittest.TestCase):
                 self.assertEqual(('answer','stop'),engine.complete('x',[],2304))
             else:
                 with self.assertRaises(ValueError):engine.complete('x',[],2304)
-        self.assertEqual(2304,chat.call_args.kwargs['reasoning_budget'])
+        first,retry=chat.call_args_list[-2:]
+        self.assertEqual(2304,first.kwargs['reasoning_budget'])
+        self.assertEqual(1024,retry.kwargs['reasoning_budget'])
+        self.assertGreater(retry.kwargs['repeat_penalty'],first.kwargs['repeat_penalty'])
+        self.assertIn('Length limit',retry.kwargs['messages'][1]['content'][-1]['text'])
         self.assertTrue(chat.call_args.kwargs['reasoning_start_in_prompt'])

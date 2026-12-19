@@ -3,6 +3,8 @@ from __future__ import annotations
 
 # id -> Traditional Chinese label, English label, planning brief
 SKILLS = {
+    'foley': ('動作音效','Synchronized Foley','Describe specific contact sounds and their timing relative to existing actions. No music or added speech.'),
+    'ambience': ('環境音','Ambience','Build a credible ambient bed from visible surroundings and camera distance, without music or additional dialogue.'),
     'auto': ('自動選擇', 'Automatic', ''),
     'scene': ('場景與逐字對白', 'Scene and verbatim dialogue',
         'Separate immutable lines, speakers and props from gaps. Anchor foreground, working distance and background. '
@@ -11,7 +13,9 @@ SKILLS = {
     'drama15': ('15 秒情緒微劇', '15s emotional micro-drama',
         'Find one concrete want and one emotional change. Enter mid-action, reveal an obstacle through a familiar detail, '
         'show a small decision and let a look or changed habit land. Preserve the ending without forcing a twist. '
-        'For a dense script remove redundant views first. For a short clip choose just one decisive gesture.'),
+        'Keep scripted lines, speakers, silences, viewpoint and ending. Trim redundant views before actions. '
+        'Only for an outline explicitly open to new speech, place brief lines at motivated beats, never to fill time. '
+        'For a short clip choose just one decisive gesture.'),
     'comedy18': ('18 秒因果微喜劇', '18s cause-and-effect comedy',
         'Start with a mundane goal. Allow one odd premise only. Pick one mechanism (literal misunderstanding, '
         'misplaced efficiency, delayed reveal or role reversal). Show the clue before its consequence. '
@@ -43,7 +47,8 @@ SKILLS = {
         'Use the correct scene light direction, moving reflections and contact shadows. Never import a sheet background.'),
     'speech': ('口白與呼吸', 'Speech and breathing',
         'Tie mouth movement to the actual speech source. Allow a small breath, blink or gaze shift at real pauses, '
-        'keep the lips readable and the jaw relaxed between phrases. Do not invent words or additional speakers.'),
+        'keep the lips readable and the jaw relaxed between phrases. Listeners respond through gaze or gesture. '
+        'Keep off-camera voices off camera. Do not invent words or additional speakers.'),
     'listener': ('訪談反應', 'Interview reaction',
         'Use consistent eye line, listening posture and a restrained reaction at a phrase boundary. Keep speaker '
         'identity, camera axis and recording duration. Do not insert a reverse angle unless already requested.'),
@@ -63,6 +68,11 @@ SKILLS = {
 
 GENERAL = ('scene','drama15','comedy18','pov20','street','product','reveal','match','contact')
 ROUTES = {
+    'ideogram': ('layout','still','moment'),
+    'ideogram_edit': ('identity','repair','layout','still'),
+    'controlnet': ('performance','contact','identity'),
+    'extend': ('match','scene','contact'),
+    'dub': ('foley','ambience','speech'),
     **{kind: GENERAL for kind in ('reference_video','multi_reference','native_long_video','reference_cache',
                                 'refmod_render','storyboard','flow_sampler','anyflow_video')},
     'pi_video': ('match',) + GENERAL[:-2] + ('contact',),
@@ -76,6 +86,7 @@ ROUTES = {
     'facefix': ('repair','identity','speech'),
     'inpaint': ('repair','identity','contact'),
     'image': ('moment','layout','still'),
+    'image_edit': ('identity','repair','still'),
 }
 
 

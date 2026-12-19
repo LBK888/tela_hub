@@ -112,6 +112,44 @@ def install_engine(config,folder):
     result=subprocess.check_output([str(executable),'--version'],text=True).strip()
     return {'tela':str(executable.resolve()),'engine_home':str(home),'engine_version':result,'release':tag}
 
+def prune_releases(active,previous,protected):
+    """Prune only older Hub installations after successful activation."""
+    root=Path(active['engine_home']).resolve()/'releases'
+    def linked(path):
+        return path.is_symlink() or getattr(path,'is_junction',lambda:False)()
+    def version(path):
+        return tuple(map(int,path.name.lstrip('v').split('.')))
+    def release(exe):
+        if not exe:return None
+        path=Path(exe).resolve()
+        if not path.is_relative_to(root) or not path.is_file():return None
+        tag=path.relative_to(root).parts[0]
+        if re.fullmatch(r'v?\d+\.\d+\.\d+',tag):return root/tag
+    current=release(active['tela'])
+    rollback=release(previous)
+    if not current or linked(root) or not rollback or current==rollback:return []
+    keep={current,rollback}
+    keep.update(release(path) for path in protected)
+    removed=[]
+    for folder in root.iterdir():
+        if (folder in keep or not re.fullmatch(r'v?\d+\.\d+\.\d+',folder.name)
+                or not folder.is_dir() or linked(folder) or folder.resolve()!=folder
+                or version(folder)>=min(version(current),version(rollback))):continue
+        variants=list(folder.iterdir())
+        if not variants or any(linked(p) or not re.fullmatch(r'arm64-source|(?:windows|linux)-x86_64-cu(?:128|134)',p.name)
+                               or not (p/'installation.json').is_file() for p in variants):continue
+        for variant in variants:
+            manifest=json.loads((variant/'installation.json').read_text(encoding='utf8'))
+            exe=(variant/manifest['executable']).resolve()
+            if (manifest.get('release')!=folder.name or not exe.is_relative_to(variant)
+                    or exe.name not in ('tela','tela.exe') or not exe.is_file()):break
+        else:
+            if any(linked(p) for p in folder.rglob('*')):continue
+            shutil.rmtree(folder)
+            removed.append(folder.name)
+    return removed
+
+
 def update_hub(config,folder):
     home=Path(config['hub_home']).resolve()
     if (home/'.git').exists():

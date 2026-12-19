@@ -7,8 +7,9 @@ from pathlib import Path
 import sys
 
 from .core import Hub, REPO
-from .transport import check_machine
-from .artifacts import NAMES, result_path
+from . import studio, stories, story_flow, bridge, comfy_job
+from .transport import check_machine, Transport
+from .artifacts import NAMES, result_path, recover_comparison
 
 
 def startup_file():
@@ -38,23 +39,85 @@ class Service:
         self.hub = hub
         self.port = port
 
+    def request_idle_restart(self):
+        """Ask the existing supervisor to reload an updated source checkout."""
+        with self.hub.db(True) as db:
+            # Paused groups remain running between jobs. Never interrupt a live worker.
+            if (db.execute("SELECT 1 FROM settings WHERE key LIKE 'once:%'").fetchone()
+                or db.execute("""SELECT 1 FROM batches b LEFT JOIN machines m ON m.id=b.machine
+                    WHERE b.status='cancelling' OR (b.status IN ('running','queued') AND COALESCE(m.paused,0)=0)""").fetchone()
+                or db.execute("SELECT 1 FROM jobs WHERE status NOT IN ('draft','queued','succeeded','failed','cancelled')").fetchone()
+                or db.execute("SELECT 1 FROM story_runs WHERE phase IN ('planning','binding','blueprint','joining')").fetchone()
+                or db.execute("SELECT 1 FROM cleanups WHERE status='pending'").fetchone()):
+                raise ValueError('Wait for current work before restarting Hub')
+            db.execute("INSERT OR REPLACE INTO settings VALUES('restart_requested','1')")
+        return {'requested':True}
+
+    def lora_models(self,key):
+        m=self.hub.machine(key)
+        if m['transport']=='local':
+            from .model_store import lora_models
+            return lora_models(m)
+        transport=Transport(m,self.hub.data)
+        transport.deploy()
+        return transport.rpc(dict(action='lora_models',machine=m))
+
+    def h3_models(self,key):
+        m=self.hub.machine(key)
+        if m['transport']=='local':
+            from .model_store import h3_models
+            return h3_models(m)
+        transport=Transport(m,self.hub.data)
+        transport.deploy()
+        return transport.rpc(dict(action='h3_models',machine=m))
+
     def operations(self, a):
         h = self.hub
         return {
             'capabilities': self.capabilities,
+            'hub.restart_idle': self.request_idle_restart,
+            'batches.bulk': lambda: studio.bulk(h,a),
+            'jobs.regenerate': lambda: studio.regenerate(h,a),
+            'batches.align_pose': lambda: __import__('tela_hub.pose_alignment',fromlist=['schedule_batch']).schedule_batch(h,a),
+            'jobs.pose_image': lambda: __import__('tela_hub.pose_alignment',fromlist=['choose_image']).choose_image(h,a),
+            'jobs.align_pose': lambda: __import__('tela_hub.pose_alignment',fromlist=['schedule']).schedule(h,a),
+            'media.notes': lambda: studio.notes(h,a),
+            'assets.usage': lambda: studio.usage(h,a['id']),
+            'assets.hide_many': lambda: studio.hide_assets(h,a['revisions']),
+            'issues.dismiss': lambda: studio.dismiss(h,a),
+            'gallery.recycle': lambda: studio.recycle_gallery(h,a['ids']),
+            'stories.delete': lambda: stories.delete(h,a['revisions']),
+            'gallery.list': lambda: studio.gallery(h,a),
+            'stories.list': lambda: stories.search(h,a),
+            'stories.get': lambda: stories.fetch(h,[a['id']])[0],
+            'stories.save': lambda: stories.save(h,a),
+            'stories.import': lambda: stories.ingest(h,a),
+            'stories.export': lambda: stories.export(h,a),
+            'stories.start': lambda: story_flow.start(h,a),
+            'stories.runs': lambda: story_flow.runs(h),
+            'stories.join': lambda: story_flow.join(h,a['id']),
+            'vap.connect': lambda: bridge.connect(a.get('start') is True),
+            'comfy.templates': comfy_job.available,
+            'comfy.check': lambda: comfy_job.check(h,a),
             'catalog': lambda: __import__('tela_hub.catalog',fromlist=['catalog']).catalog(),
             'state': lambda: {'machines': h.machines(), 'batches': h.batches(),
-                             'assets': h.asset_counts()},
+                             'assets': h.asset_counts(), **studio.overview(h)},
+            'machines.loras': lambda: self.lora_models(a['id']),
+            'machines.h3_models': lambda: self.h3_models(a['id']),
             'machines.list': h.machines,
+            'machines.set_comfy_root': lambda: h.set_comfy_root(a['id'],a['comfy_root'],a.get('expected')),
             'machines.save': lambda: h.machine_save(a['config']),
             'machines.check': lambda: check_machine(h, a['id']),
+            'batches.run_once': lambda: h.run_once(a['id']),
             'machines.pause': lambda: h.pause(a['id'], a['paused']),
             'maintenance.prepare': lambda: h.maintenance_prepare(a['kind'],a['machine'],a.get('options',{})),
             'maintenance.enqueue': lambda: h.maintenance_enqueue(a['id']),
             'models.check': lambda: h.maintenance_prepare('install_models',a['machine'],{'models':a.get('models')}),
             'assets.list': lambda: filter_list(h.assets(a.get('category')), a),
             'assets.get': lambda: h.asset(a['id']),
-            'assets.import': lambda: h.asset_import(a['path'], a['category'], a.get('name')),
+            'assets.read': lambda: h.asset_read(a['id']),
+            'assets.import': lambda: h.asset_import(a['path'], a['category'], a.get('name'),
+                                                   description=a.get('description'),scene=a.get('scene')),
             'assets.scan': lambda: h.import_folder(a.get('root') or h.machine('local')['root']),
             'assets.edit': lambda: h.asset_edit(a['id'], a['revision'], a['description'], a.get('scene', '')),
             'assets.rename': lambda: h.asset_rename(a['id'], a['revision'], a['name']),
@@ -62,7 +125,7 @@ class Service:
             'assets.plan_missing_prompts': lambda: h.plan_missing_prompts(a),
             'batches.list': lambda: filter_list(h.batches(), a),
             'batches.plan': lambda: h.plan(a),
-            'batches.enhance': lambda: h.enhance(a['id'],route=a.get('route','auto'),ids=a.get('ids'),machine=a.get('machine'),brief=a.get('brief',''),auto_apply=a.get('auto_apply',True)),
+            'batches.enhance': lambda: h.enhance(a['id'],route=a.get('route','auto'),ids=a.get('ids'),machine=a.get('machine'),brief=a.get('brief',''),auto_apply=a.get('auto_apply',True),auto_enqueue=a.get('auto_enqueue',False)),
             'batches.apply_enhancements': lambda: h.apply_enhancements(a['id'],a.get('ids'),a.get('workers')),
             'batches.resources': lambda: h.batch_resources(a['id'],a['vram_gb']),
             'batches.get': lambda: h.batch(a['id']),
@@ -76,6 +139,7 @@ class Service:
             'jobs.skip': lambda: h.job_stop(a['id'],a['revision']),
             'jobs.cancel': lambda: h.job_stop(a['id'],a['revision'],active=True),
             'jobs.retry': lambda: h.retry(a['id']),
+            'jobs.compare': lambda: recover_comparison(h,a['id']),
             'jobs.import_refmod': lambda: h.import_refmod(a['id'], a.get('name')),
             'jobs.import_result': lambda: h.import_result(a['id'],a['name'],a.get('category'),a.get('artifact')),
             'jobs.logs': lambda: h.logs(a['id'], a.get('offset', 0)),
@@ -89,7 +153,8 @@ class Service:
         from .contract import OPERATIONS
         from .catalog import catalog
         from .external_inputs import FILE_FIELDS
-        return {'schema_version':1, 'operations':{name:OPERATIONS[name] for name in self.operations({})},
+        from .core import CATEGORIES
+        return {'schema_version':1, 'asset_categories':{key:sorted(ext) for key,ext in CATEGORIES.items()}, 'operations':{name:OPERATIONS[name] for name in self.operations({})},
                 'catalog':catalog(), 'external_files':{'operation':'batches.plan','fields':FILE_FIELDS,'path_base':'absolute paths on the Hub host; CLI JSON paths resolve relative to the request file','imports':'managed, deduplicated copies; existing asset ID arrays can be mixed with files'}, 'transport':{'cli':'tela-hub call OP --file request.json',
                 'stdin':'tela-hub call OP @-', 'http':'POST /api/call',
                 'authentication':'X-Hub-Token from loopback /api/bootstrap'},
@@ -113,7 +178,11 @@ def filter_list(items, args):
         if args.get(key) is not None: items=[x for x in items if x.get(key)==args[key]]
     if args.get('search'):
         term=str(args['search']).casefold()
-        items=[x for x in items if term in x.get('name','').casefold() or term in x['id'].casefold()]
+        def matches(item):
+            notes=item.get('notes') or {}
+            values=[item.get('name'),item['id'],item.get('description'),item.get('scene'),notes.get('tags'),notes.get('collection')]
+            return any(term in str(value).casefold() for value in values if value)
+        items=[x for x in items if matches(x)]
     if args.get('newest'):
         if items and 'completed_at' in items[0]:
             items=sorted(items,key=lambda b:(b['completed_at'] or b['created'],b['created']),reverse=True)

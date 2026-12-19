@@ -23,17 +23,34 @@ import uuid
 TERMINAL = {'succeeded', 'failed', 'cancelled'}
 
 
+def retry_share(operation, *args):
+    # A status poll or antivirus can briefly open the destination without FILE_SHARE_DELETE.
+    for delay in (.02, .04, .08, .16, .32, .5, .75, 1, None):
+        try:
+            return operation(*args)
+        except OSError as exc:
+            if delay is None or getattr(exc, 'winerror', None) not in (5, 32, 33):
+                raise
+            time.sleep(delay)
+
+
 def atomic(path, data):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_name(path.name + '.' + uuid.uuid4().hex + '.tmp')
-    temp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
-    os.replace(temp, path)
+    try:
+        temp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
+        retry_share(os.replace, temp, path)
+    finally:
+        try:
+            temp.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def read(path, default=None):
     try:
-        return json.loads(Path(path).read_text(encoding='utf-8'))
+        return json.loads(retry_share(Path(path).read_text,'utf-8'))
     except FileNotFoundError:
         return default
 
@@ -41,6 +58,28 @@ def read(path, default=None):
 def digest(path):
     with open(path, 'rb') as stream:
         return hashlib.file_digest(stream, 'sha256').hexdigest()
+
+
+def prompt_results(folder, config, partial=False):
+    mode = 'swap' if config['kind'] == 'character_prompt' else 'motion'
+    stage = folder / 'vlm'
+    image_dir = stage / ('ref_char' if mode == 'swap' else 'ref_pics')
+    receipt = read(stage / '.vlm-prompts/completed.json', {})
+    completed = set(receipt.get('images', [])) if receipt or partial else {i['name'] for i in config['images']}
+    results = []
+    for item in config['images']:
+        if item['name'] not in completed:
+            continue
+        image = image_dir / item['name']
+        desc = image.with_name(image.name + '.description.txt')
+        scene = image.with_name(image.name + '.scene.txt')
+        description = desc.read_text(encoding='utf-8-sig')
+        environment = scene.read_text(encoding='utf-8-sig') if scene.exists() else ''
+        if not description.strip() or (mode == 'motion' and not environment.strip()):
+            raise ValueError('Incomplete committed prompt for ' + item['name'])
+        results.append(dict(id=item['id'], revision=item['revision'], description=description,
+                            scene=environment, missing_fields=item.get('missing_fields', [])))
+    return results
 
 
 def alive(pid):
@@ -264,7 +303,8 @@ def comparison(source, output, destination, log, cancel=None, tree=None):
     panel = f'scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=24,setpts=PTS-STARTPTS'
     command = ['ffmpeg', '-nostdin', '-v', 'error', '-y', '-threads', '1', '-i', str(source),
                '-threads', '1', '-i', str(output), '-filter_complex_threads', '1',
-               '-filter_complex', f'[0:v]{panel}[a];[1:v]{panel}[b];[a][b]hstack=inputs=2:shortest=1[v]',
+               # Retain the last control frame or opening image for the full output duration.
+               '-filter_complex', f'[0:v]tpad=stop_mode=clone:stop=-1,{panel}[a];[1:v]{panel}[b];[a][b]hstack=inputs=2:shortest=1[v]',
                '-map', '[v]', '-map', '1:a?', '-c:v', 'libx264', '-threads', '1',
                '-preset', 'veryfast', '-crf', '26', '-c:a', 'aac', '-b:a', '128k',
                '-pix_fmt', 'yuv420p', '-shortest', '-movflags', '+faststart', str(pending)]
@@ -283,7 +323,7 @@ def comparison(source, output, destination, log, cancel=None, tree=None):
                 time.sleep(.3)
             if child.returncode:
                 raise RuntimeError(f'Comparison failed with code {child.returncode}')
-    os.replace(pending,destination)
+    retry_share(os.replace,pending,destination)
 
 
 def wait_gpu_idle(folder, state):
@@ -315,10 +355,15 @@ def segment_command(config, base, folder, scripts):
                '--chunk-seconds', str(config['chunk_seconds']),
                '--context-seconds', str(config['context_seconds']), '--seed', str(config['seed']),
                '--prompt', str(prompt)]
+    checkpoint=(machine.get('model_policy') or {}).get('checkpoint')
+    if checkpoint:
+        command+=['--checkpoint',checkpoint]
     if config.get('final_size') and config['final_size'] != config['size']:
         command += ['--final-size', config['final_size']]
     if (folder / 'output.work/state.json').exists():
         command += ['--resume']
+    for lora in config.get('lora',[]):command+=['--lora',lora]
+    if config.get('spectral'):command+=['--spectral',config['spectral']]
     if 'vram_budget' in config:command += ['--vram-budget',config['vram_budget']]
     return command
 
@@ -358,6 +403,9 @@ def worker(base, job):
                 wait_gpu_idle(folder, state)
         env = os.environ.copy()
         env.update(machine.get('env', {}))
+        if __package__:from .model_store import model_env
+        else:from model_store import model_env
+        env.update(model_env(machine))
         env['PYTHONUTF8'] = '1'
         env['PYTHONUNBUFFERED'] = '1'
         scripts = Path(__file__).resolve().parent
@@ -424,7 +472,7 @@ def worker(base, job):
             tree.attach(child)
             state.update(status='running', child_pid=child.pid, child_pid_stamp=process_stamp(child.pid))
             while child.poll() is None:
-                if (folder / 'cancel').exists():
+                if (folder / 'cancel').exists() and not config.get('comfy'):
                     tree.stop(child)
                     child.wait()
                     raise InterruptedError('Cancelled by user')
@@ -433,7 +481,16 @@ def worker(base, job):
                 state['elapsed_seconds']=elapsed_before+time.monotonic()-run_start
                 atomic(folder / 'status.json', state)
                 time.sleep(2)
+            if config.get('comfy') and (folder/'cancel').exists():
+                raise InterruptedError('Cancelled without interrupting other ComfyUI users')
             if child.returncode:
+                if config['kind'] in ('motion_prompt', 'character_prompt'):
+                    results = prompt_results(folder, config, partial=True)
+                    atomic(folder / 'prompts.json', results)
+                    report = read(folder / 'vlm/.vlm-prompts/progress.json', {})
+                    if report.get('errors'):
+                        raise RuntimeError(f"{len(report['errors'])}/{report['total']} images failed; "
+                            f"{len(results)} ready. Last error: {report['errors'][-1]['error']}; see runner.log")
                 raise RuntimeError(f'Process exited with code {child.returncode}; see run.log')
         mirror_native(folder, log, state.setdefault('native_cursors', {}))
         if config.get('adapter') == 'native':
@@ -458,15 +515,9 @@ def worker(base, job):
             if len(read(folder/'suggestions.json',[])) != len(config['items']):
                 raise RuntimeError('Incomplete VLM proposals')
         elif config['kind'].endswith('_prompt'):
-            results = []
-            for item in config['images']:
-                image = image_dir / item['name']
-                desc = image.with_name(image.name + '.description.txt')
-                scene = image.with_name(image.name + '.scene.txt')
-                results.append({'id': item['id'], 'revision': item['revision'],
-                                'description': desc.read_text(encoding='utf-8-sig'),
-                                'scene': scene.read_text(encoding='utf-8-sig') if scene.exists() else '',
-                                'missing_fields': item.get('missing_fields', [])})
+            results = prompt_results(folder, config)
+            if len(results) != len(config['images']):
+                raise RuntimeError('Incomplete VLM prompt receipt')
             atomic(folder / 'prompts.json', results)
         elif config['kind'] in ('motion', 'swap') or (config.get('adapter')=='native' and config.get('source') and config['output_ext']=='mp4'):
             state.update(status='comparing', updated=time.time())
@@ -541,8 +592,30 @@ def legacy_elapsed(status):
 
 def rpc(base, request):
     action = request['action']
+    if action=='lora_models':
+        if __package__:from .model_store import lora_models
+        else:from model_store import lora_models
+        return lora_models(request['machine'])
+    if action=='h3_models':
+        if __package__:
+            from .model_store import h3_models
+        else:
+            from model_store import h3_models
+        return h3_models(request['machine'])
+    if action=='comfy_check':
+        if __package__:
+            from . import comfy_job
+        else:
+            import comfy_job
+        nodes=comfy_job.request(request['port'],'/object_info')
+        comfy_job.resolve_nodes(request['graph'],nodes)
+        return dict(ok=True,nodes=len(request['graph']))
     if action == 'timings':
         return {key:legacy_elapsed(read(base/'jobs'/safe_id(key)/'status.json')) for key in request['ids']}
+    if action=='prune_releases':
+        if __package__:from .maintenance import prune_releases
+        else:from maintenance import prune_releases
+        return prune_releases(request['active'],request['previous'],request['protected'])
     if action == 'maintenance_prepare':
         import maintenance
         return maintenance.prepare(request['kind'],request['machine'],request.get('options',{}),request.get('hub_home'))
@@ -561,7 +634,7 @@ def rpc(base, request):
             except (OSError, subprocess.TimeoutExpired) as exc:
                 checks[name] = {'ok': False, 'detail': str(exc)}
         checks['preset'] = {'ok': Path(machine['preset']).is_file(), 'detail': machine['preset']}
-        checks['comfy_root'] = {'ok': Path(machine['comfy_root']).is_dir(), 'detail': machine['comfy_root']}
+        if machine.get('comfy_root'):checks['comfy_root'] = {'ok': Path(machine['comfy_root']).is_dir(), 'detail': machine['comfy_root']}
         try:
             gpu = subprocess.check_output(['nvidia-smi', '--query-gpu=name,memory.free,utilization.gpu',
                                           '--format=csv,noheader'], timeout=10, text=True).strip()

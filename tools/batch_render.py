@@ -75,28 +75,47 @@ def geometry(ratio: Fraction, cap: int = 1_200_000) -> dict:
     raise ValueError(f'Cannot represent aspect {ratio} within {cap} pixels; set --size explicitly.')
 
 
+def segment_roles(mode: str, has_audio: bool) -> dict[str, str]:
+    """Only these three paired tasks have fixed input roles and numbering."""
+    if mode not in ('motion', 'swap', 'lip'):
+        return {}
+    roles = {'<Picture 1>': '<Subject 1> takes identity and outfit from <Picture 1>.'}
+    if mode == 'motion':
+        roles['<Video 1>'] = '<Video 1>: Guide for performance, timing and camera movement only.'
+    elif mode == 'swap':
+        roles['<Video 1>'] = '<Video 1>: Source of the performance, environment, timing and camera movement.'
+    if has_audio:
+        roles['<Audio 1>'] = '<Audio 1>: Original recording preserved with its exact timing.'
+    return roles
+
+
 def template_prompt(mode: str, detail: str, performer: str, has_audio: bool = True,
                     scene_detail: str | None = None) -> str:
     """Compose the same H3 template for rendering and local VLM prompt writing."""
-    subject_line = f'<Subject 1>: {detail}'
+    roles = segment_roles(mode, has_audio)
+    subject_line = f'<Subject 1>: {detail}' if '<Picture 1>' in detail else f'<Subject 1> from <Picture 1>: {detail}'
     identity = '<Subject 1> (throughout [Shot 1]): identity, species, face, hair or fur, rendering style and entire outfit fully_preserved from <Picture 1>.'
     audio_retention = '\n<Audio 1>: source soundtrack fully_copy.' if has_audio else ''
     if mode == 'lip':
         summary = '[reference generation] Animate <Subject 1> in the scene of <Picture 1>, lip-syncing to the supplied recording <Audio 1>.'
         retention = identity + '\n<Scene 1>: background and setting fully_preserved from <Picture 1>.\n<Audio 1>: exact words, voice, breaths and timing fully_copy.'
-        scene = '[Shot 1] Preserve the reference subject and scene throughout. <Subject 1> (S1) articulates the actual phonemes and pauses in <Audio 1>, with natural blinks and restrained body motion. Keep the face visible with stable framing. Follow the recording exactly; add no words, cuts, titles or overlays.'
+        scene = '[Shot 1] A continuous view of the reference subject and scene. <Subject 1> (S1) articulates the actual phonemes in <Audio 1>, relaxing the jaw at pauses with natural blinks and restrained body motion. Keep the face visible with stable framing.'
     elif mode == 'motion':
         summary = f'[reference generation] Animate <Subject 1> inside the environment from <Picture 1>, transferring only the performance and camera movement of {performer}.'
         retention = identity + f'\n<Scene 1>: background, architecture, objects, colors and lighting fully_preserved from <Picture 1>.\n<Video 1>: gestures, body motion, head turns, expression, performance timing, lens perspective and camera trajectory attribute_transfer from {performer}; its original person, outfit and background are replaced.' + audio_retention
-        scene = f'[Shot 1] <Subject 1> performs the same actions and visible lip movements as {performer}, at the same time. Keep the subject, clothing and location from <Picture 1> throughout. Use the picture environment as the entire output scene, revealing plausible views of that same environment as the guide camera angle changes. Match the guide camera framing and trajectory. Keep other visible subjects in the picture consistent. Do not copy the guide location or guide outfit. No new actions, cuts, words, subtitles or overlays.'
+        scene = f'[Shot 1] <Subject 1> performs the same actions and visible lip movements as {performer}, at the same time. Keep the subject, clothing and location from <Picture 1> throughout. The picture environment fills the frame edge to edge, revealing plausible views of that same environment as the guide camera angle changes. Match the guide framing and trajectory in one continuous take. Keep other visible subjects in the picture consistent.'
     else:
         summary = f'[reference generation] Replace {performer} in <Video 1> with <Subject 1>, including the exact outfit from <Picture 1>.'
         retention = identity + f'\n<Video 1>: body motion, head turns, gestures, expression, lens perspective and camera trajectory attribute_transfer from {performer}. Background, scene, lighting and timing fully_preserved from <Video 1>; replace only the selected performer and their outfit.' + audio_retention
-        scene = f'[Shot 1] Footage matching the original video. <Subject 1> performs the same gestures, body motion and visible lip movements as {performer}, at their exact timing. Preserve the reference face or species, rendering style and entire reference outfit in every frame. Preserve the source environment, camera motion, lighting and other people. No new actions, dialogue, cuts, subtitles or overlays.'
+        scene = f'[Shot 1] The original scene fills the frame edge to edge. <Subject 1> performs the same gestures, body motion and visible lip movements as {performer}, at their exact timing. Preserve the reference face or species, rendering style and entire reference outfit in every frame. Preserve the source environment, camera motion, lighting, cuts and other people.'
     scene_source = '<Video 1>' if mode == 'swap' else '<Picture 1>'
-    sound = 'Preserve the supplied original recording verbatim, without additional dialogue or music.' if has_audio else 'Silent clip. No dialogue, vocalization, music or sound effects.'
+    sound = 'Only the supplied original recording plays, verbatim and in sync.' if has_audio else 'Silent clip.'
     scene_definition = scene_detail if mode == 'motion' and scene_detail else f'The environment visible in {scene_source}.'
-    text = f'subject_definitions:\n{subject_line}\n<Scene 1>: {scene_definition}\nsummary:\n{summary}\nretention_analysis:\n{retention}\ndetailed_description:\n{scene}\noverall_soundscape:\n{sound}\nnon_diegetic_music:\nN/A\n'
+    definitions = f'{subject_line}\n<Scene 1>: {scene_definition}'
+    for label, role in roles.items():
+        if label not in definitions:
+            definitions += '\n' + role
+    text = f'subject_definitions:\n{definitions}\nsummary:\n{summary}\nretention_analysis:\n{retention}\ndetailed_description:\n{scene}\noverall_soundscape:\n{sound}\nnon_diegetic_music:\nN/A\n'
     validate_prompt(text, 'automatic template', mode, has_audio)
     return text
 

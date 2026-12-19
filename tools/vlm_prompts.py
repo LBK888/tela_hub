@@ -124,8 +124,12 @@ def parse_analysis(raw: str, mode: str) -> dict:
             raise ValueError('Incomplete fenced JSON')
         text = match[1]
     data = json.loads(text)
-    if not isinstance(data, dict) or set(data) != {'subject', 'scene', 'subject_invariants', 'scene_invariants', 'uncertain_details'}:
-        raise ValueError('Unexpected VLM JSON schema')
+    fields = {'subject', 'scene', 'subject_invariants', 'scene_invariants', 'uncertain_details'}
+    if not isinstance(data, dict) or not fields <= data.keys():
+        missing = sorted(fields - data.keys()) if isinstance(data, dict) else sorted(fields)
+        raise ValueError('Missing VLM JSON fields: ' + ', '.join(missing))
+    # Some otherwise valid answers append a note. Only publish validated facts.
+    data = {key: data[key] for key in fields}
     data['subject'] = clean_fact(data['subject'], 'subject', 60)
     data['scene'] = clean_fact(data['scene'], 'scene', 40) if mode == 'motion' else ''
     for key in ['subject_invariants', 'scene_invariants', 'uncertain_details']:
@@ -327,8 +331,14 @@ THINK_END = re.compile(r'</think\s*>', re.I)
 THINK_START = re.compile(r'<think\s*>', re.I)
 
 
+class VLMTruncated(VLMResponseError):
+    """The backend exhausted its output allowance."""
+
+
 def visible_answer(model, message, reason):
     """Read only the final answer, including after a forced and a natural close."""
+    if reason == 'length':
+        raise VLMTruncated('VLM stopped before completing the answer (finish=length)')
     if reason != 'stop':
         raise VLMResponseError(f'VLM stopped before completing the answer (finish={reason})')
     raw = message.get('content') or ''
@@ -381,20 +391,28 @@ class LocalVLM:
             self.close()
             raise
 
-    def analyze(self, url: str):
-        return self.complete(SYSTEM, [{'type': 'text', 'text': self.config['task']},
+    def analyze(self, url: str, correction: str = ''):
+        return self.complete(SYSTEM, [{'type': 'text', 'text': self.config['task'] + correction},
             {'type': 'image_url', 'image_url': {'url': url}}], self.config['reasoning_budget'])
 
     def complete(self, system, content, budget):
+        compact = False
         for attempt in range(2):
             try:
-                return self._complete_once(system, content, budget, seed=self.config['seed'] + attempt)
+                return self._complete_once(system, content, budget, seed=self.config['seed'] + attempt, compact=compact)
             except VLMResponseError as exc:
                 if attempt:
                     raise VLMResponseError(f'{exc} after one retry; no changes saved') from exc
-                print(f'{exc}; retrying this stage once with a different seed', flush=True)
+                compact = isinstance(exc, VLMTruncated)
+                if compact:
+                    content = [*content, {'type':'text','text':(
+                        'Length limit reached. Start fresh. Output only the requested result once. '
+                        'Use at most 500 words of prose, one concise paragraph per required section. '
+                        'Keep required lines and tags, omit commentary. Stop at the last field.')}]
+                    budget = min(budget, 1024)
+                print(f'{exc}; retrying this stage once with a different seed, compact={compact}', flush=True)
 
-    def _complete_once(self, system, content, budget, seed):
+    def _complete_once(self, system, content, budget, seed, compact=False):
         model = self.model
         # The installed Qwen hybrid backend needs both token and recurrent-state
         # clearing; Llama.reset() alone only changes n_tokens in this version.
@@ -405,9 +423,12 @@ class LocalVLM:
             model._hybrid_cache_mgr.clear()
         # Qwen35 puts the opening reasoning tag in the template. Count immediately.
         started = time.monotonic()
+        sampling = dict(self.config['sampling'])
+        if compact:
+            sampling.update(repeat_penalty=1.08, temperature=0.45)
         result = model.create_chat_completion(messages=[{'role': 'system', 'content': system},
             {'role': 'user', 'content': content}], seed=seed, reasoning_budget=budget,
-            reasoning_start_in_prompt=True, max_tokens=self.config['max_tokens'], **self.config['sampling'])
+            reasoning_start_in_prompt=True, max_tokens=self.config['max_tokens'], **sampling)
         choice = result['choices'][0]
         reason = choice.get('finish_reason')
         print(f"VLM {time.monotonic()-started:.1f}s budget={budget} finish={reason} usage={result.get('usage')}", flush=True)
@@ -550,7 +571,12 @@ def main(argv=None) -> int:
     print(f"Selected {len(pending)} pending image(s); {len(stale)} stale. {'Dry run.' if args.dry_run else ''}", flush=True)
     if stale:
         print('Changed image/model settings detected. Use --refresh to reanalyze; existing files were preserved.', flush=True)
-    if args.dry_run or not pending:
+    if args.dry_run:
+        return 2 if stale else 0
+    if not pending:
+        with lease(root / '.vlm-prompts/writer.lock'):
+            save(root / '.vlm-prompts/completed.json',
+                 {'images': [p['image'].name for p in plans if p['action'] == 'skip']})
         return 2 if stale else 0
     need_model = any(p['action'] == 'analyze' for p in pending)
     if need_model:
@@ -558,8 +584,11 @@ def main(argv=None) -> int:
             if 'missing' in model:
                 raise FileNotFoundError(model['missing'])
     log_path = root / '.vlm-prompts' / ('run-' + str(time.time_ns()) + '.log')
+    failed = []
     with ExitStack() as stack:
         stack.enter_context(lease(root / '.vlm-prompts/writer.lock'))
+        completed = [p['image'].name for p in plans if p['action'] == 'skip']
+        save(root / '.vlm-prompts/completed.json', {'images': completed})
         save(root / '.vlm-prompts/model_hashes.json', config['models'])
         if need_model:
             if not args.cpu:
@@ -580,12 +609,23 @@ def main(argv=None) -> int:
                 else:
                     analysis = None
                     if plan['action'] == 'analyze':
-                        raw, reason = engine.analyze(urls[str(plan['image'])])
-                        attempt = str(time.time_ns())
-                        atomic_text(cache / ('raw-' + attempt + '.txt'), raw)
-                        if reason == 'length':
-                            raise ValueError('VLM output was truncated; raw output was saved and sidecars were preserved.')
-                        analysis = parse_analysis(raw, args.mode)
+                        correction = ''
+                        for retry in range(2):
+                            raw, reason = engine.analyze(urls[str(plan['image'])], correction)
+                            attempt = str(time.time_ns())
+                            atomic_text(cache / ('raw-' + attempt + '.txt'), raw)
+                            try:
+                                if reason != 'stop':
+                                    raise ValueError('VLM output was incomplete (finish=' + str(reason) + ')')
+                                analysis = parse_analysis(raw, args.mode)
+                                break
+                            except ValueError as error:
+                                if retry:
+                                    raise
+                                print(f"Retrying {plan['image'].name}: {error}", flush=True)
+                                correction = ('\nWrite a fresh complete JSON object for this same image. '
+                                              'Fix this validation error: ' + str(error) +
+                                              '. Use exactly the five requested keys and their required types. No notes outside those keys.')
                         analysis_file = 'analysis-' + attempt + '.json'
                         save(cache / analysis_file, analysis)
                         plan['state'] = {**state, 'status': 'analyzed', 'analysis_key': plan['analysis_key'],
@@ -601,10 +641,18 @@ def main(argv=None) -> int:
                     state = prepare_publication(plan, analysis, config)
                     save(cache / 'state.json', state)
                     publish(root, cache, state)
+                completed.append(plan['image'].name)
+                save(root / '.vlm-prompts/completed.json', {'images': completed})
+                (cache / 'last_error.json').unlink(missing_ok=True)
                 print(f"[{index}/{len(pending)}] READY: {plan['image'].name}", flush=True)
             except Exception as error:
                 save(cache / 'last_error.json', {'image': str(plan['image']), 'error': str(error), 'log': str(log_path)})
-                raise
+                failed.append({'image': plan['image'].name, 'error': str(error)})
+                print(f"[{index}/{len(pending)}] FAILED: {plan['image'].name}: {error}", flush=True)
+            save(root / '.vlm-prompts/progress.json', dict(done=index, total=len(pending), errors=failed))
+    if failed:
+        print(f'{len(failed)}/{len(pending)} images failed; {len(completed)} ready. See per-image last_error.json.', flush=True)
+        return 1
     print('Done. Prompt files are ready for the rendering BAT.', flush=True)
     return 2 if stale else 0
 

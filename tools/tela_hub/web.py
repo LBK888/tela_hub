@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import io
 import json
 import logging
 import mimetypes
@@ -20,12 +21,22 @@ from .service import Service
 from .artifacts import result_path
 
 STATIC = Path(__file__).with_name('static')
+STATIC_NAMES = {'/media.js':'media.js','/studio.js':'studio.js','/studio.css':'studio.css','/stories.js':'stories.js',
+                '/':'index.html','/index.html':'index.html','/app.js':'app.js','/style.css':'style.css',
+                '/Inter.ttf':'Inter.ttf','/i18n.js':'i18n.js','/i18n-en.json':'i18n-en.json'}
 THUMB_LOCK = threading.Semaphore(1)
 
 
 class Server(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = os.name != 'nt'
+
+    def __init__(self, *args, **kwargs):
+        # Backend modules live until restart. Keep their HTML/JS/CSS together,
+        # rather than serving newer frontend code against old API operations.
+        self.static_files={name:(STATIC/name).read_bytes() for name in set(STATIC_NAMES.values())
+                           if (STATIC/name).is_file()}
+        super().__init__(*args, **kwargs)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -53,8 +64,8 @@ class Handler(BaseHTTPRequestHandler):
     def allowed_host(self):
         return self.headers.get('Host') in (f'127.0.0.1:{self.server.server_port}', f'localhost:{self.server.server_port}')
 
-    def file(self, path, cache=False):
-        size = path.stat().st_size
+    def file(self, path, cache=False, content=None):
+        size = len(content) if content is not None else path.stat().st_size
         start, end = 0, size - 1
         range_header = self.headers.get('Range')
         code = 200
@@ -87,7 +98,7 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         if self.command == 'HEAD':
             return
-        with path.open('rb') as stream:
+        with (io.BytesIO(content) if content is not None else path.open('rb')) as stream:
             stream.seek(start)
             remain = end - start + 1
             while remain > 0:
@@ -129,9 +140,26 @@ class Handler(BaseHTTPRequestHandler):
                 if parts[3] not in ('output.mp4','output.png','output.wav','output.safetensors','comparison.mp4'):
                     raise ValueError('Unknown result')
                 return self.file(result_path(self.hub.data, parts[2], parts[3]), cache=True)
-            names = {'/': 'index.html', '/index.html': 'index.html', '/app.js': 'app.js', '/style.css': 'style.css', '/Inter.ttf': 'Inter.ttf', '/i18n.js': 'i18n.js', '/i18n-en.json': 'i18n-en.json'}
-            if url.path in names:
-                return self.file(STATIC / names[url.path])
+            if len(parts)==3 and parts[:2]==['media','character']:
+                from .bridge import thumbnail
+                raw=thumbnail(parts[2])
+                self.send_response(200)
+                self.send_header('Content-Type','image/jpeg')
+                self.send_header('Cache-Control','private,max-age=86400')
+                self.send_header('Content-Length',str(len(raw)))
+                self.end_headers()
+                if self.command!='HEAD':self.wfile.write(raw)
+                return
+            if len(parts)==3 and parts[:2]==['media','story']:
+                from .agent import safe_id,linked
+                target=self.hub.data/'results'/('story_'+safe_id(parts[2])+'.mp4')
+                if linked(target):raise ValueError('Invalid story result')
+                return self.file(target,cache=True)
+            if url.path in STATIC_NAMES:
+                name=STATIC_NAMES[url.path]
+                content=self.server.static_files.get(name)
+                if content is None:raise FileNotFoundError('UI file unavailable: '+name)
+                return self.file(STATIC/name,content=content)
             self.json(404, {'error': 'Not found'})
         except (ValueError, FileNotFoundError) as exc:
             self.json(404, {'error': str(exc)})
@@ -211,6 +239,8 @@ def serve(data, port):
     server.service = Service(hub, port)
     from .artifacts import migrate_results
     migrate_results(hub.data)
+    from .story_flow import recover
+    recover(hub)
     dispatch = Dispatcher(hub)
     dispatch.start()
     def restart_watch():

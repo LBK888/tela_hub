@@ -4,6 +4,7 @@ import json
 import time
 from .story_skills import choices
 from .transport import freeze_bundle
+from .stories import remember
 
 
 def attach(db, jobs):
@@ -11,7 +12,7 @@ def attach(db, jobs):
         return
     targets = {job['id']:job for job in jobs}
     rows = db.execute("""SELECT e.*, w.status, w.batch, w.remote,
-        json_extract(w.config,'$.auto_apply') auto_apply FROM enhancements e
+        json_extract(w.config,'$.auto_apply') auto_apply, json_extract(w.config,'$.auto_enqueue') auto_enqueue FROM enhancements e
         JOIN jobs w ON w.id=e.worker JOIN jobs t ON t.id=e.target WHERE t.batch=?""",
         (jobs[0]['batch'],))
     cache = {}
@@ -25,7 +26,7 @@ def attach(db, jobs):
         result = cache[row['worker']].get(job['id'], {})
         job['enhancement'] = dict(worker=row['worker'], batch=row['batch'], status=row['status'],
             route=row['route'], revision=row['revision'], stale=row['revision'] + row['applied'] != job['revision'],
-            auto_apply=bool(row['auto_apply']),
+            auto_apply=bool(row['auto_apply']), auto_enqueue=bool(row['auto_enqueue']),
             applied=bool(row['applied']), result=result)
 
 
@@ -40,12 +41,14 @@ def selected(group, ids):
     return jobs
 
 
-def schedule(hub, key, route='auto', ids=None, machine=None, brief='', auto_apply=True):
+def schedule(hub, key, route='auto', ids=None, machine=None, brief='', auto_apply=True, auto_enqueue=False, pose_run=None):
     from .core import identifier, encode, END
     if not isinstance(auto_apply,bool):
         raise ValueError('auto_apply must be a boolean')
     group = hub.batch(key)
     jobs = selected(group, ids)
+    if not isinstance(auto_enqueue,bool) or auto_enqueue and (not auto_apply or len(jobs)!=len(selected(group,None))):
+        raise ValueError('Automatic enqueue requires auto-apply and the entire draft')
     if route not in [r['id'] for r in choices(group['kind'])]:
         raise ValueError('Unsupported story route for this task')
     if not isinstance(brief,str) or len(brief)>12000:
@@ -56,6 +59,13 @@ def schedule(hub, key, route='auto', ids=None, machine=None, brief='', auto_appl
     m['bundle'] = freeze_bundle(hub.data)
     batch_id, now = identifier(), time.time()
     with hub.db(True) as db:
+        from .pose_alignment import pending,check_run
+        if pose_run:
+            parent,targets=check_run(db,pose_run,'aligning')
+            if parent['id']!=key or {r['id'] for r in targets}!={j['id'] for j in jobs}:raise ValueError('Pose targets changed')
+            db.execute("UPDATE pose_runs SET phase='enhancing',enhancement=? WHERE id=?",(batch_id,pose_run))
+        elif pending(db,[j['id'] for j in jobs]):
+            raise ValueError('Wait for starting pose before enhancing')
         pos = db.execute('SELECT COALESCE(MAX(position),0)+1 FROM batches').fetchone()[0]
         db.execute('INSERT INTO batches(id,name,machine,kind,status,position,created,deleted) VALUES(?,?,?,?,?,?,?,0)',
                    (batch_id, 'Prompt Enhance · '+group['name'], m['id'], 'enhance_prompt','queued', pos,now))
@@ -63,7 +73,7 @@ def schedule(hub, key, route='auto', ids=None, machine=None, brief='', auto_appl
         for index in range(0,len(jobs),8):
             worker = identifier()
             config = dict(kind='enhance_prompt', machine=m, images=[], asset_map={}, items=[],
-                          target_batch=key, auto_apply=auto_apply, route=route, brief=brief.strip())
+                          target_batch=key, auto_apply=auto_apply, auto_enqueue=auto_enqueue, route=route, brief=brief.strip())
             for j in jobs[index:index+8]:
                 row = db.execute("""SELECT j.status,j.revision,w.status active FROM jobs j
                     LEFT JOIN enhancements e ON e.target=j.id LEFT JOIN jobs w ON w.id=e.worker
@@ -90,7 +100,9 @@ def schedule(hub, key, route='auto', ids=None, machine=None, brief='', auto_appl
                     shared=[r['id'] for r in c.get('refs',[])],
                     assets=list(assets), refmods=[v['name'] for v in assets.values() if v['category']=='ref_mods'],
                     controls={k:options[k] for k in ('first_frame_id','last_frame_id','canvas_id','mask_id',
-                        'auto_mask','mask_prompt','shots') if k in options})
+                        'auto_mask','mask_prompt','shots','anchor_frames','anchor_audio','soft_anchor','snapback','control_strength','control_start','control_end') if k in options})
+                if c.get('story_ref'):
+                    item['story_ref']=c['story_ref']
                 config['items'].append(item)
                 db.execute('INSERT OR REPLACE INTO enhancements VALUES(?,?,?,?,0)',
                            (j['id'],worker,j['revision'],route))
@@ -117,6 +129,7 @@ def apply(hub, key, ids=None, workers=None):
                     'UPDATE enhancements SET applied=1 WHERE target=? AND worker=? AND applied=0',
                     (job['id'],e['worker'])).rowcount:
                 raise ValueError('Draft changed; reload before applying')
+            remember(db,json.loads(config),job['id'])
     return hub.batch(key)
 
 
@@ -164,3 +177,28 @@ def apply_completed(db, worker, remote):
         db.execute('UPDATE jobs SET config=?,revision=revision+1,updated=? WHERE id=?',
                    (config,time.time(),target))
         db.execute('UPDATE enhancements SET applied=1 WHERE target=? AND worker=?',(target,worker))
+        remember(db,json.loads(config),target)
+
+
+def enqueue_completed(db,worker):
+    """Run after the last successful worker update, in the same transaction."""
+    from .pose_alignment import pending
+    row=db.execute("""SELECT j.batch,json_extract(j.config,'$.target_batch') target
+        FROM jobs j JOIN batches b ON b.id=j.batch
+        WHERE j.id=? AND b.deleted=0 AND b.status='running'
+        AND json_extract(j.config,'$.auto_enqueue')=1""",(worker,)).fetchone()
+    if not row:return
+    workers=db.execute('SELECT status,config FROM jobs WHERE batch=?',(row['batch'],)).fetchall()
+    if any(w['status']!='succeeded' for w in workers):return
+    expected={item['id'] for w in workers for item in json.loads(w['config'])['items']}
+    target=row['target']
+    jobs=db.execute("""SELECT t.id,t.status,t.dispatched,t.revision,e.revision original,e.applied,w.batch source
+        FROM jobs t LEFT JOIN enhancements e ON e.target=t.id LEFT JOIN jobs w ON w.id=e.worker
+        WHERE t.batch=? AND t.skipped=0""",(target,)).fetchall()
+    if not expected or expected!={j['id'] for j in jobs}:return
+    if any(j['status']!='draft' or j['dispatched'] or j['source']!=row['batch'] or
+           not j['applied'] or j['revision']!=j['original']+1 for j in jobs):return
+    if pending(db,expected):return
+    if db.execute("UPDATE batches SET status='queued' WHERE id=? AND status='draft' AND deleted=0",(target,)).rowcount:
+        db.execute("UPDATE jobs SET status='queued',updated=? WHERE batch=? AND status='draft' AND skipped=0",
+                   (time.time(),target))

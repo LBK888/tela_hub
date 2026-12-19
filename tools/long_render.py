@@ -324,6 +324,8 @@ def main() -> None:
     parser.add_argument('--seed', type=int, default=42, help='Same seed for every segment, recorded in the manifest.')
     parser.add_argument('--prompt', type=Path, help='Reference-preserving instructions; avoid repeating a whole dialogue script per chunk.')
     parser.add_argument('--checkpoint', help='Optional explicit checkpoint override, e.g. a derived INT4 model.')
+    parser.add_argument('--lora',action='append',default=[])
+    parser.add_argument('--spectral',choices=['on','speed'])
     parser.add_argument('--vram-budget', help='Optional native budget, e.g. 8gb or 24gb.')
     parser.add_argument('--guide-size', default='0.28mp')
     parser.add_argument('--work-dir', type=Path)
@@ -385,6 +387,8 @@ def main() -> None:
                 'tela': str(Path(tela).resolve()), 'version': version, 'size': [width, height],
                 'schedule': [asdict(s) for s in schedule], 'seed': args.seed, 'prompt': prompt,
                 'checkpoint': args.checkpoint, 'vram_budget': args.vram_budget, 'guide_size': args.guide_size}
+    if args.lora:identity['lora']=args.lora
+    if args.spectral:identity['spectral']=args.spectral
     # Preserve identities of existing schema 2 jobs when optional features are unused.
     if final_size:
         identity['final_size'] = list(final_size)
@@ -478,6 +482,8 @@ def main() -> None:
             command += ['--audio', str(voice) if voice else 'none']
             if args.checkpoint:
                 command += ['--checkpoint', args.checkpoint]
+            for lora in args.lora:command+=['--lora',lora]
+            if args.spectral:command+=['--spectral',args.spectral]
             if args.vram_budget:
                 command += ['--vram-budget', args.vram_budget]
             print(f'Rendering segment {segment.index + 1}/{len(schedule)}: {segment.render_frames/FPS:.2f}s including context/padding', flush=True)

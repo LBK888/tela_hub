@@ -310,7 +310,7 @@ jobs' model settings only.
 
 The generic installation catalog is separate from each machine's actual generation
 policy. This project's configured local and GB10 machines use `model_policy` to
-force the Sulphur main model and a shared INT8 Video VAE for encoding and decoding.
+use the Sulphur video model and a shared INT8 Video VAE for encoding and decoding.
 Viggle still needs specialized weights; pi-H3 / AnyFlow keep their required adapters.
 See **This project's Sulphur / INT8 model configuration** below.
 
@@ -348,8 +348,9 @@ CLI and UI use the same flow:
 | I2V + Audio | General image animation, including action sounds and ambience | Generate audio or lock existing audio |
 
 The latter two are native generation templates rather than separate models.
-Replace Talking Head's example dialogue with your own lines. In generation mode,
-selected audio provides conditioning; locked mode preserves the original track.
+Talking Head starts without sample lines. For generated speech, supply the speaker
+and words, e.g. `(S1) <d>[English] Welcome home.</d>`. Voice samples guide timbre
+in generation mode. Lock audio to preserve the original track.
 None of these three UI modes offers **No audio**. I2V audio generation is useful
 for ambience and effects; lock audio when you already have a complete voice track.
 
@@ -415,9 +416,9 @@ Manual mode specifies `mask_id` and must not also request automatic masking.
 
 ## This project's Sulphur / INT8 model configuration
 
-With the local and GB10 machines' `model_policy`, standard MiniMax-H3 jobs use
+With the local and GB10 machines' `model_policy`, standard MiniMax-H3 video jobs use
 `Sulphur3_10ErosMax_SingularityV2_TriPRISM_TurboFusion_realism_int8_convrot.safetensors`.
-The policy applies to FL2VA, Ref2VA, image generation, FaceFix, storyboards, AnyFlow
+The policy applies to FL2VA, Ref2VA, FaceFix, storyboards, AnyFlow
 and pi-H3. There is no automatic fallback to an NVFP4 main model and no extra
 LightX2V / Turbo Fusion LoRA. The configured Heretic text encoder remains in use.
 
@@ -489,6 +490,8 @@ from the current directory. See [the CLI guide](CLI.md) for examples, locked aud
 2. **Start enhancement** queues only VLM work. Each combination is examined independently. The model checks motivation, contacts, sightlines, camera placement and timing before writing an English prompt with original dialogue and on-screen copy. Text-only jobs use the brief. Baked RefMod weights cannot be seen as pictures. Supply an image or describe the character.
 3. **Automatically apply successful prompts** is checked by default. Successful suggestions update unchanged draft items, even with the browser closed. Failed, skipped or edited items keep their saved prompts. Open **Suggestion applied** to compare with the original. Uncheck before starting to review and apply manually. Wait for automatic enhancement to finish, then edit if needed and confirm the render queue separately.
 
+Enhancement checks the wording and number of supplied `<d>` blocks. Write intentional repeats in the script. Wordless scenes can have ambient sound. Omit dialogue for silent output. For visible text, specify the object and location. Check the rendered speakers, pauses, cuts and ending for stray speech or captions. Prompt timings are approximate.
+
 | Task | Suggested story techniques |
 | --- | --- |
 | Narrative videos, keyframes, storyboards | Scene and verbatim dialogue, 15s emotional drama, 18s causal comedy or 20s close interaction. Street interviews, product demos, fixed-frame reveals and matching actions are also available |
@@ -499,6 +502,46 @@ from the current directory. See [the CLI guide](CLI.md) for examples, locked aud
 
 First, last and paired frame anchors use I2VA, L2VA and FL2VA. Ordinary references including I2V + Audio use Tela's `--ref` and the six Ref2VA sections. Unconditioned videos use T2VA. H3 Image separates generation and editing. Upscaling, baking, asset description and maintenance tasks have no render prompt to enhance.
 
-Video analysis samples five points along the video track, excluding any extra audio at the end. If a frame is unavailable, the worker tries earlier timestamps and logs the adjusted time. Add any important fast action to the brief. Audio analysis measures duration and quiet intervals in the first 180 seconds without transcription. Segmented tasks reuse one prompt. Qwen uses a 65,536-token context and up to 8,192 generated tokens per call including thinking. Reasoning budgets for observation, planning, writing and one optional repair are 1,024, 1,536, 2,304 and 768 respectively. VLM memory is separate from Tela's render budget.
+Video analysis samples five points along the video track, excluding any extra audio at the end. If a frame is unavailable, the worker tries earlier timestamps and logs the adjusted time. Add any important fast action to the brief. Audio analysis measures duration and quiet intervals in the first 180 seconds without transcription. Segmented tasks reuse one prompt. Qwen uses a 65,536-token context and up to 8,192 generated tokens per call including thinking. Reasoning budgets for observation, planning, writing and one optional repair are 1,024, 1,536, 2,304 and 1,536 respectively. VLM memory is separate from Tela's render budget.
+
+Single-picture/single-video Motion control pairs share independent observations of each source. Sampled frames, clip metadata and silence measurements are also cached across workers and batches on the same VLM host. Changes to source content, models or analysis settings invalidate the relevant cache. Planning and final writing remain independent for each pair, and final writing still receives all five video samples. The cache lives in `.hub/enhance-cache` under the worker root; `Evidence cache hit` in the log identifies reuse.
+
+Library prompt filling ignores extra JSON note fields while validating every required field. Invalid answers are retried once per picture; a failed picture does not stop the remaining pictures. Completed results are imported even if the batch fails, with existing text and revision protections preserved. The batch retains its failure status and error details. The next **Fill all missing prompts** selects only assets still missing content. Already dispatched workers retain their original code snapshots; create a new fill batch to use a fix.
 
 Writing and inference references include [MiniMax H3](https://github.com/MiniMax-AI/MiniMax-H3/tree/main/skills/h3-prompt-writing) · [MiniMax H3 Image](https://github.com/MiniMax-AI/MiniMax-H3-Image/tree/main/skills/h3-image-prompt-writing) · [T8 Creative DNA](https://github.com/T8mars/minimax-h3-prompt-skill-T8) · [ComfyUI-llama-cpp VLM](https://github.com/LBK888/ComfyUI-llama-cpp_vlm)
+
+
+## Media browsing and H3 image editing
+
+Video thumbnails in task creation, Gallery and the asset library play with sound on mouse hover and pause on exit. Browser autoplay policy may require clicking a thumbnail first. Click library or Gallery thumbnails to inspect media at its aspect ratio, capped at 80% of viewport height. In the viewer, Left/Right switches items, Up/Down scrolls, Space toggles video playback, and Delete requests deletion with confirmation. Editing fields keep their normal keys. Gallery Regenerate creates an editable draft with a fresh seed before submission.
+
+Task creation remembers per-task parameters in this browser, including segment overlap and core length. Re-entering task creation clears media selections.
+
+- **H3 Image** generates from text with no reference, or creates a separate job per selected image, with at most one reference per job and the same prompt template.
+- **H3 Image (multi-image references)** combines one primary and up to fifteen secondary images in one edit. The primary is `<Picture 1>`; secondary references follow selection order. Click tags to insert them into the prompt. Templates cover person replacement, placing a person in a scene, object replacement, outfits, style transfer and combining people. Candidate count defaults to two with distinct seeds; there is no Cartesian reference batching.
+- Both image modes default to **2.0 MP**. The editable starting points follow the [official MiniMax H3 Image prompting guidance](https://github.com/MiniMax-AI/MiniMax-H3-Image#prompting-tips); specify each reference's role and what to preserve.
+
+**Align starting pose** supports individual, selected and all Motion Control drafts. It always uses the original photo and prefers the tenth guide frame, skipping blank frames. The default Ideogram mode uses ViTPose on the worker (models/detection/vitpose-l-wholebody.onnx in ComfyUI, with NumPy, OpenCV and ONNX Runtime in the VLM interpreter). Outline mode uses FFmpeg. H3 uses the raw references and experimental ControlNet uses a short clip. Use a centered single performer.
+
+Optional enhancement runs on aligned images. Automatic queueing requires successful, unchanged items. A subset moves to a separate batch. Visual accuracy still needs review.
+
+**LoRA** scans Tela and ComfyUI loras directories on the worker. Choose compatible safetensors, strength and mode. Machine changes clear selections. Avoid stacking redundant distillation weights.
+
+
+### Reloading an updated Hub
+
+Hub runs in the background. Closing the browser or opening the UI launcher again reuses the existing process. After updating the source, wait for the queue to be idle and use **Restart Hub** in the header, or CLI `call hub.restart_idle`. The idle check protects active work, and the page reloads after the new process starts. HTML, scripts and styles are held at their startup revision so a running backend cannot accidentally serve a newer, incompatible frontend.
+
+## Task settings and batch enhancement
+
+Each picker independently searches names, tags, collections and descriptions. Select visible items leaves hidden selections intact. Upscale offers RelayVSR 2× or 4× with matching weights and VAE, or SeedVR2 3B at 2×, 3× or 4×. Advanced upscaler overrides take priority.
+
+Both H3 Image modes use the image model with automatic image VAE selection. Completed results show a paused preview. Show result and Show comparison start playback.
+
+Enable automatic queuing with auto-apply on a full enhancement batch. Every suggestion must be applied to the expected revision. Changes, failures or skipped items leave the draft for review. Engine updates preserve the previous installation and versions referenced by unfinished work or machines.
+
+## Tela 0.5.25 tasks
+
+Choose the matching model group in machine settings. Obtain [Ideogram access](https://huggingface.co/ideogram-ai/Ideogram-4.6-dev-Comfy) and run `hf auth login` on the worker. Keep credentials out of job settings.
+
+Ideogram text rendering defaults to a square canvas and 12 steps. Edit mode uses one primary image and up to 15 ordered references, with two candidates by default. Snapback preserves the original dimensions for localized edits. Turn it off for fusion. ControlNet requires a precomputed edge, depth or pose map or clip. Dub preserves video while creating audio. Extend counts opening frames at 24 fps within total duration. Locked anchors use 5+17k frames for video or 39+51k with audio. Soft anchors accept arbitrary lengths. Compatible single-stage H3 jobs offer Spectral Tracing on or speed. Upscale now includes SeedVR2 7B Sharp.

@@ -86,7 +86,7 @@ def plan_request(args):
     request=read_json('@'+str(args.file)) if args.file else {}
     if not isinstance(request,dict):raise ValueError('Plan JSON must be an object')
     request=normalize_cli_files(request,args.file.resolve().parent if args.file else Path.cwd())
-    for key in ('kind','machine','name','seconds','megapixels','aspect_ratio','seed','chunk_seconds','overlap_seconds'):
+    for key in ('kind','machine','name','seconds','megapixels','aspect_ratio','seed','image_count','chunk_seconds','overlap_seconds'):
         value=getattr(args,key,None)
         if value is not None:request[key]=value
     for key in ('cpu','vram_gb','visual_draft'):
@@ -97,13 +97,23 @@ def plan_request(args):
         options=read_json('@'+str(args.options_file))
         if not isinstance(options,dict) or not isinstance(request.get('options',{}),dict):raise ValueError('Native options must be an object')
         request['options']=dict(request.get('options',{}),**options)
+    options={key:getattr(args,key) for key in ('lora','spectral','upscaler','snapback','control_strength',
+             'control_start','control_end','anchor_frames','anchor_audio','soft_anchor') if getattr(args,key,None) is not None}
+    if options:
+        if not isinstance(request.get('options',{}),dict):raise ValueError('Native options must be an object')
+        request.setdefault('options',{}).update(options)
+    for flag,field in [('image_id','images'),('secondary_id','secondary_images'),('source_id','sources'),('voice_id','voices')]:
+        ids=getattr(args,flag,None)
+        if ids:
+            if not isinstance(request.get(field,[]),list):raise ValueError(field+' must be an array')
+            request.setdefault(field,[]).extend(ids)
     if args.task_only:request['task_only']=True
     if args.mask_prompt is not None:
         request.setdefault('options',{}).update(auto_mask='sam3',mask_prompt=args.mask_prompt)
     if args.audio_mode:
         if not isinstance(request.get('options',{}),dict):raise ValueError('Native options must be an object')
         request.setdefault('options',{})['audio']=args.audio_mode
-    for flag,field in (('image','images'),('video','videos'),('audio','audio'),('first_frame','first_frames'),('last_frame','last_frames'),('canvas','canvas'),('mask','mask')):
+    for flag,field in (('image','images'),('secondary_image','secondary_images'),('control_image','control_image'),('video','videos'),('audio','audio'),('first_frame','first_frames'),('last_frame','last_frames'),('canvas','canvas'),('mask','mask')):
         values=getattr(args,flag,None)
         if values:
             if not isinstance(request.get('files',{}),dict):raise ValueError('files must be an object')
@@ -111,6 +121,40 @@ def plan_request(args):
             request['files'][field].extend(str(Path(value).expanduser().resolve()) for value in values)
     if not request.get('kind') or not request.get('machine'):raise ValueError('Specify --kind and --machine, or include kind/machine in --file')
     return request
+
+
+def pose_flags(cmd):
+    cmd.add_argument('id')
+    cmd.add_argument('--method',choices=('ideogram','outline','controlnet','h3'),default='ideogram')
+    cmd.add_argument('--hint',help='Optional pose instruction')
+    cmd.add_argument('--enhance',action='store_true',help='Enhance and apply prompts after alignment')
+    cmd.add_argument('--auto-enqueue',action='store_true',help='Queue selected renders after successful application')
+    cmd.add_argument('--machine',help='VLM machine for enhancement')
+    cmd.add_argument('--route',help='Motion story route for enhancement')
+    cmd.add_argument('--brief',help='Enhancement instructions')
+
+
+def pose_request(args,data,port):
+    payload={k:getattr(args,k) for k in ('id','method','hint','enhance','auto_enqueue','machine','route','brief')
+             if getattr(args,k) is not None}
+    if not args.enhance and (args.machine or args.route or args.brief):
+        raise ValueError('Use --enhance with --machine, --route or --brief')
+    if args.command=='jobs':
+        return dict(payload,revision=args.revision)
+    if args.job:
+        revisions={}
+        for spec in args.job:
+            key,sep,revision=spec.rpartition(':')
+            if not key or not sep or not revision.isdecimal() or key in revisions:
+                raise ValueError('Use unique --job ID:REVISION values')
+            revisions[key]=int(revision)
+    else:
+        batch=call(data,port,'batches.get',{'id':args.id})
+        revisions={j['id']:j['revision'] for j in batch['jobs']
+                   if j['status']=='draft' and not j.get('dispatched') and not j.get('skipped')
+                   and (args.all or (j.get('pose_alignment') or {}).get('status')=='failed')}
+        if not revisions:raise ValueError('No matching editable drafts')
+    return dict(payload,revisions=revisions)
 
 
 def parser():
@@ -146,6 +190,12 @@ def parser():
                 else:
                     listing.add_argument('--status'); listing.add_argument('--machine'); listing.add_argument('--newest', action='store_true')
         if family == 'machines':
+            for name in ('loras','h3-models'):sub.add_parser(name).add_argument('id')
+            root=sub.add_parser('set-comfy-root',help='Set the worker ComfyUI directory or clear the fallback')
+            root.add_argument('id')
+            paths=root.add_mutually_exclusive_group(required=True)
+            paths.add_argument('--path',help='Absolute path on the worker')
+            paths.add_argument('--clear',action='store_true')
             save = sub.add_parser('save'); save.add_argument('--file', type=Path, required=True)
             check = sub.add_parser('check'); check.add_argument('id')
             pause = sub.add_parser('pause'); pause.add_argument('id'); pause.add_argument('--resume', action='store_true')
@@ -154,12 +204,26 @@ def parser():
             rename=sub.add_parser('rename');rename.add_argument('id');rename.add_argument('--revision',type=int,required=True);rename.add_argument('--name',required=True)
             fill = sub.add_parser('fill-prompts', help='Create drafts for all missing character/scene prompts')
             fill.add_argument('--machine', required=True); fill.add_argument('--cpu', action='store_true')
-            imp = sub.add_parser('import'); imp.add_argument('path'); imp.add_argument('--category', required=True); imp.add_argument('--name')
+            imp = sub.add_parser('import',aliases=['add'],help='Add one managed library file and optional initial prompts')
+            imp.add_argument('path'); imp.add_argument('--category',required=True);imp.add_argument('--name')
+            for field in ('description','scene'):
+                group=imp.add_mutually_exclusive_group()
+                group.add_argument('--'+field)
+                group.add_argument('--'+field+'-file',type=Path)
+            reader=sub.add_parser('read',help='Read library metadata and optionally copy original bytes to a new file')
+            reader.add_argument('id');reader.add_argument('--output',type=Path)
+            sub.add_parser('usage').add_argument('id')
             scan = sub.add_parser('scan'); scan.add_argument('--root')
             get = sub.add_parser('get'); get.add_argument('id')
             edit = sub.add_parser('edit'); edit.add_argument('id'); edit.add_argument('--revision', type=int, required=True)
             edit.add_argument('--description-file', type=Path, required=True); edit.add_argument('--scene-file', type=Path)
         if family == 'batches':
+            align=sub.add_parser('align-pose',help='Schedule Motion pose alignment for an explicit selection')
+            pose_flags(align)
+            scope=align.add_mutually_exclusive_group(required=True)
+            scope.add_argument('--all',action='store_true')
+            scope.add_argument('--failed',action='store_true',help='Only failed alignments')
+            scope.add_argument('--job',action='append',metavar='ID:REVISION',help='Repeat for selected draft jobs')
             sub.add_parser('clear-completed', help='Clear terminal history, logs and work files; keep flat final outputs')
             for action in ('enhance','apply-enhancements'):
                 subcmd=sub.add_parser(action,help='Enhance and update unchanged drafts by default' if action=='enhance' else 'Apply reviewed proposals to unchanged drafts')
@@ -168,6 +232,7 @@ def parser():
                 if action=='enhance':
                     subcmd.add_argument('--route',default='auto',help='See catalog story_routes for this task')
                     subcmd.add_argument('--machine',help='VLM machine; defaults to the draft machine')
+                    subcmd.add_argument('--auto-enqueue',action='store_true',help='Queue the full draft after all enhanced prompts are applied')
                     subcmd.add_argument('--review-only',action='store_true',help='Save suggestions without changing draft prompts')
                     notes=subcmd.add_mutually_exclusive_group()
                     notes.add_argument('--brief')
@@ -181,6 +246,18 @@ def parser():
             for key in ('image','video','audio','first-frame','last-frame','canvas','mask'):
                 plan.add_argument('--'+key,action='append',help='One external file path' if key=='mask' else 'External file path; repeat for multiple references')
             for key in ('seconds','megapixels','chunk-seconds','overlap-seconds'):plan.add_argument('--'+key,type=float)
+            for key in ('image-id','secondary-id','source-id','voice-id'):
+                plan.add_argument('--'+key,action='append',help='Existing library ID. Repeat for ordered inputs')
+            plan.add_argument('--secondary-image',action='append',help='Ordered additional reference path for image_edit or ideogram_edit')
+            plan.add_argument('--control-image',action='append',help='ControlNet guide image path instead of --video')
+            plan.add_argument('--image-count',type=int,help='1..100 outputs for image_edit, ideogram or ideogram_edit')
+            plan.add_argument('--lora',action='append',metavar='FILE:STRENGTH:MODE',help='Worker path, strength and fold/branch mode. Repeat to stack')
+            plan.add_argument('--spectral',choices=('off','on','speed'))
+            plan.add_argument('--snapback',choices=('off','on'))
+            plan.add_argument('--upscaler',help='For example seedvr2-7b:x2')
+            for key in ('control-strength','control-start','control-end'):plan.add_argument('--'+key,type=float)
+            plan.add_argument('--anchor-frames',type=int)
+            for key in ('anchor-audio','soft-anchor'):plan.add_argument('--'+key,action=argparse.BooleanOptionalAction)
             plan.add_argument('--aspect-ratio');plan.add_argument('--seed',type=int)
             prompt=plan.add_mutually_exclusive_group();prompt.add_argument('--prompt');prompt.add_argument('--prompt-file',type=Path)
             plan.add_argument('--options-file',type=Path,help='JSON native options merged over --file options')
@@ -193,6 +270,13 @@ def parser():
                 sub.add_parser(name).add_argument('id')
             sub.add_parser('reorder').add_argument('ids', nargs='+')
         if family == 'jobs':
+            align=sub.add_parser('align-pose');pose_flags(align)
+            align.add_argument('--revision',required=True,type=int)
+            switch=sub.add_parser('pose-image');switch.add_argument('id')
+            switch.add_argument('--revision',required=True,type=int)
+            switch.add_argument('--choice',required=True,choices=('original','aligned'))
+            clone=sub.add_parser('regenerate',help='Create an editable draft by default')
+            clone.add_argument('id');clone.add_argument('--same-seed',action='store_true');clone.add_argument('--enqueue',action='store_true')
             for name in ('skip','cancel'):
                 stop=sub.add_parser(name);stop.add_argument('id');stop.add_argument('--revision',type=int,required=True)
             result=sub.add_parser('import-result');result.add_argument('id');result.add_argument('--name',required=True);result.add_argument('--category');result.add_argument('--artifact')
@@ -253,12 +337,25 @@ def main():
                 if args.action == 'list':
                     for key in ('offset','limit','search','category','status','machine','newest'):
                         if getattr(args,key,None) is not None: payload[key] = getattr(args,key)
+                elif args.action=='align-pose':
+                    op=op.replace('-','_')
+                    payload=pose_request(args,data,args.port)
+                elif args.action=='pose-image':
+                    op='jobs.pose_image';payload.update(revision=args.revision,choice=args.choice)
+                elif args.action=='regenerate':
+                    payload.update(same_seed=args.same_seed,enqueue=args.enqueue)
+                elif args.action=='h3-models':op='machines.h3_models'
+                elif args.action=='set-comfy-root':
+                    op='machines.set_comfy_root'
+                    if not args.clear and not args.path.strip():raise ValueError('Use --clear to remove the path')
+                    payload['comfy_root']='' if args.clear else args.path
                 elif args.action in ('enhance','apply-enhancements'):
                     op=op.replace('-','_')
                     if args.ids:payload['ids']=args.ids
                     if args.action=='enhance':
                         payload['route']=args.route
                         payload['auto_apply']=not args.review_only
+                        if args.auto_enqueue:payload['auto_enqueue']=True
                         if args.machine:payload['machine']=args.machine
                         if args.brief or args.brief_file:
                             payload['brief']=args.brief_file.read_text(encoding='utf-8-sig') if args.brief_file else args.brief
@@ -284,8 +381,13 @@ def main():
                 elif args.action == 'delete' and args.command=='assets':payload['revision']=args.revision
                 elif args.action == 'clear-completed':
                     op = 'batches.clear_completed'
-                elif args.action == 'import':
-                    payload.update(path=str(Path(args.path).resolve()), category=args.category)
+                elif args.action in ('add','import'):
+                    op='assets.import'
+                    payload.update(path=str(Path(args.path).expanduser().resolve()), category=args.category)
+                    for field in ('description','scene'):
+                        source=getattr(args,field+'_file')
+                        value=source.read_text(encoding='utf-8-sig') if source else getattr(args,field)
+                        if value is not None:payload[field]=value
                     if args.name is not None: payload['name'] = args.name
                 elif args.action == 'reorder':
                     payload['ids'] = args.ids
@@ -314,6 +416,24 @@ def main():
                         return 1 if state['status'] == 'failed' else 0
                     time.sleep(2)
             result = call(data, args.port, op, payload)
+            if args.command=='assets' and args.action=='read' and args.output:
+                from .agent import blob_name
+                import hashlib
+                source=data/'blobs'/blob_name(result['blob'])
+                target=args.output.expanduser().absolute()
+                with source.open('rb') as src, target.open('xb') as dest:
+                    try:
+                        digest=hashlib.sha256()
+                        while chunk:=src.read(1<<20):
+                            digest.update(chunk)
+                            dest.write(chunk)
+                        dest.flush()
+                        if digest.hexdigest()!=result['sha256']:raise ValueError('Managed file checksum mismatch')
+                    except BaseException:
+                        dest.close()
+                        target.unlink(missing_ok=True)
+                        raise
+                result['output']=str(target)
             if args.command=='batches' and args.action=='plan' and args.enqueue:
                 try:result=call(data,args.port,'batches.enqueue',{'id':result['id']})
                 except Exception as exc:

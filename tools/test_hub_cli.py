@@ -38,10 +38,54 @@ class AgentCliTests(unittest.TestCase):
         self.assertIn('elapsed_seconds',result['operations']['jobs.results']['summary'])
 
     def test_every_ui_operation_is_discoverable(self):
-        source=Path(cli.__file__).with_name('static').joinpath('app.js').read_text(encoding='utf-8-sig')
+        source='\n'.join(p.read_text(encoding='utf-8-sig') for p in Path(cli.__file__).with_name('static').glob('*.js'))
         operations=set(re.findall(r"api\('([^']+)'",source))
         self.assertGreater(len(operations),25)
         self.assertFalse(operations-set(OPERATIONS))
+
+    def test_studio_agent_commands(self):
+        for argv,op,expected in [
+            (['machines','loras','local'],'machines.loras',{'id':'local'}),
+            (['machines','h3-models','local'],'machines.h3_models',{'id':'local'}),
+            (['machines','set-comfy-root','remote','--path','/opt/ComfyUI'],'machines.set_comfy_root',{'id':'remote','comfy_root':'/opt/ComfyUI'}),
+            (['machines','set-comfy-root','local','--clear'],'machines.set_comfy_root',{'id':'local','comfy_root':''}),
+            (['jobs','regenerate','j'],'jobs.regenerate',dict(id='j',enqueue=False,same_seed=False)),
+            (['jobs','pose-image','j','--revision','4','--choice','original'],'jobs.pose_image',dict(id='j',revision=4,choice='original')),
+            (['jobs','align-pose','j','--revision','5','--hint','wave'],'jobs.align_pose',dict(id='j',revision=5,method='ideogram',enhance=False,auto_enqueue=False,hint='wave')),
+            (['batches','align-pose','b','--job','a:2','--job','c:4','--method','outline','--enhance','--auto-enqueue'],
+             'batches.align_pose',dict(id='b',revisions={'a':2,'c':4},method='outline',enhance=True,auto_enqueue=True)),
+        ]:
+            code,_,err,call=self.run_cli(argv)
+            self.assertEqual((0,''),(code,err))
+            self.assertEqual((op,expected),call.call_args.args[2:])
+        for argv in ([],['--job','a'],['--job','a:2','--job','a:3'],['--all','--failed']):
+            code,_,_,call=self.run_cli(['batches','align-pose','b',*argv])
+            self.assertEqual(1,code);call.assert_not_called()
+
+    def test_discoverable_render_flags(self):
+        tasks=catalog()['tasks']
+        self.assertIn('outline',tasks['motion']['pose_methods'])
+        self.assertEqual(['fold'],tasks['ideogram_edit']['lora_modes'])
+        self.assertIn('seedvr2-7b',tasks['upscale']['upscalers'])
+        self.assertIn('speed',tasks['motion']['spectral_modes'])
+        for kind,flags,expected in [
+                ('image',['--lora','a:0.8:fold','--lora','b:0.1:branch','--spectral','speed'],
+                 dict(lora=['a:0.8:fold','b:0.1:branch'],spectral='speed')),
+                ('extend',['--anchor-frames','39','--anchor-audio','--no-soft-anchor'],
+                 dict(anchor_frames=39,anchor_audio=True,soft_anchor=False)),
+                ('upscale',['--upscaler','seedvr2-7b:x2'],dict(upscaler='seedvr2-7b:x2')),
+                ('ideogram_edit',['--snapback','on'],dict(snapback='on'))]:
+            code,_,err,call=self.run_cli(['batches','plan','--machine','local','--kind',kind,*flags])
+            self.assertEqual((0,''),(code,err))
+            self.assertEqual(call.call_args.args[3]['options'],expected)
+
+    def test_pose_scope_uses_current_revisions(self):
+        batch=dict(jobs=[dict(id=str(i),revision=i,status=status,pose_alignment=dict(status=pose))
+                         for i,(status,pose) in enumerate([('draft','failed'),('draft','succeeded'),('queued','failed')])])
+        with patch.object(cli,'call',return_value=batch):
+            for scope,selection in [('--all',{'0':0,'1':1}),('--failed',{'0':0})]:
+                args=cli.parser().parse_args(['batches','align-pose','b',scope])
+                self.assertEqual(cli.pose_request(args,None,None)['revisions'],selection)
 
     def test_maintenance_and_models(self):
         for argv,op,payload in [

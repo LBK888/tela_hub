@@ -159,3 +159,24 @@ MODELS = {'fl2va_nvfp4': {'name': 'minimax-h3-fl2va-nvfp4.safetensors',
 MODELS['sulphur']={'name':'Sulphur3_10ErosMax_SingularityV2_TriPRISM_TurboFusion_realism_int8_convrot.safetensors','category':'diffusion_models'}
 
 MODELS['sam3']={'name':'sam3.1_multiplex_fp16.safetensors','category':'checkpoints','repo':'Comfy-Org/sam3.1','file':'checkpoints/sam3.1_multiplex_fp16.safetensors','revision':'7bb8374780a725b4353ed31f3a9395c9742b5621','bytes':1745546848,'sha256':'9ba99c92703c2e8b4f47de2d34a539bb8e18923049e238b780d70dbe6368eb03'}
+
+
+# Pinned native Tela 0.5.25 assets. Authentication is resolved on the worker only.
+def _register(key,repo,revision,path,size,digest,gated=False):
+    category,name=path.split('/')
+    MODELS[key]=dict(name=name,category=category,repo=repo,revision=revision,file=path,
+                     bytes=size,sha256=digest,gated=gated)
+
+_ideo=('ideogram-ai/Ideogram-4.6-dev-Comfy','d93b2476272e07ca999f8931ed950b7d8691c2ac')
+_register('ideogram',*_ideo,'diffusion_models/ideogram_4.6_int8_convrot.safetensors',9588217306,
+          '065b12b2ccd96cf7a79a89d8bb8bd932e7fd756b24ed249c980d1a712042d5af',True)
+_register('ideogram_text',*_ideo,'text_encoders/qwen3vl_8b_int8_convrot.safetensors',9350798360,
+          '8bfd0f6e12abf2d2d697ecc888e5e90b0d6741d6708f05799f53afa560452e8f',True)
+_register('ideogram_vae',*_ideo,'vae/flux2-vae.safetensors',336211292,
+          '868fe7b343cc8f3a19dbcfcafbc3d5f888802be3f89bd81b65b3621a066ce8f3',True)
+_register('controlnet','Comfy-Org/MiniMax-H3','4b53a35191437de05370da548e59aeabe2a5a09a',
+          'model_patches/minimax_h3_fun_controlnet_union_2.0_pruned_int8_convrot.safetensors',4531220608,
+          '890af58bb350f0c2f6c409b1c67ea8f4196654297d037769b72de1e6f504c612')
+_register('seedvr2_7b','Comfy-Org/SeedVR2','a31b4bb015e3c4c5e0f518cfbe071c808e3929ce',
+          'diffusion_models/seedvr2_7b_sharp_fp16.safetensors',16480583960,
+          '70823bca54b9c24eeb56e1c452697c7c2a430867e58db0e376c6e260f3a4489d')

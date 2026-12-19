@@ -357,4 +357,53 @@ tela-hub batches get DRAFT_ID
 
 全程使用原草稿 ID。若 motion、swap 或 lip 的圖片尚無描述，可在建立草稿時加上 `--visual-draft`（`visual_draft: true`）先套用通用文字。`batches enhance` 會另外回傳一組已排程的 VLM 工作。兩個指令皆可重複指定 `--job` 限定逐項任務，省略則處理全部符合條件的項目。可用 `--brief` 或 UTF-8 `--brief-file` 補充故事。未指定 VLM 機器時沿用原草稿機器。依 `catalog.tasks[KIND].story_routes` 選擇路線，例如參考影片可選 `drama15`、`comedy18`、`pov20` 或 `scene`。
 
-API 為 `batches.enhance` 與 `batches.apply_enhancements`，接受 `id` 與可選的 `ids`（草稿逐項 ID 陣列）。前者也接受 `machine`、`route`、`brief`。從原草稿的 `jobs[].enhancement` 取得工作狀態、強化批次、是否過期與 `result` 中的素材觀察、故事及各鏡提示詞。部分失敗時只選成功項目套用。整次套用會一起成功或一起回復，保留 seed、分鏡與資源設定。生成需另外送入排程。
+API 為 `batches.enhance` 與 `batches.apply_enhancements`，接受 `id` 與可選的 `ids`（草稿逐項 ID 陣列）。前者也接受 `machine`、`route`、`brief`。從原草稿的 `jobs[].enhancement` 取得工作狀態、強化批次、是否過期與 `result` 中的素材觀察、故事及各鏡提示詞。部分失敗時只選成功項目套用。整次套用會一起成功或一起回復，保留 seed、分鏡與資源設定。預設需另外送入生成排程。
+
+整批強化可使用 `tela-hub batches enhance DRAFT_ID --auto-enqueue` 或 API 的 `auto_enqueue: true`。需啟用自動套用，且涵蓋整批可用草稿。所有強化結果成功套用且仍符合版本才會排隊。
+
+## 批次校正與 LoRA
+
+從 batches.get 取得 Motion 草稿的批次 ID 及各項 revision。以 batches.align_pose 提交下列 JSON，revisions 僅填這次要處理的項目。預設僅校正。enhance 和 auto_enqueue 預設為 false，兩者都為 true 時會先校正，再強化並自動套用，最後只將指定項目送入佇列。
+
+```json
+{"id":"BATCH_ID","revisions":{"JOB_ID":1},"method":"ideogram","enhance":true,"route":"auto","auto_enqueue":true}
+```
+
+method 可選 ideogram（骨架）、outline（輪廓）、controlnet（實驗）或 h3。hint 是共用姿勢補充。machines.loras 接受機器 id，回傳名稱、路徑與檔案內的架構資訊。支援的工作可用 options.lora 字串陣列，例如 `["example.safetensors:0.6:fold"]`。
+
+## Agent 讀取及新增素材
+
+`capabilities.asset_categories` 列出每個分類支援的副檔名。角色使用 `ref_char`，場景與人物使用 `ref_pics`，動作影片使用 `ref_vids`，語音使用 `ref_voice`，遮罩使用 `ref_masks`，RefMod 使用 `ref_mods`。
+
+~~~text
+tela-hub assets list --category ref_pics --search portrait --limit 20
+tela-hub assets read ASSET_ID --output review.png
+tela-hub assets add portrait.png --category ref_pics --description-file portrait.txt --scene "Window light"
+tela-hub assets usage ASSET_ID
+tela-hub batches plan --kind image_edit --machine local --image-id PRIMARY_ID --secondary-id STYLE_ID --prompt-file edit.txt
+~~~
+
+`assets list --search` 可搜尋檔名、ID、描述、場景、標籤及收藏集。`assets read` 回傳描述、標籤、雜湊與相對於本機 Hub 的 `media_path`。加上 `--output` 會複製原始檔並驗證 SHA-256，目標檔案已存在時會拒絕覆寫。
+
+`assets add` 與 `assets import` 都使用 `assets.import`。可指定 `--description`、`--scene` 或對應的 `--description-file`、`--scene-file`。同分類重複匯入會沿用 ID 與舊描述。修改既有描述請先讀取最新 revision 再執行 `assets edit`。既有影片與 Lip 音訊用 `--source-id`，語音參考用 `--voice-id`。將生成結果加入素材庫可用 `jobs import-result`。
+
+## 新工作與姿勢校正指令
+
+~~~text
+tela-hub machines loras local
+tela-hub machines h3-models local
+tela-hub models check --machine local
+tela-hub batches plan --machine local --kind ideogram_edit --image base.png --secondary-image style.png --image-count 2 --prompt-file edit.txt
+tela-hub batches plan --machine local --kind controlnet --control-image guide.png --image person.png --control-strength 0.8 --prompt-file motion.txt
+tela-hub batches plan --machine local --kind extend --video start.mp4 --anchor-frames 39 --seconds 8 --prompt-file continuation.txt
+tela-hub batches plan --machine local --kind upscale --video clip.mp4 --upscaler seedvr2-7b:x2
+tela-hub batches align-pose BATCH_ID --job JOB_ID:3 --method outline --enhance
+tela-hub jobs pose-image JOB_ID --revision 5 --choice original
+tela-hub jobs regenerate COMPLETED_JOB_ID
+~~~
+
+`catalog` 提供 `pose_methods`、`lora_modes`、`upscalers` 和 `spectral_modes`。一般 `image` 可重複指定 `--image` 逐張生成，`image_edit` 和 `ideogram_edit` 使用一張主圖與依序指定的次要參考。JSON 路徑欄位為 `files.secondary_images` 和 `files.control_image`。ControlNet 引導圖與引導影片擇一。Dub 與 Extend 都用 `--video`。
+
+姿勢校正立即排入輔助工作，可用 `--all`、`--failed` 或重複 `--job ID:REVISION`。單筆也可使用 `jobs align-pose ID --revision REV`。只有明確要求全自動時才加上 `--auto-enqueue`。從原草稿的 `pose_alignment` 檢查個別狀態與骨架失敗原因。退回原圖後，使用新 revision 與 `--choice aligned` 可重新套用。切換會停止該次待執行的自動流程。重新生成預設建立可編輯草稿。
+
+`machines set-comfy-root MACHINE --path DIRECTORY` 設定執行機器上的 ComfyUI 根目錄，`--clear` 清除。機器需閒置。新計畫優先查 Tela，再唯讀共用 ComfyUI。檢查模型的 `status` 和 `location`，只對需下載的項目用 `models check --machine MACHINE --model ID` 建立子集預覽，再用 `maintenance enqueue PREVIEW_ID`。LoRA 使用執行機器上的路徑，例如 `--lora "PATH:0.6:fold"`。
