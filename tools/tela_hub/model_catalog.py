@@ -180,3 +180,10 @@ _register('controlnet','Comfy-Org/MiniMax-H3','4b53a35191437de05370da548e59aeabe
 _register('seedvr2_7b','Comfy-Org/SeedVR2','a31b4bb015e3c4c5e0f518cfbe071c808e3929ce',
           'diffusion_models/seedvr2_7b_sharp_fp16.safetensors',16480583960,
           '70823bca54b9c24eeb56e1c452697c7c2a430867e58db0e376c6e260f3a4489d')
+
+# The default preset written on first launch names these two exact INT8 weights.
+_h3=('Comfy-Org/MiniMax-H3','4b53a35191437de05370da548e59aeabe2a5a09a')
+_register('starter_ref2va',*_h3,'diffusion_models/minimax_h3_ref2va_pruned_int8_convrot.safetensors',
+          20970379616,'9255f52b6677845ad238f20dfaafa94727053694127ab7f255c048f0f9365779')
+_register('starter_text',*_h3,'text_encoders/qwen3vl_32b_minimax_h3_int8_convrot.safetensors',
+          27141342152,'bc2ced0fbea64757fa9acddccfc0b3f4819d1dcf1da6c124d690d368be283923')

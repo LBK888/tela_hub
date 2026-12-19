@@ -5,3 +5,5 @@
 *.webp binary
 
 tools/tela_hub/static/Inter-LICENSE.txt whitespace=-blank-at-eol
+*.mp4 binary
+*.wav binary
