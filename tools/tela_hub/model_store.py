@@ -105,7 +105,7 @@ def specifications(machine, ids=None):
     quant = 'nvfp4' if blackwell() else 'int4'
     selected = ids or [key for key in MODELS if not key.endswith(('_nvfp4', '_int4','_int8'))]
     if not ids and machine.get('model_policy'):
-        selected=[x for x in selected if x not in ('fl2va','ref2va_base','pi_base','video_vae_decode','starter_ref2va','starter_text')]
+        selected=[x for x in selected if x not in ('fl2va','ref2va_base','pi_base','video_vae_decode','starter_ref2va','starter_text','starter_pika')]
     elif not ids:selected=[x for x in selected if x!='sulphur']
     result = []
     for key in dict.fromkeys(selected):

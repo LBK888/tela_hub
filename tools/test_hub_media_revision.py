@@ -68,6 +68,22 @@ class MediaRevisionTests(unittest.TestCase):
    names={line.strip().split('=',1)[1] for line in source if line.strip().endswith('.safetensors')}
   self.assertEqual(names,{item['name'] for item in specs})
   self.assertTrue(all(item['repo'] and len(item['sha256'])==64 and item['bytes']>0 for item in specs))
+ def test_stock_kyoto_preset_matches_installer_and_preserves_custom_policy(self):
+  from tela_hub import service
+  from unittest.mock import Mock
+  m=self.h.machine('local')
+  hub=Mock()
+  hub.machine.return_value=m
+  service.kyoto_draft(hub,'local')
+  args=hub.plan.call_args.args[0]
+  self.assertEqual('multi_reference',args['kind'])
+  self.assertIn('<d>[Japanese]',args['prompt'])
+  preset=Path(args['options']['preset']).read_text(encoding='utf-8')
+  entries=model_store.specifications(m,['starter_ref2va','starter_text','starter_pika','video_vae_decode','audio_vae'])
+  for entry in entries:self.assertIn(entry['name'],preset)
+  m['model_policy']={'checkpoint':native_job.SULPHUR}
+  service.kyoto_draft(hub,'local')
+  self.assertNotIn('preset',hub.plan.call_args.args[0]['options'])
  def test_facefix_automatic_and_manual_masks_are_exclusive(self):
   a=self.plan('facefix',images=[self.f.image],options={'canvas_id':self.f.source})['jobs'][0]['config']
   self.assertEqual('sam3',a['options']['auto_mask']);self.assertNotIn('mask_id',a['options'])

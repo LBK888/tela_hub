@@ -23,9 +23,18 @@ def has_example():
 def kyoto_draft(h, machine):
     if not has_example():
         raise ValueError('Missing samples/my_asset. Use a full Tela Hub checkout.')
+    m=h.machine(machine)
+    options={'audio':'generate'}
+    # Only use the checkout's example preset on the stock local installation.
+    # A remote worker cannot read a Hub-local path, and merged weights need their own sampler.
+    if m['transport']=='local' and not m.get('model_policy'):
+        preset=Path(m['preset'])
+        if (preset==REPO/'local_config/default.txt' and preset.is_file() and
+                'checkpoint=minimax_h3_ref2va_pruned_int8_convrot.safetensors' in preset.read_text(encoding='utf-8-sig').splitlines()):
+            options['preset']=str(SAMPLES.parent/'kyoto-pika.txt')
     return h.plan(dict(kind='multi_reference', machine=machine, name='Kyoto · FPV',
                        seconds=20, aspect_ratio='16:9', megapixels=0.3,
-                       options={'audio':'generate'},
+                       options=options,
                        files={role:str(SAMPLES / name) for role,name in KYOTO.items()},
                        prompt=(SAMPLES / 'prompt.txt').read_text(encoding='utf-8-sig')))
 

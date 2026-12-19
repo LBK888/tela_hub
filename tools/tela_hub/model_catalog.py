@@ -187,3 +187,5 @@ _register('starter_ref2va',*_h3,'diffusion_models/minimax_h3_ref2va_pruned_int8_
           20970379616,'9255f52b6677845ad238f20dfaafa94727053694127ab7f255c048f0f9365779')
 _register('starter_text',*_h3,'text_encoders/qwen3vl_32b_minimax_h3_int8_convrot.safetensors',
           27141342152,'bc2ced0fbea64757fa9acddccfc0b3f4819d1dcf1da6c124d690d368be283923')
+_register('starter_pika',*_h3,'loras/pika_h3_flex_ref2va_v1_bf16.safetensors',
+          1956172304,'de3745ceb7d8d5c20898dd8fa3a05f1c0b00089ccd55297b2a8bab95c766b0e0')

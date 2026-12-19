@@ -1,0 +1,9 @@
+checkpoint=minimax_h3_ref2va_pruned_int8_convrot.safetensors
+text-encoder=qwen3vl_32b_minimax_h3_int8_convrot.safetensors
+video-vae=minimax_h3_video_vae_int8_convrot.safetensors
+audio-vae=minimax_h3_audio_vae_fp32.safetensors
+lora=pika_h3_flex_ref2va_v1_bf16.safetensors:1
+sampler=lcm
+knots=1.0,0.972973,0.923077,0.8,0.571429,0.333333,0.0
+cfg=1
+spark=on

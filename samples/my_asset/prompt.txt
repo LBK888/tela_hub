@@ -1,3 +1,17 @@
-A single continuous 20-second live-action travel vlog on Shirakawa Minami-dori in Gion, Kyoto, on a clear spring morning. The only host is a cheerful young adult Japanese woman. Use <Picture 1> for the same face, hair, clothes and proportions throughout. Use <Video 1> strictly for the walking rhythm, gestures, framing and exact FPV camera trajectory. Replace the mannequin and gray geometry entirely with real people and architecture. Dark timber machiya, cream plaster, lattice doors and indigo noren line the stone path, with pale pink cherry blossoms arching over the canal and a few drifting petals. Soft natural daylight, subtle shadows, realistic cloth and hair motion.
-0–4s: Fly straight toward her from a full-body view into a smiling close-up as she points out the street. 4–9s: Skim over her shoulder and turn to a wide rear tracking shot. She looks back over her shoulder toward the lens. 9–15s: Dive low, pass beside her legs at ankle height, arc around and climb smoothly. 15–20s: Retreat steadily in front of her at a 45-degree downward angle as she walks forward, looks up and waves goodbye.
-Use <Audio 1> for her voice timbre only. She speaks in conversational Japanese with accurate lip sync, a bright, warm tone and natural pauses. Her entire dialogue is 「こんにちは！ ここは京都、祇園の白川南通です。ほら、川沿いの桜、きれいでしょう？ 町家の格子に花びらがふわっと舞って、この季節のこの道が大好きなんです。またね！」 Quiet footsteps, flowing water, a light breeze. No music, captions, cuts, visible drone or duplicate host.
+subject_definitions:
+<Subject 1>: A cheerful Japanese woman in her twenties with the face, hair, build and outfit shown in <Picture 1>. Only one host appears.
+<Scene 1>: Shirakawa Minami-dori in Gion, Kyoto on a sunny spring morning. Pale pink cherry trees arch over a narrow canal beside a stone walkway. Dark wooden machiya, cream plaster walls, lattice doors and indigo noren.
+
+summary:
+[reference generation] A single continuous live-action travel vlog. Replace the orange mannequin in <Video 1> with <Subject 1> and the grey models with <Scene 1>. She introduces her favorite street in Japanese as an FPV camera sweeps around her.
+
+retention_analysis:
+<Picture 1>: identity, face, clothing and hairstyle fully_preserved for <Subject 1>. No character sheet layout.
+<Video 1>: attribute_transfer of framing, walk cycle, head turns, gestures and camera trajectory only. Transform all geometry into photorealistic surroundings and a natural human figure.
+<Audio 1>: attribute_transfer of vocal timbre only. Generate new Japanese speech.
+
+detailed_description:
+[Shot 1] The camera flies in from a full-body frontal view to a smiling close-up. <Subject 1> points out the street and says <d>[Japanese] こんにちは！ここは京都、祇園の白川南通です。</d> Glide over her shoulder and turn to track her from behind. She turns her upper body to look back at us and says <d>[Japanese] ほら、川沿いの桜、きれいでしょう？</d> Dive to ankle height, skim past her legs, arc around and climb. Petals drift past the lens as she continues <d>[Japanese] 町家の格子に花びらがふわっと舞って、この季節のこの道が大好きなんです。</d> Retreat steadily in front of her looking down at 45 degrees. She looks up, keeps walking and waves to us with a bright <d>[Japanese] またね！</d> Continuous motion, soft daylight and realistic parallax. No captions or visible drone.
+
+overall_soundscape: Clear conversational Japanese in the voice of <Audio 1>, natural pauses, synchronized lips, footsteps on stone, flowing water and a breeze in the blossoms.
+non_diegetic_music: N/A
