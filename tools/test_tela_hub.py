@@ -30,6 +30,9 @@ class HubTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.h = Hub(Path(self.temp.name) / 'db')
         self.h.bootstrap()
+        # Existing queue tests simulate a provisioned VLM host without loading models.
+        with self.h.db(True) as db:
+            db.execute("UPDATE machines SET config=json_set(config,'$.vlm_enabled',json('true')),health=?", ('{"vlm_ready":true}',))
         self.image = self.add_asset('ref_pics', 'image.png', 'a'*64+'.png')
         self.character = self.add_asset('ref_char', 'char.png', 'b'*64+'.png')
         self.source = self.add_asset('ref_vids', 'video.mp4', 'c'*64+'.mp4')

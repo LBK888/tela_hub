@@ -1,6 +1,6 @@
 'use strict';
 const tr=(zh,en)=>I18N.language==='en'?en:zh;
-const btn=(action,text,id='',cl='')=>`<button class="${cl}" data-action="${action}" data-id="${esc(id)}">${esc(text)}</button>`;
+const btn=(action,text,id='',cl='')=>`<button class="${cl}" ${['bulk-enhance','resolve-failed','retry-issue'].includes(action)&&!hasVlm()?'disabled':''} data-action="${action}" data-id="${esc(id)}">${esc(text)}</button>`;
 const opt=(key,label,chosen=false)=>`<option value="${esc(key)}" ${chosen?'selected':''}>${esc(label)}</option>`;
 const pickValues=id=>$$(id+' input:checked').map(o=>o.value);
 const defaultH3='Sulphur3_10ErosMax_SingularityV2_TriPRISM_TurboFusion_realism_int8_convrot.safetensors';

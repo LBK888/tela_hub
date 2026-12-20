@@ -63,6 +63,35 @@ class EnhancementTests(unittest.TestCase):
                 self.h.job_edit(first['id'],first['revision'],prompt='manual')
         self.assertEqual('manual',draft['jobs'][0]['config']['prompt'])
 
+    def test_optional_vlm_never_blocks_manual_drafts(self):
+        from tela_hub import agent
+        m=self.h.machine('local')
+        m.update(vlm_enabled=False,vlm_python='',comfy_root='')
+        self.h.machine_save(m)
+        with patch.object(agent.subprocess,'run',return_value=Mock(returncode=0,stdout='ok',stderr='')) as run,patch.object(agent.subprocess,'check_output',return_value='gpu'):
+            report=agent.rpc(self.h.data,dict(action='doctor',machine=self.h.machine('local')))
+            self.assertEqual(4,run.call_count)
+            self.assertTrue(report['ok'])
+            self.assertFalse(report['vlm_ready'])
+            missing=agent.rpc(self.h.data,dict(action='doctor',machine=dict(m,vlm_enabled=True)))
+            self.assertTrue(missing['ok'])
+            self.assertFalse(missing['vlm_ready'])
+        with self.assertRaisesRegex(ValueError,'Optional VLM'):self.h.enhance(self.b['id'])
+        with self.assertRaisesRegex(ValueError,'Optional VLM'):self.f.plan(kind='motion_prompt')
+        self.assertEqual('queued',self.h.enqueue(self.b['id'])['status'])
+        self.assertEqual('Manual',self.f.plan(kind='multi_reference',prompt='Manual')['jobs'][0]['config']['prompt'])
+
+    def test_kyoto_previs_script_and_reference_roles(self):
+        from tela_hub.service import SAMPLES
+        prompt=(SAMPLES/'prompt.txt').read_text(encoding='utf-8')
+        self.assertTrue(w.previs(dict(kind='multi_reference',prompt=prompt)))
+        self.assertFalse(w.previs(dict(kind='multi_reference',prompt='A 3D animated film')))
+        lines=w.LINE.findall(prompt)
+        self.assertEqual(len(lines),7)
+        got=w.normalize(prompt,'Ref2VA',dict(Video=1,Picture=1,Audio=1),20,prompt,kind='multi_reference')
+        self.assertEqual(lines,w.LINE.findall(got))
+        with self.assertRaises(ValueError):w.restore_lines(prompt.replace(lines[1],lines[0]),lines)
+
     def test_partial_enhancement_does_not_auto_enqueue(self):
         self.h.enhance(self.b['id'],auto_enqueue=True)
         w=self.h.claim('local')

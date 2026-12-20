@@ -1,21 +1,28 @@
 subject_definitions:
-<Subject 1>: A friendly Japanese woman in her twenties with the face, hair, build and outfit shown in <Picture 1>. One host only.
-<Scene 1>: Shirakawa Minami-dori in Gion, Kyoto. Morning sunshine through cherry blossoms. A narrow canal, stone pavement, wooden townhouses with lattice doors, indigo shop curtains, lanterns.
+<Subject 1>: The Japanese host from <Picture 1>. She is the only speaker and our guide for this walk.
+<Video 1>: A silent 3D previs. The block figure marks the host's movement and the camera path. Its surroundings are rough spatial guides.
+<Audio 1>: Voice reference for <Subject 1> only.
+<Scene 1>: A sunny pedestrian shopping lane in the hills of Higashiyama, Kyoto, at the height of cherry blossom season.
 
 summary:
-[reference generation] Follow the camera path in <Video 1> exactly in one continuous 20-second live-action travel vlog. Replace the orange figure with <Subject 1> and the grey street with <Scene 1>. She introduces her favorite street in Japanese.
+[reference generation, audio reference] A lively twenty-second live-action travel diary. <Subject 1> walks with a spring in her step, sharing the little shops she loves. A single nimble FPV camera sweeps around her. Seven quick beats in one unbroken take.
 
 retention_analysis:
-<Subject 1>: identity, clothing and hair fully_preserved from <Picture 1>.
-<Video 1>: attribute_transfer of the exact FPV trajectory, subject scale, body orientation, walk, pointing and final wave. Replace all block geometry with photorealistic scenery and a human subject.
-<Audio 1>: attribute_transfer of voice timbre only. Speak each new line once.
+<Picture 1> fully_preserved for the identity of <Subject 1> throughout [Shot 1].
+<Video 1> attribute_transfer of walking rhythm, turns, gestures, framing, lens height and flight path. Replace every proxy with a real person, street or building. Populate the scene independently.
+<Audio 1> attribute_transfer of vocal timbre only. Speak each Japanese line once, in order.
+<Scene 1> fills the frame. Dry stone paving runs from storefront to storefront along both sides of this inland lane. No river, canal, bridge or waterfront.
 
 detailed_description:
-[Shot 1] A spring breeze stirs her hair. At 0–4 seconds, fly straight toward <Subject 1> from full body to a smiling close-up. She gestures toward the street and says <d>[Japanese] こんにちは！ 今日は、きょうとのぎおんを歩いています。</d>
-At 4–8 seconds the lens flies over her shoulder and spins to reveal her whole back. She looks back over her shoulder, saying <d>[Japanese] ここは、しらかわみなみどおり。私のお気に入りの道です。</d>
-At 8–12 seconds dive toward the pavement. She keeps walking as the camera skims past her legs at ankle height. We hear her say <d>[Japanese] 見てください。川にさくらの花びらが浮かんでますね。</d>
-At 12–16 seconds sweep around in front of her and rise. Sunlight glitters on the water as she says <d>[Japanese] 古いお店が並んでいて、歩くだけで楽しいんですよ。</d>
-At 16–20 seconds track backward steadily from a high angle looking down at 45 degrees. She raises one hand high, waves it side to side twice, smiles up into the lens and says <d>[Japanese] 春のきょうとに、ぜひ遊びに来てね。またね！</d>
+Crisp natural daylight, warm wood, moving leaf shadows and realistic parallax. [Shot 1] The center of the lane stays clear for the host. Many visitors browse stalls, photograph blossoms and walk in small groups along the edges. Keep the same shopfronts and pedestrians in place as the camera turns.
 
-overall_soundscape: One clear natural Japanese voice matching <Audio 1>. Even pacing, short pauses between lines, synchronized mouth movement. Soft footsteps and flowing water. No captions.
+0.0–3.0s — Start head-on, full length. Fly toward her at a quick, smooth pace. She steps lightly across dappled sunlight, glances up at a canopy of pale pink blossoms, then meets the lens with a delighted smile. (S1) <d>[Japanese] 今日は、きょうとのひがしやまです！</d>
+3.0–5.5s — In close-up, a breeze blows a loose spiral of petals past her cheek. She blinks, laughs softly and tips her chin toward the branches. Skim over her shoulder as the sun peeks through. (S1) <d>[Japanese] わあ、さくらが降ってきた！</d>
+5.5–8.5s — Bank around to follow her whole figure from behind. She slows half a step, turns her shoulders back toward us and points to a warmly lit antique shop. A shopkeeper winds a brass clock beside lacquer boxes and a row of old cameras. (S1) <d>[Japanese] ここのこっとう屋さん、見て！</d>
+8.5–11.5s — She looks into the window with raised brows, draws a little circle in the air to indicate a clock face and skips forward. Dive behind her to pavement level. A carpet of fallen petals lies under the trees, caught in the seams between stones. (S1) <d>[Japanese] あの時計、まだ動いてる！</d>
+11.5–14.0s — Whisk past her legs as her next step lifts a few petals. Arc around the open side of the lane. A blue shop curtain flutters above low baskets of patterned hand towels, tiny ceramic animals and folding fans. Her voice continues off camera. (S1) <d>[Japanese] おとなりは、ざっか屋さん。</d>
+14.0–17.0s — Climb in front of her. She looks sideways at the little ceramic cats, grins and looks back up at us, still walking briskly. A pair of visitors step aside to compare their souvenirs. (S1) <d>[Japanese] この小さなねこ、かわいい！</d>
+17.0–20.0s — Settle into a steady retreat looking down at 45 degrees. Her stride stays buoyant. She beams up at the camera and waves twice with one hand held high as petals drift across the sunlit paving. (S1) <d>[Japanese] またいっしょに歩こうね！</d>
+
+overall_soundscape: Bright, quick conversational Japanese with clear consonants and a little breath between phrases. Synchronize lips whenever visible. Soft footfalls, wind in the trees, a faint shop bell and indistinct crowd murmur behind the voice.
 non_diegetic_music: N/A

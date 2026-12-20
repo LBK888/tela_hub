@@ -134,3 +134,25 @@ python tools/resume_legacy.py path/to/job.work
 
 This validates fingerprints, native version and the exact frame plan, then uses
 the original renderer under the shared GPU lease. It does not relax hash checks.
+
+## VLM
+
+Skip this section for manual prompts and templates. The worker runs llama-cpp-python in a subprocess independently of Tela's encoder. No persistent server is needed.
+
+1. Choose a separate Python environment or reuse ComfyUI Python. Run `python -m pip install Pillow psutil` there. Follow the [JamePeng CUDA releases](https://github.com/JamePeng/llama-cpp-python/releases) for llama-cpp-python. The tested build is 0.3.46 with Qwen35ChatHandler, reasoning_budget, reasoning_start_in_prompt and GPU offload.
+2. Download both files (~23.7 GB) from the [pinned model repository](https://huggingface.co/llmfan46/Qwen3.8-27B-Uncensored-Heretic-Native-MTP-Preserved-GGUF/tree/e27227bf3855c461e939f1bfa4a5ff422048152e) to `<ComfyUI root>/models/LLM/Qwen3.8/` on the worker. An equivalent folder tree works without ComfyUI.
+
+   - `Qwen3.8-27B-Ultra-Uncensored-Heretic-Native-MTP-Preserved-Q6_K.gguf`
+   - `Qwen3.8-27B-Ultra-Uncensored-Heretic-Native-MTP-Preserved-mmproj-BF16.gguf`
+
+3. Enable VLM in the machine editor, enter the VLM interpreter and ComfyUI root, save and run Check Tela/VLM. Recheck after changes. GPU enhancement needs 26 GiB free VRAM or 28 GiB free shared memory on GB10.
+4. Clear the checkbox to disable. Missing VLM dependencies do not fail Tela diagnostics. Use `machines check ID` to verify `vlm_ready` before scheduling. Configure remote hosts separately.
+
+For Multi-Reference camera guides, mark the draft or brief as “3D previs”. Describe target settings separately and wrap each spoken line in its own `<d>…</d>` block.
+
+Choose the JamePeng wheel matching the worker OS, architecture, Python ABI and CUDA. For ARM64 use a compatible build or compile from source. Use the intended worker interpreter and replace the example path with the downloaded wheel. Avoid replacing it with the generic PyPI package.
+
+```sh
+python -m pip install Pillow psutil
+python -m pip install "/path/to/downloaded/llama_cpp_python.whl"
+```

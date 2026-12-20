@@ -145,7 +145,7 @@ class Hub:
         if not preset.exists():
             preset.write_text('checkpoint=minimax_h3_ref2va_pruned_int8_convrot.safetensors\ntext-encoder=qwen3vl_32b_minimax_h3_int8_convrot.safetensors\nvideo-vae=minimax_h3_video_vae_int8_convrot.safetensors\naudio-vae=minimax_h3_audio_vae_fp32.safetensors\nsampler=euler\nsteps=8\ncfg=1\nspark=on\n',encoding='utf-8')
         self.machine_save(dict(id='local', name='本機', transport='local', root=str(REPO / 'tela-windows-works'),
-                               python=sys.executable, vlm_python=sys.executable,
+                               python=sys.executable, vlm_python=sys.executable, vlm_enabled=False,
                                comfy_root=str(comfy), tela=str(executable), preset=str(preset),
                                engine_home=str(engine), env={'TELA_MODELS':str(engine / '.local/models')}))
 
@@ -161,6 +161,12 @@ class Hub:
     def _missing(what):
         raise ValueError(f'Unknown {what}')
 
+    def vlm_machine(self,key):
+        machine=self.machine(key)
+        if not machine.get('vlm_enabled',True) or not (machine.get('health') or {}).get('vlm_ready'):
+            raise ValueError('Optional VLM unavailable. Enable and check VLM in Machine settings or use a manual prompt.')
+        return machine
+
     def set_comfy_root(self, key, path, expected=None):
         current=self.machine(key)
         if expected is not None and expected!=current.get('comfy_root',''):
@@ -175,6 +181,11 @@ class Hub:
         for name in ('health', 'checked', 'paused'):
             config.pop(name, None)
         config['id'] = safe_id(config.get('id') or identifier())
+        config.setdefault('vlm_enabled',bool(config.get('vlm_python') and config.get('comfy_root')))
+        if type(config['vlm_enabled']) is not bool:
+            raise ValueError('vlm_enabled must be boolean')
+        if not config.get('vlm_python') and not config.get('vlm_enabled',True):
+            config['vlm_python']=config.get('python')
         policy=config.get('model_policy')
         if policy is not None and not isinstance(policy,dict):
             raise ValueError('Invalid model policy')
@@ -385,6 +396,8 @@ class Hub:
             raise ValueError('image_count applies only to image_edit, ideogram and ideogram_edit')
         if request.get('secondary_images') and request.get('kind') not in ('image_edit','ideogram_edit'):
             raise ValueError('Use image_edit or ideogram_edit for secondary references')
+        if TASKS.get(request.get('kind'),{}).get('adapter')=='vlm':
+            self.vlm_machine(request['machine'])
         if 'files' in request:
             from .external_inputs import import_files
             request=import_files(self,request)
@@ -821,6 +834,9 @@ class Hub:
 
     def enqueue(self, key):
         with self.db(True) as db:
+            group=db.execute('SELECT machine,kind FROM batches WHERE id=?',(key,)).fetchone()
+            if group and TASKS.get(group['kind'],{}).get('adapter')=='vlm':
+                self.vlm_machine(group['machine'])
             from .pose_alignment import pending as pending_pose
             if pending_pose(db,[r[0] for r in db.execute("SELECT id FROM jobs WHERE batch=? AND status='draft' AND skipped=0",(key,))]):
                 raise ValueError('Wait for starting-pose alignment before enqueueing')
@@ -1014,6 +1030,8 @@ class Hub:
 
     def _retry(self, key):
         job = self.job(key)
+        if job['config']['kind'] in ('character_prompt','motion_prompt','enhance_prompt'):
+            self.vlm_machine(job['config']['machine']['id'])
         with self.db() as db:
             if db.execute('SELECT 1 FROM cleanups WHERE batch=?',(job['batch'],)).fetchone():
                 raise ValueError('This group is being cleared or was cleared; create a new task instead')

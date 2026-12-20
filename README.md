@@ -81,3 +81,7 @@ weights. Inter font is bundled under its included OFL license.
 Draft review supports a VRAM cap (automatic by default), and individual jobs can be skipped or interrupted. CLI users can pass external file paths directly when planning; see [the CLI guide](CLI.md).
 
 Try the [20-second Kyoto Multi-Reference example](samples/README.md) with the included portrait, voice and Blender camera guide.
+
+### Optional prompt enhancement
+
+New installations leave the VLM off. Manual prompts, templates and ordinary rendering work without it. See [optional setup](MAINTENANCE.md#vlm) to enable captioning and enhancement. ComfyUI and vLLM servers are unnecessary.

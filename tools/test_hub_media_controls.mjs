@@ -125,7 +125,7 @@ assert.match(section.outerHTML,/Original · Active/);
 console.log('Pose comparison, failure labels and editor image switch passed.');
 
 context.taskCatalog.motion={story_routes:[]};
-context.machineOptions=()=>'';
+context.hasVlm=()=>true;context.machineOptions=()=>'';
 context.awaitingAutoApply=context.enhancing=()=>false;
 nodes['#pose-method']={value:'ideogram'};
 nodes['#pose-enhance']={};

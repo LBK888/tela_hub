@@ -126,7 +126,16 @@ async function buildStory(project){
   if(search)search.oninput=()=>{for(const card of $$('.cast-card',grid))card.hidden=!card.textContent.toLowerCase().includes(search.value.toLowerCase());};
   group.ontoggle=()=>{if(!group.open)$$('video,audio',group).forEach(x=>x.pause());};
  }
- $('#seq-mode').onchange=()=>$('#seq-brief').disabled=$('#seq-mode').value==='draft';
+ const mode=$('#seq-mode'),machine=$('#sequence-machine');
+ mode.onchange=()=>$('#seq-brief').disabled=mode.value==='draft';
+ function syncVlm(){
+  const blocked=vlmBlocked('enhance_prompt',machine.value);
+  for(const o of mode.options)o.disabled=blocked&&o.value!=='draft';
+  if(blocked)mode.value='draft';
+  mode.title=blocked?vlmHint():'';
+  mode.onchange();
+ }
+ machine.addEventListener('change',syncVlm);syncVlm();
  if(library.vap)renderCast();
 }
 async function refreshRuns(){

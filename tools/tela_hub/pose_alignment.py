@@ -87,7 +87,6 @@ def schedule_batch(h,args):
     if any(type(options[k])!=bool for k in ('enhance','auto_enqueue')):raise ValueError('Expected boolean flags')
     if options['route'] not in [c['id'] for c in choices('motion')] or not isinstance(options['brief'],str) or len(options['brief'])>12000:
         raise ValueError('Invalid enhancement route or brief')
-    if options['enhance'] and options['machine']:h.machine(options['machine'])
 
     def check(db):
         parent,rows=studio.editable(db,key,revisions)
@@ -102,6 +101,7 @@ def schedule_batch(h,args):
         return parent,rows
 
     with h.db() as db:parent,rows=check(db)
+    if options['enhance']:h.vlm_machine(options['machine'] or parent['machine'])
     machine=h.machine(parent['machine'])
     for k in ('health','checked','paused'):machine.pop(k,None)
     from .model_store import locate

@@ -472,3 +472,7 @@ Run `tela-hub call batches.kyoto '{"machine":"local"}'` from a Hub backed by a f
 The `usage_count` in `assets list` and the entries in `assets usage ID` count each job with available output once, excluding deleted groups and missing or removed media.
 
 Only on explicit user request, run `tela-hub call hub.shutdown '{"confirm":true}'`. This stops dispatch, cancels queued jobs and requests cancellation on active workers. It preserves drafts, history and finished media. Unconfirmed cancellations remain reserved after 45 seconds and reconcile at next startup. Older ComfyUI servers without per-job cancellation may finish the submitted prompt. Use `tela-hub status` to check offline state. Ordinary commands start Hub again.
+
+### Optional VLM dispatch
+
+New installations have VLM disabled. Follow [setup](MAINTENANCE.md#vlm), enable `vlm_enabled` and run `tela-hub machines check ID` after each configuration change. Check `ok` for ordinary rendering and `vlm_ready` for enhancement or captions. If unavailable use a manual or template prompt, skip automatic enhancement or choose a ready VLM host.

@@ -89,6 +89,8 @@ class ImageEditTests(unittest.TestCase):
         m=self.h.machine('local')
         m['comfy_root']=self.f.temp.name
         self.h.machine_save(m)
+        with self.h.db(True) as db:
+            db.execute('UPDATE machines SET health=?', ('{"vlm_ready":true}',))
         with patch.object(pose_alignment,'extract_start_frame',return_value=10),patch.object(self.h,'asset_import',return_value=self.h.asset(self.f.character)):
             helpers=self.call('batches.align_pose',dict(id=b['id'],revisions={first['id']:1},method='ideogram',enhance=True,auto_enqueue=True))
             self.assertEqual(helpers['kind'],'ideogram_edit')

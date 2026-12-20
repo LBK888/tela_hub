@@ -53,7 +53,7 @@ def schedule(hub, key, route='auto', ids=None, machine=None, brief='', auto_appl
         raise ValueError('Unsupported story route for this task')
     if not isinstance(brief,str) or len(brief)>12000:
         raise ValueError('Story brief must be text up to 12000 characters')
-    m = hub.machine(machine or group['machine'])
+    m = hub.vlm_machine(machine or group['machine'])
     for field in ('health','checked','paused'):
         m.pop(field,None)
     m['bundle'] = freeze_bundle(hub.data)

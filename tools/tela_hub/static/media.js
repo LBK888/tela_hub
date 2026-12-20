@@ -155,10 +155,10 @@ function poseDialog(id,scope){
  ${opt('h3',tr('H3 Image · 雙圖參考','H3 Image · raw references'))}</select>
  <small>${tr('從原照片重做。優先使用驅動影片第 10 幀。骨架模式需要 ViTPose，適合畫面中央的單人。','Starts from the original photo and prefers frame 10. Skeleton modes need ViTPose and a single centered performer.')}</small></div>
  <div class="field"><label for="pose-hint">${tr('動作補充（選填，整批共用）','Pose instruction (optional, shared)')}</label><input id="pose-hint" maxlength="1000" placeholder="Both arms are folded across the chest."></div>
- <label class="check"><input type="checkbox" id="pose-enhance">${tr('校正後強化提示詞並自動套用','Enhance and apply prompts after alignment')}</label>
+ <label class="check"><input type="checkbox" id="pose-enhance" ${hasVlm()?'':'disabled'}>${tr('校正後強化提示詞並自動套用','Enhance and apply prompts after alignment')}</label>
  <div id="pose-options" hidden><div class="form-grid">
  <div class="field"><label for="pose-route">${tr('強化方式','Enhancement style')}</label><select id="pose-route">${routes.map(r=>opt(r.id,storyName('motion',r.id))).join('')}</select></div>
- <div class="field"><label for="pose-machine">${tr('VLM 執行機器','VLM worker')}</label><select id="pose-machine">${machineOptions(b.machine)}</select></div></div>
+ <div class="field"><label for="pose-machine">${tr('VLM 執行機器','VLM worker')}</label><select id="pose-machine">${machineOptions(b.machine,true)}</select></div></div>
  <div class="field"><label for="pose-brief">${tr('故事方向與對白','Story and dialogue')}</label><textarea id="pose-brief" maxlength="12000"></textarea></div></div>
  <label class="check"><input type="checkbox" id="pose-enqueue">${tr('套用後自動排入任務','Queue automatically after applying')}</label>
  <p class="help">${tr('只有這次選取的項目會執行。任一項失敗、跳過或被修改，會停止自動排程。自動送出前不會人工檢查構圖與人物相似度。','Only these jobs are included. Failure, skip or draft edits stop automatic queuing. Visual quality is not reviewed automatically.')}</p>

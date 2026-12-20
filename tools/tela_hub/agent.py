@@ -623,14 +623,34 @@ def rpc(base, request):
         machine = request['machine']
         checks = {}
         commands = {'tela': [machine['tela'], '--version'], 'ffmpeg': ['ffmpeg', '-version'],
-                    'ffprobe': ['ffprobe', '-version'], 'python': [machine['python'], '--version'],
-                    'vlm_python': [machine['vlm_python'], '-c',
-                        'import inspect,llama_cpp; from llama_cpp.llama_chat_format import Qwen35ChatHandler; assert {"reasoning_budget","reasoning_start_in_prompt"} <= set(inspect.signature(llama_cpp.Llama.create_chat_completion).parameters), "Qwen thinking budget support required"; print(llama_cpp.__version__)']}
+                    'ffprobe': ['ffprobe', '-version'], 'python': [machine['python'], '--version']}
+        enabled=machine.get('vlm_enabled',True)
+        if enabled:
+            from vlm_prompts import MODEL_NAME,MMPROJ_NAME
+            root=machine.get('comfy_root')
+            for name,size,key in [(MODEL_NAME,22802423936,'vlm_model'),(MMPROJ_NAME,931145888,'vlm_mmproj')]:
+                path=Path(root or '')/'models/LLM/Qwen3.8'/name
+                try:
+                    ok=bool(root and path.is_file() and path.stat().st_size==size)
+                    if ok:
+                        with path.open('rb') as stream:ok=stream.read(4)==b'GGUF'
+                except OSError:
+                    ok=False
+                checks[key]={'ok':ok,'detail':str(path) if root else 'Set the ComfyUI root'}
+            commands['vlm_python']=[machine.get('vlm_python') or machine['python'],'-c',
+                'import inspect,llama_cpp,psutil; from PIL import Image,ImageOps; '
+                'from llama_cpp.llama_chat_format import Qwen35ChatHandler; '
+                'assert {"reasoning_budget","reasoning_start_in_prompt"} <= set(inspect.signature(llama_cpp.Llama.create_chat_completion).parameters), "Qwen thinking budget support required"; '
+                'from pathlib import Path; llama_cpp.llama_backend_init(); '
+                'from llama_cpp import llama; loader=getattr(llama,"ggml_backend_load_all_from_path",None); '
+                'loader and loader(str(Path(llama_cpp.__file__).parent/"lib").encode()); '
+                'assert llama_cpp.llama_supports_gpu_offload(), "CUDA offload support required"; print(llama_cpp.__version__)']
         for name, command in commands.items():
             try:
                 result = subprocess.run(command, capture_output=True, timeout=25, text=True,
                                         encoding='utf-8', errors='replace', env=dict(os.environ, **machine.get('env', {})))
-                checks[name] = {'ok': result.returncode == 0, 'detail': (result.stdout + result.stderr)[:1500]}
+                checks[name] = {'ok': result.returncode == 0, 'detail': ((result.stdout or result.stderr)[:1500] if name!='vlm_python' else
+                                     (result.stdout.splitlines()[-1] if result.returncode==0 and result.stdout else result.stderr[-1500:]))}
             except (OSError, subprocess.TimeoutExpired) as exc:
                 checks[name] = {'ok': False, 'detail': str(exc)}
         checks['preset'] = {'ok': Path(machine['preset']).is_file(), 'detail': machine['preset']}
@@ -640,7 +660,9 @@ def rpc(base, request):
                                           '--format=csv,noheader'], timeout=10, text=True).strip()
         except (OSError, subprocess.SubprocessError):
             gpu = 'unavailable'
-        return {'ok': all(v['ok'] for v in checks.values()), 'checks': checks,
+        return {'ok': all(checks[k]['ok'] for k in ('tela','python','ffmpeg','ffprobe','preset')),
+                'vlm_ready': enabled and all(checks[k]['ok'] for k in ('vlm_python','vlm_model','vlm_mmproj','ffmpeg','ffprobe')),
+                'checks': checks,
                 'host': socket.gethostname(), 'gpu': gpu, 'agent': 1}
     if action == 'have':
         result = {}

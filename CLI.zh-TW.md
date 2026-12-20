@@ -419,3 +419,7 @@ tela-hub call batches.kyoto '{"machine":"local"}'
 `assets list` 的 `usage_count` 和 `assets usage ID` 計算仍有有效成品的工作，同一工作重複引用只計一次。刪除的任務、缺檔和已移除的成品不計入。
 
 僅在使用者明確要求關機時執行 `tela-hub call hub.shutdown '{"confirm":true}'`。Hub 立即停止派單，取消排隊工作並要求每台機器停止執行中的工作。草稿、紀錄和已完成檔案保留。若 45 秒內仍無法確認停止，紀錄保留「中斷中」，下次啟動繼續確認。舊版 ComfyUI 若不支援按工作 ID 中斷，會等待該工作完成。可用 `tela-hub status` 查詢離線狀態，其他一般命令會自動啟動 Hub。
+
+### 選配 VLM 派單
+
+新安裝預設停用。依[設定說明](MAINTENANCE.zh-TW.md#vlm)配置並啟用 `vlm_enabled`，每次變更設定後執行 `tela-hub machines check ID`。一般派單看 `ok`，強化與圖片描述另看 `vlm_ready`。若未就緒請使用手寫或組合提示詞，停用姿勢校正後自動強化及故事自動優化。可選擇其他已就緒機器執行強化。

@@ -115,3 +115,25 @@ python tools/resume_legacy.py path/to/job.work
 
 此流程驗證指紋、原生版本與確切影格計畫，再使用原 renderer 及共用 GPU 鎖執行，
 不會放寬 hash 檢查。
+
+## VLM
+
+手寫與素材組合可跳過整節。VLM 用於圖片描述與提示詞強化，和 Tela 的影片生成文字編碼器分開安裝。它在選定機器的 Python 子程序執行，不會啟動常駐伺服器。
+
+1. 在執行機器選用獨立 Python 環境或沿用 ComfyUI Python。使用該環境的 `python -m pip install Pillow psutil` 安裝相依套件。依 [JamePeng 版 llama-cpp-python 發行頁](https://github.com/JamePeng/llama-cpp-python/releases) 安裝支援該機器 CUDA 的版本。此機測試版本為 0.3.46，須提供 Qwen35ChatHandler、reasoning_budget、reasoning_start_in_prompt 和 GPU offload。請勿覆蓋已可用的套件。
+2. 從[固定版本模型頁面](https://huggingface.co/llmfan46/Qwen3.8-27B-Uncensored-Heretic-Native-MTP-Preserved-GGUF/tree/e27227bf3855c461e939f1bfa4a5ff422048152e)下載下列兩個檔案，合計約 23.7 GB，放入執行機器的 `<ComfyUI 位置>/models/LLM/Qwen3.8/`。沒有安裝 ComfyUI 也可自行建立同樣的資料夾結構。
+
+   - `Qwen3.8-27B-Ultra-Uncensored-Heretic-Native-MTP-Preserved-Q6_K.gguf`
+   - `Qwen3.8-27B-Ultra-Uncensored-Heretic-Native-MTP-Preserved-mmproj-BF16.gguf`
+
+3. 在「機器設定 → 編輯設定」勾選啟用 VLM，填入 VLM Python 執行檔與 ComfyUI 根目錄（不含 models），儲存後按「檢查 Tela／VLM」。變更路徑或升級後請重新檢查。兩檔大小、GGUF 標頭、Python 匯入與 FFmpeg 檢查通過後才開放強化。執行時另需 GPU 0 可用 26 GiB 顯存，GB10 需可用 28 GiB 共用記憶體。
+4. 若不使用，取消勾選並儲存。缺少 VLM 不會讓 Tela 的檢查失敗。CLI 用 `machines check ID` 確認 `vlm_ready`。遠端機器必須自行備妥上述檔案與環境。
+
+3D 分鏡影片作為運鏡或動作參考時，請在 Multi-Reference 原稿或強化指引註明「3D 預演」或「灰模」，分別指定人物圖、動作影片、音色與目標場景。每句對白使用獨立 `<d>…</d>`。一般多圖參考不需要加此標記。
+
+Windows 請在發行頁選符合 Python、Windows x64 與 CUDA 的 wheel，Linux ARM64 需選相符架構或依專案說明編譯。以下命令使用你選定環境的 Python，最後一行請替換為下載檔的實際路徑。不要用 pip 預設的同名套件覆蓋此版本。
+
+```sh
+python -m pip install Pillow psutil
+python -m pip install "/path/to/downloaded/llama_cpp_python.whl"
+```
