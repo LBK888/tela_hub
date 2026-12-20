@@ -20,9 +20,10 @@ Repository = "https://github.com/LBK888/tela_hub"
 
 [tool.setuptools]
 package-dir = {"" = "tools"}
-packages = ["tela_hub"]
+packages = ["tela_hub", "tela_hub.character_sheet"]
 py-modules = ["batch_render", "long_render", "vlm_prompts", "quiet_process"]
 include-package-data = false
 
 [tool.setuptools.package-data]
 tela_hub = ["static/*"]
+"tela_hub.character_sheet" = ["LICENSE", "NOTICE.md"]

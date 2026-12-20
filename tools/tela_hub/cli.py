@@ -100,7 +100,8 @@ def plan_request(args):
         if not isinstance(options,dict) or not isinstance(request.get('options',{}),dict):raise ValueError('Native options must be an object')
         request['options']=dict(request.get('options',{}),**options)
     options={key:getattr(args,key) for key in ('lora','spectral','upscaler','snapback','control_strength',
-             'control_start','control_end','anchor_frames','anchor_audio','soft_anchor') if getattr(args,key,None) is not None}
+             'control_start','control_end','anchor_frames','anchor_audio','soft_anchor','preview_only','tracking_id',
+             'face_target','face_vae','max_face_px','crop_mp','crop_scale','split_scenes','vosr2','blend_px') if getattr(args,key,None) is not None}
     if options:
         if not isinstance(request.get('options',{}),dict):raise ValueError('Native options must be an object')
         request.setdefault('options',{}).update(options)
@@ -111,7 +112,8 @@ def plan_request(args):
             request.setdefault(field,[]).extend(ids)
     if args.task_only:request['task_only']=True
     if args.mask_prompt is not None:
-        request.setdefault('options',{}).update(auto_mask='sam3',mask_prompt=args.mask_prompt)
+        request.setdefault('options',{})['mask_prompt']=args.mask_prompt
+        if request.get('kind')!='facefix_pro':request['options']['auto_mask']='sam3'
     if args.audio_mode:
         if not isinstance(request.get('options',{}),dict):raise ValueError('Native options must be an object')
         request.setdefault('options',{})['audio']=args.audio_mode
@@ -193,6 +195,9 @@ def parser():
                     listing.add_argument('--status'); listing.add_argument('--machine'); listing.add_argument('--newest', action='store_true')
         if family == 'machines':
             for name in ('loras','h3-models'):sub.add_parser(name).add_argument('id')
+            budget=sub.add_parser('set-default-vram',help='Set the VRAM budget for future drafts')
+            budget.add_argument('id')
+            vram_flags(budget,required=True)
             root=sub.add_parser('set-comfy-root',help='Set the worker ComfyUI directory or clear the fallback')
             root.add_argument('id')
             paths=root.add_mutually_exclusive_group(required=True)
@@ -242,7 +247,7 @@ def parser():
             resources=sub.add_parser('resources');resources.add_argument('id');vram_flags(resources,required=True)
             plan = sub.add_parser('plan',help='Plan from JSON and/or external file paths; imports are automatic')
             plan.add_argument('--file',type=Path)
-            plan.add_argument('--task-only',action='store_true',help='Keep new inputs out of the library for FaceFix, Inpainting and Upscale')
+            plan.add_argument('--task-only',action='store_true',help='Keep new inputs out of the library for this task')
             plan.add_argument('--mask-prompt',help='SAM3.1 keyword for Inpainting or FaceFix')
             for key in ('kind','machine','name'):plan.add_argument('--'+key)
             for key in ('image','video','audio','first-frame','last-frame','canvas','mask'):
@@ -250,12 +255,20 @@ def parser():
             for key in ('seconds','megapixels','chunk-seconds','overlap-seconds'):plan.add_argument('--'+key,type=float)
             for key in ('image-id','secondary-id','source-id','voice-id'):
                 plan.add_argument('--'+key,action='append',help='Existing library ID. Repeat for ordered inputs')
-            plan.add_argument('--secondary-image',action='append',help='Ordered additional reference path for image_edit or ideogram_edit')
+            plan.add_argument('--secondary-image',action='append',help='Ordered additional reference path for image_edit, character_designer or ideogram_edit')
             plan.add_argument('--control-image',action='append',help='ControlNet guide image path instead of --video')
-            plan.add_argument('--image-count',type=int,help='1..100 outputs for image_edit, ideogram or ideogram_edit')
+            plan.add_argument('--image-count',type=int,help='1..100 outputs for image_edit, character_designer, ideogram or ideogram_edit')
             plan.add_argument('--lora',action='append',metavar='FILE:STRENGTH:MODE',help='Worker path, strength and fold/branch mode. Repeat to stack')
             plan.add_argument('--spectral',choices=('off','on','speed'))
             plan.add_argument('--snapback',choices=('off','on'))
+            plan.add_argument('--face-target',choices=('reference','center','largest'))
+            plan.add_argument('--face-vae',choices=('fp16','machine'))
+            plan.add_argument('--tracking-id',help='Reuse matching FaceFix Pro tracking on this worker')
+            plan.add_argument('--max-face-px',type=int)
+            plan.add_argument('--crop-mp',type=float)
+            plan.add_argument('--crop-scale',type=float)
+            plan.add_argument('--blend-px',type=int)
+            for key in ('preview-only','split-scenes','vosr2'):plan.add_argument('--'+key,action=argparse.BooleanOptionalAction)
             plan.add_argument('--upscaler',help='For example seedvr2-7b:x2')
             for key in ('control-strength','control-start','control-end'):plan.add_argument('--'+key,type=float)
             plan.add_argument('--anchor-frames',type=int)
@@ -347,6 +360,9 @@ def main():
                 elif args.action=='regenerate':
                     payload.update(same_seed=args.same_seed,enqueue=args.enqueue)
                 elif args.action=='h3-models':op='machines.h3_models'
+                elif args.action=='set-default-vram':
+                    op='machines.set_default_vram'
+                    payload['vram_gb']=args.vram_gb
                 elif args.action=='set-comfy-root':
                     op='machines.set_comfy_root'
                     if not args.clear and not args.path.strip():raise ValueError('Use --clear to remove the path')

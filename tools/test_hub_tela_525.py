@@ -26,6 +26,102 @@ class Native525(unittest.TestCase):
     def command(self,b):
         return native_job.command(b['jobs'][0]['config'],self.root,self.root,False)[0]
 
+    def test_character_sheets(self):
+        from tela_hub.sheet_guide import png
+        from tela_hub.designer import choices
+        api=self.service.call
+        extra=self.f.add_asset('ref_char','face.png','f'*64+'.png')
+        spec={'state':dict(views=list(choices()['presets']['detail'])), 'use_layout_image':True}
+        p=api('designer.preview',dict(designer=spec,references=1))
+        self.assertEqual(13,len(p['semantic_layout']['panels']))
+        self.assertEqual([1,2,3],[r['picture_number'] for r in p['reference_plan']])
+        b=self.plan('character_designer',images=[self.f.image],secondary_images=[extra],image_count=2,options={'designer':spec})
+        self.assertEqual([42,43],[j['config']['seed'] for j in b['jobs']])
+        c=b['jobs'][0]['config']
+        self.assertEqual(c['prompt'],p['prompt'])
+        self.assertEqual(c['size'],str(p['width'])+'x'+str(p['height']))
+        self.assertEqual('png',c['output_ext'])
+        self.assertEqual(b'\x89PNG',png(c['sheet_guide'])[:4])
+        cmd=self.command(b)
+        refs=[cmd[i+1] for i,x in enumerate(cmd) if x=='--ref']
+        self.assertEqual(3,len(refs))
+        self.assertIn('layout.png',refs[1])
+        spec['use_layout_image']=False
+        spec['state'].update(expression_sheet=True,view_prompts={'expression_joy':'Smile with closed eyes.'})
+        b=self.plan('character_designer',images=[self.f.image],options={'designer':spec})
+        self.assertIn('Smile with closed eyes.',b['jobs'][0]['config']['prompt'])
+        self.assertEqual(1,self.command(b).count('--ref'))
+        for opts in [dict(images=[]),dict(images=[self.f.image],secondary_images=[extra]*4),
+                     dict(images=[self.f.image],options={'designer':{'state':{'views':['unknown']}}})]:
+            with self.assertRaises(ValueError):self.plan('character_designer',**opts)
+
+    def test_face_pro(self):
+        from tela_hub.artifacts import result_path
+        opts=dict(preview_only=True)
+        j=self.plan('facefix_pro',images=[self.f.image],sources=[self.f.source],options=opts)['jobs'][0]
+        c=j['config']
+        self.assertTrue(c['options']['preview_only'])
+        self.assertTrue(c['options']['vosr2'])
+        self.assertEqual(c['options']['max_face_px'],200)
+        self.assertEqual(c['source']['id'],c['options']['canvas_id'])
+        self.assertEqual(c['final_size'],'1080x1920')
+        self.assertEqual(c['frames'],504)
+        self.assertIn('<Picture 1>',c['prompt'])
+        self.assertEqual(result_path(self.root,j['id'],'mask.mp4').name,j['id']+'_mask.mp4')
+        for invalid in ({},{'face_target':'largest','steps':1.5},{'face_target':'center','tracking_id':'../'},{'face_target':'center','crop_mp':0}):
+            with self.assertRaises(ValueError):
+                self.plan('facefix_pro',sources=[self.f.source],options=invalid)
+        c=self.plan('facefix_pro',sources=[self.f.source],options={'face_target':'center'})['jobs'][0]['config']
+        self.assertNotIn('<Picture 1>',c['prompt'])
+
+    def test_face_closeups_and_cli(self):
+        from tela_hub.cli import parser,plan_request
+        opts=plan_request(parser().parse_args(['batches','plan','--kind','facefix_pro','--preview-only',
+               '--machine','local','--mask-prompt','face','--max-face-px','200','--no-split-scenes']))['options']
+        self.assertEqual(opts,dict(preview_only=True,mask_prompt='face',max_face_px=200,split_scenes=False))
+        part=dict(active=True,coords=[[0,0,0,400,0,0,.25,d/400] for d in [140,175,210]])
+        native_job.protect_closeups(dict(parts=[part]),200)
+        self.assertEqual(part['weights'],[1,.5,0])
+        with self.assertRaises(ValueError):native_job.protect_closeups(dict(parts=[part]),100)
+
+    def test_pro_tracking_reuse(self):
+        job=self.plan('facefix_pro',images=[self.f.image],sources=[self.f.source],options={'preview_only':True})['jobs'][0]
+        c=job['config']
+        src=self.root/'jobs'/job['id']
+        (src/'0').mkdir(parents=True)
+        (src/'config.json').write_text(json.dumps(c))
+        (src/'tracks.json').write_text(json.dumps({'parts':[{}]}))
+        for f in ['0/crop.mp4','0/mask.mp4','canvas.prepared.mp4','native-state.json']:(src/f).touch()
+        c['options'].update(tracking_id=job['id'],preview_only=False,denoise=.4,max_face_px=200)
+        dest=self.root/'copy'
+        dest.mkdir()
+        self.assertTrue(native_job.reuse_tracking(c,self.root,dest))
+        self.assertTrue((dest/'0/mask.mp4').is_file())
+        c['options']['crop_mp']=.5
+        self.assertFalse(native_job.reuse_tracking(c,self.root,dest))
+        c['options']['crop_mp']=1
+        (src/'0/crop.mp4').unlink()
+        self.assertFalse(native_job.reuse_tracking(c,self.root,dest))
+
+    @unittest.skipUnless(shutil.which('ffmpeg') and shutil.which('ffprobe'),'requires FFmpeg')
+    def test_comparison_with_short_aac_tail(self):
+        from tela_hub.agent import comparison
+        src=self.root/'source.mp4'
+        dest=self.root/'side.mp4'
+        subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i','testsrc2=r=24:s=64x64:d=19.333',
+                        '-f','lavfi','-i','anullsrc=r=32000:d=19.328','-c:v','libx264','-c:a','aac',str(src)],check=True)
+        comparison(src,src,dest,self.root/'side.log')
+        self.assertEqual(native_job.video_info(dest)[0],464)
+        streams=json.loads(subprocess.check_output(['ffprobe','-v','error','-show_streams','-of','json',str(dest)]))['streams']
+        self.assertAlmostEqual(float(streams[0]['duration']),float(streams[1]['duration']),delta=.05)
+
+    def test_face_schedule(self):
+        values=list(map(float,native_job.face_schedule(.5,8).split(',')))
+        self.assertAlmostEqual(values[0],.923360467)
+        self.assertEqual(values[-1],0)
+        self.assertEqual(len(values),9)
+        self.assertTrue(all(a>b for a,b in zip(values,values[1:])))
+
     def test_reuse_segment_pairs(self):
         image=self.f.add_asset('ref_pics','aligned.png','e'*64+'.png')
         source=self.f.add_asset('ref_vids','next.mp4','f'*64+'.mp4')

@@ -33,11 +33,22 @@ ACTIVE = ('starting', 'running', 'waiting', 'comparing', 'collecting', 'cancelli
 END = ('succeeded', 'failed', 'cancelled')
 UNSET = object()
 
+def validate_vram(value):
+    if value is not None and (type(value) not in (int,float) or not math.isfinite(value) or value<=0):
+        raise ValueError('vram_gb must be a positive finite number or null for automatic memory management')
+
+
+def apply_draft_vram(config,request):
+    if 'vram_gb' in request:
+        set_vram(config,request['vram_gb'])
+    elif supports_vram(config['kind']) and not config.get('comfy') and 'vram_budget' not in config.get('options',{}):
+        set_vram(config,config['machine'].get('default_vram_gb'))
+
+
 def set_vram(config, value):
     if config.get('comfy') and value is not None:raise ValueError('ComfyUI manages VRAM in its own workflow')
     if not supports_vram(config['kind']):raise ValueError('VRAM budget does not apply to this task')
-    if value is not None and (isinstance(value,bool) or not isinstance(value,(int,float)) or not math.isfinite(value) or value<=0):
-        raise ValueError('vram_gb must be a positive finite number or null for automatic memory management')
+    validate_vram(value)
     config['vram_gb']=float(value) if value is not None else None
     config['vram_budget']=format(value,'.12g')+'gb' if value is not None else 'auto'
     if config.get('adapter')=='native':config['options']=dict(config['options'],vram_budget=config['vram_budget'])
@@ -175,12 +186,24 @@ class Hub:
         saved=self.machine_save(dict(snapshot,comfy_root=path),expected=snapshot)
         return dict(id=key,comfy_root=saved['comfy_root'])
 
+    def machine_vram(self,key,value):
+        # This preference has no effect on dispatched jobs or machine health.
+        validate_vram(value)
+        with self.db(True) as db:
+            row=db.execute('SELECT config FROM machines WHERE id=?',(key,)).fetchone()
+            if not row:raise ValueError('Unknown machine')
+            config=json.loads(row[0])
+            config['default_vram_gb']=value
+            db.execute('UPDATE machines SET config=? WHERE id=?',(encode(config),key))
+        return config
+
     def machine_save(self, config, *, expected=None):
         from .agent import safe_id
         config = dict(config)
         for name in ('health', 'checked', 'paused'):
             config.pop(name, None)
         config['id'] = safe_id(config.get('id') or identifier())
+        validate_vram(config.get('default_vram_gb'))
         config.setdefault('vlm_enabled',bool(config.get('vlm_python') and config.get('comfy_root')))
         if type(config['vlm_enabled']) is not bool:
             raise ValueError('vlm_enabled must be boolean')
@@ -392,10 +415,10 @@ class Hub:
         return self.asset(key)
 
     def plan(self, request):
-        if 'image_count' in request and request.get('kind') not in ('image_edit','ideogram','ideogram_edit'):
-            raise ValueError('image_count applies only to image_edit, ideogram and ideogram_edit')
-        if request.get('secondary_images') and request.get('kind') not in ('image_edit','ideogram_edit'):
-            raise ValueError('Use image_edit or ideogram_edit for secondary references')
+        if 'image_count' in request and request.get('kind') not in ('image_edit','character_designer','ideogram','ideogram_edit'):
+            raise ValueError('image_count applies only to multi-reference editing, Character Designer and Ideogram')
+        if request.get('secondary_images') and request.get('kind') not in ('image_edit','ideogram_edit','character_designer'):
+            raise ValueError('Select a task that accepts secondary images')
         if TASKS.get(request.get('kind'),{}).get('adapter')=='vlm':
             self.vlm_machine(request['machine'])
         if 'files' in request:
@@ -487,7 +510,7 @@ class Hub:
                     resolved_ratio = ratio or batch.display_ratio(image['info'] if kind == 'lip' else source['info'])
                     geo = batch.geometry(resolved_ratio, cap)
                 detail = image['description'].strip()
-                if not detail and request.get('visual_draft') is True:
+                if not detail and request.get('visual_draft',True) is True:
                     detail='The primary subject in <Picture 1>, preserving their full visual identity, clothing and rendering style.'
                 if not detail and not request.get('prompt'):
                     raise ValueError(f'{image["name"]}: generate or enter its character description first')
@@ -513,8 +536,7 @@ class Hub:
             db.execute('INSERT INTO batches(id,name,machine,kind,status,position,created) VALUES(?,?,?,?,?,?,?)',
                        (key, request.get('name') or f'{kind} · {len(configs)}', machine['id'], kind, 'draft', position, now))
             for index, config in enumerate(configs):
-                if 'vram_gb' in request:set_vram(config,request['vram_gb'])
-                elif supports_vram(config['kind']) and 'vram_budget' not in config.get('options',{}):set_vram(config,None)
+                apply_draft_vram(config,request)
                 config['machine'] = {k: v for k, v in config['machine'].items() if k not in ('health', 'checked', 'paused')}
                 db.execute('INSERT INTO jobs(id,batch,position,status,config,created,updated) VALUES(?,?,?,?,?,?,?)',
                            (identifier(), key, index, 'draft', encode(config), now, now))
@@ -579,23 +601,27 @@ class Hub:
         if kind in ('inpaint','facefix') and canvas and canvas['category'] in ('ref_pics','ref_char'):output='png'
         if kind in ('inpaint','facefix') and output=='png':
             options.pop('audio',None)
-        if kind in ('facefix','inpaint') and canvas and options.get('audio')=='forced' and not any(s.get('codec_type')=='audio' for s in canvas['info'].get('streams',[])):
+        if kind in ('facefix','facefix_pro','inpaint') and canvas and options.get('audio')=='forced' and not any(s.get('codec_type')=='audio' for s in canvas['info'].get('streams',[])):
             options['audio']='none'
         if kind=='upscale':output='mp4' if sources else 'png'
         seconds=request.get('seconds',definition.get('form',{}).get('seconds',5))
-        if canvas and canvas['category']=='ref_vids' and not request.get('frames') and 'seconds' not in request:
+        if kind=='facefix_pro' and canvas:
+            seconds=float(canvas['info'].get('format',{}).get('duration') or canvas['info']['streams'][0].get('duration',5))
+        elif canvas and canvas['category']=='ref_vids' and not request.get('frames') and 'seconds' not in request:
             seconds=float(canvas['info'].get('format',{}).get('duration') or canvas['info']['streams'][0].get('duration',5))
         frames=1 if output in ('png','safetensors') else int(request.get('frames') or native_frames(math.ceil(float(seconds)*24-0.05)))
-        if kind=='dub' and sources:
-            frames=max(1,round(float(sources[0]['info'].get('format',{}).get('duration') or 5)*24))
+        if kind in ('dub','facefix_pro') and sources:
+            frames=max(1,round(float(seconds if kind=='facefix_pro' else sources[0]['info'].get('format',{}).get('duration') or 5)*24))
         native_job.validate(kind,options,images,sources,voices,extras,frames)
+        if kind=='facefix_pro' and not images and (not request.get('prompt') or request.get('prompt')==definition['prompt_template']):
+            request=dict(request,prompt='Restore the masked face. Preserve the original identity, expression, gaze, head direction, lighting and lip sync.')
         if kind=='extend':
             duration=float(sources[0]['info'].get('format',{}).get('duration') or 0)
             if duration and options.get('anchor_frames',39)>math.ceil(duration*24):
                 raise ValueError('Opening anchor exceeds the source duration at 24 fps')
         native_job.requirements(kind,options,machine)
         requested_mp=request.get('megapixels',definition.get('megapixels_default',1.2))
-        original_pixels=kind=='facefix' and requested_mp is None
+        original_pixels=kind in ('facefix','facefix_pro') and requested_mp is None
         mp=None if original_pixels else Fraction(str(requested_mp))
         if mp is not None and not Fraction(1,10)<=mp<=32:raise ValueError('MP must be 0.1..32')
         aspect=str(request.get('aspect_ratio',definition.get('aspect_ratio_default','1:1' if kind in native_job.IDEO else '9:16')))
@@ -614,6 +640,13 @@ class Hub:
                 geo=batch.geometry(ratio,pixels)
         else:
             geo=batch.geometry(ratio,math.floor(mp*1_000_000))
+        if kind=='character_designer':
+            from .designer import compile_sheet
+            sheet=compile_sheet(options.get('designer',{}),len(images)-1)
+            dims=[sheet['width'],sheet['height']]
+            geo=dict(native=dims,final=dims)
+            mp=sheet['pixel_count']/1_000_000
+            aspect=':'.join(map(str,dims))
         if kind=='dub' or options.get('snapback')=='on':
             stream=next(s for s in sizing_ref['info']['streams'] if s.get('codec_type')=='video')
             dims=[int(stream['width']),int(stream['height'])]
@@ -635,6 +668,8 @@ class Hub:
         def fill_prompt(value):
             return value.replace('{{character}}',subject or 'The main subject in the supplied reference; preserve their visible identity and appearance.').replace('{{scene}}',scene or 'Preserve the reference setting, lighting and visual style.')
         text=fill_prompt(request.get('prompt','').strip())
+        if kind=='character_designer':
+            text=sheet['prompt']+('\n'+text if text else '')
         if not text and kind not in ('upscale','refmod_build','storyboard'):
             template='prompt_template_locked' if str(options.get('audio','')).startswith('asset:') or options.get('audio')=='forced' else 'prompt_template'
             text=fill_prompt(definition.get(template) or 'Animate {{character}} with natural, coherent movement. {{scene}} No invented dialogue.')
@@ -654,6 +689,9 @@ class Hub:
                   output_ext=output,size='x'.join(map(str,geo['native'])),final_size='x'.join(map(str,geo['final'])),
                   megapixels=None if original_pixels else float(mp),aspect_ratio=aspect)
         if kind=='dub' or options.get('snapback')=='on':base.update(megapixels=None,aspect_ratio='original')
+        if kind=='character_designer':
+            base['sheet_note']=request.get('prompt','')
+            if sheet['guide_enabled']:base['sheet_guide']=sheet['guide_geometry']
         if sources:base['source']=self.snapshot(sources[0])
         elif canvas and canvas['category']=='ref_vids':base['source']=self.snapshot(canvas)
         configs=[]
@@ -661,7 +699,7 @@ class Hub:
             config=dict(base,options=dict(options))
             if sampler:config['options']['sampler']=sampler
             if request.get('comfy'):
-                if kind in native_job.IDEO or kind in ('controlnet','dub','extend'):raise ValueError('Native Tela job required')
+                if kind in native_job.IDEO or kind in ('controlnet','dub','extend','facefix_pro','character_designer'):raise ValueError('Native Tela job required')
                 from .comfy_job import bind
                 if request.get('options',{}).keys()-{'audio','first_frame_id','last_frame_id'}:
                     raise ValueError('ComfyUI uses workflow settings. Clear Tela advanced options first')
@@ -676,8 +714,7 @@ class Hub:
             db.execute('INSERT INTO batches(id,name,machine,kind,status,position,created) VALUES(?,?,?,?,?,?,?)',
                        (key,request.get('name') or TASKS[request['kind']]['label'],request['machine'],request['kind'],'draft',position,now))
             for index,config in enumerate(configs):
-                if 'vram_gb' in request:set_vram(config,request['vram_gb'])
-                elif supports_vram(config['kind']) and 'vram_budget' not in config.get('options',{}):set_vram(config,None)
+                apply_draft_vram(config,request)
                 db.execute('INSERT INTO jobs(id,batch,position,status,config,created,updated) VALUES(?,?,?,?,?,?,?)',
                            (identifier(),key,index,'draft',encode(config),now,now))
         return self.batch(key)

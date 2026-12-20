@@ -240,6 +240,8 @@ class ProcessTree:
 
 
 def progress(folder):
+    if (folder / 'face-progress.json').exists():
+        return read(folder / 'face-progress.json', {})
     if (folder / 'enhance-progress.json').exists():
         return read(folder / 'enhance-progress.json', {})
     state = read(folder / 'output.work' / 'state.json', {})
@@ -300,6 +302,7 @@ def comparison(source, output, destination, log, cancel=None, tree=None):
                                                '-of', 'json', str(output)]))
     video = next(s for s in info['streams'] if s['codec_type'] == 'video')
     w, h = max(2, (video['width'] // 4) * 2), max(2, (video['height'] // 4) * 2)
+    duration=video.get('duration')
     panel = f'scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=24,setpts=PTS-STARTPTS'
     command = ['ffmpeg', '-nostdin', '-v', 'error', '-y', '-threads', '1', '-i', str(source),
                '-threads', '1', '-i', str(output), '-filter_complex_threads', '1',
@@ -307,7 +310,9 @@ def comparison(source, output, destination, log, cancel=None, tree=None):
                '-filter_complex', f'[0:v]tpad=stop_mode=clone:stop=-1,{panel}[a];[1:v]{panel}[b];[a][b]hstack=inputs=2:shortest=1[v]',
                '-map', '[v]', '-map', '1:a?', '-c:v', 'libx264', '-threads', '1',
                '-preset', 'veryfast', '-crf', '26', '-c:a', 'aac', '-b:a', '128k',
-               '-pix_fmt', 'yuv420p', '-shortest', '-movflags', '+faststart', str(pending)]
+               # AAC can end a few milliseconds before the final video frame.
+               *(['-t',str(duration)] if duration and duration!='N/A' else ['-shortest']),
+               '-pix_fmt', 'yuv420p', '-movflags', '+faststart', str(pending)]
     with open(log, 'ab') as stream:
         if tree is None:
             subprocess.run(command, stdout=stream, stderr=stream, check=True)
@@ -527,7 +532,7 @@ def worker(base, job):
         if (folder / 'cancel').exists():
             raise InterruptedError('Cancelled by user')
         files = {name: {'bytes': (folder / name).stat().st_size, 'sha256': digest(folder / name)}
-                 for name in ('output.mp4','output.png','output.safetensors','output.wav','comparison.mp4') if (folder / name).is_file()}
+                 for name in ('output.mp4','output.png','output.safetensors','output.wav','comparison.mp4','mask.mp4') if (folder / name).is_file()}
         state.update(status='succeeded', files=files, updated=time.time(), progress=progress(folder))
     except InterruptedError as exc:
         state.update(status='cancelled', error=str(exc), updated=time.time())
@@ -764,7 +769,7 @@ def rpc(base, request):
         expected=request.get('files',{})
         for name,meta in committed_files(folder,status or {}).items():
             if expected.get(name)!=meta:raise ValueError('Archive manifest does not match remote artifacts')
-        for name in ('output.mp4','output.png','output.wav','output.safetensors','comparison.mp4'):
+        for name in ('output.mp4','output.png','output.wav','output.safetensors','comparison.mp4','mask.mp4'):
             path=folder/name
             if path.is_file() and (name not in expected or digest(path)!=expected[name]['sha256']):
                 raise ValueError('Unarchived output file; cleanup refused: '+name)
@@ -839,7 +844,7 @@ def main():
         return
     if args.get:
         job, name = args.get
-        if name not in ('output.mp4','output.png','output.safetensors','output.wav','comparison.mp4'):
+        if name not in ('output.mp4','output.png','output.safetensors','output.wav','comparison.mp4','mask.mp4'):
             raise ValueError('Invalid result filename')
         with (base / 'jobs' / safe_id(job) / name).open('rb') as stream:
             shutil.copyfileobj(stream, sys.stdout.buffer, 1 << 20)

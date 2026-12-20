@@ -144,7 +144,7 @@ def regenerate(h,a):
             current=json.loads(db.execute('SELECT config FROM machines WHERE id=?',(parent['machine'],)).fetchone()[0])
             for field in ('tela','engine_version','release','engine_home'):
                 if field in current:c['machine'][field]=current[field]
-        if c['kind'] in ('image','image_edit'):
+        if c['kind'] in ('image','image_edit','character_designer'):
             from .native_job import merged_options
             c['options']=merged_options(c['kind'],c['machine'],c['options'])
         c['from_job']=row['id']

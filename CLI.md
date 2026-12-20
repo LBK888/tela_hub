@@ -167,13 +167,28 @@ IDs as `sources`. Native Talking Head / I2V use the requested `seconds` duration
 Generated audio is selected by `options.audio: "generate"`. Talking Head and I2V
 require audio. Lip Sync uses the existing soundtrack.
 
-Use `--task-only` (API `task_only: true`) to keep new inputs out of the library for these three modes. Managed input copies remain on disk. For Inpainting, `--mask-prompt` selects SAM3.1 (API `options.auto_mask="sam3"` and `options.mask_prompt`). Use English keywords for one existing object. Do not combine with a manual mask.
+Use `--task-only` (API `task_only: true`) to keep new inputs out of the library for jobs with file inputs. Managed input copies remain on disk. For Inpainting, `--mask-prompt` selects SAM3.1 (API `options.auto_mask="sam3"` and `options.mask_prompt`). Use English keywords for one existing object. Do not combine with a manual mask.
 
 ```powershell
 tela-hub batches plan --machine local --kind facefix --image face.png --video a.mp4 --video b.mp4 --task-only
 tela-hub batches plan --machine local --kind inpaint --canvas a.png --canvas b.mp4 --mask-prompt "red shirt" --prompt "Change the shirt to blue." --task-only
 tela-hub batches plan --machine local --kind upscale --image a.png --video b.mp4 --task-only
 ```
+
+### Machine defaults and H3 character sheets
+
+```powershell
+tela-hub machines set-default-vram local --vram-gb 29
+tela-hub machines set-default-vram local --unlimited-vram
+tela-hub batches plan --machine local --kind character_designer --image lady.png
+tela-hub batches plan --machine local --kind character_designer --image lady.png --options-file sheet.json
+```
+
+The first command sets a budget for future drafts. The second restores automatic allocation. Explicit job budgets override the machine default. Existing jobs retain their settings.
+
+For six expressions, use `{"designer":{"style":"photo","use_layout_image":true,"state":{"expression_sheet":true}}}` in `sheet.json`. See `catalog.tasks.character_designer.designer` for views, presets, styles and roles. Supply up to three ordered part images with `--secondary-image`. The character is Picture 1. The optional guide precedes the part images. Use `designer.preview` with the same `designer` and the number of part images in `references` for prompt, size and layout.
+
+FaceFix Pro uses `--kind facefix_pro`. Set `--preview-only` to render tracking overlays and a separate mask. Use `--tracking-id` with that job ID for a repair on the same machine. Defaults include a 200 px face height limit and VOSR2. Set `--max-face-px 0` for all face sizes or `--no-vosr2` if the optional enhancement node is missing.
 
 Automatic FaceFix example:
 
@@ -380,7 +395,7 @@ tela-hub batches get DRAFT_ID
 
 By default, successful prompts update unchanged drafts automatically. Wait for completion and check each item’s `enhancement.applied` and `config` before enqueueing. For manual approval, add `--review-only` (API `auto_apply: false`) to `batches enhance`, then use `batches apply-enhancements DRAFT_ID --job JOB_ID` on reviewed items.
 
-Use the original draft ID throughout. For motion, swap or lip without existing image descriptions, use `batches plan --visual-draft` (`visual_draft: true`) to prepare a generic starting draft. `batches enhance` returns a separate VLM queue group. Both commands accept repeated `--job` to limit the operation to draft items. Omit it for all eligible items. An optional `--brief` or UTF-8 `--brief-file` supplies story direction. The VLM machine defaults to the render machine. Pick a route ID from `catalog.tasks[KIND].story_routes`. For example, choose `drama15`, `comedy18`, `pov20` or `scene` for reference video.
+Use the original draft ID throughout. For motion, swap or lip without existing image descriptions, the default draft uses a generic starting prompt and keeps asset descriptions blank. `batches enhance` returns a separate VLM queue group. Both commands accept repeated `--job` to limit the operation to draft items. Omit it for all eligible items. An optional `--brief` or UTF-8 `--brief-file` supplies story direction. The VLM machine defaults to the render machine. Pick a route ID from `catalog.tasks[KIND].story_routes`. For example, choose `drama15`, `comedy18`, `pov20` or `scene` for reference video.
 
 API operations are `batches.enhance` and `batches.apply_enhancements`. Both accept `id` and optional `ids` (draft job IDs). The former also accepts `machine`, `route` and `brief`. Inspect `jobs[].enhancement` on the original draft for status, worker group, stale flag, observations, story and per-shot prompts in `result`. On partial failure select only items with valid proposals. Applying a selection is atomic and preserves seeds, shots and resource settings. Rendering requires a separate enqueue.
 

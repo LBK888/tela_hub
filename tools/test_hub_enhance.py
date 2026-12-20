@@ -101,8 +101,8 @@ class EnhancementTests(unittest.TestCase):
     def test_uncaptioned_visual_draft(self):
         with self.h.db(True) as db:
             db.execute("UPDATE assets SET description='' WHERE id=?",(self.f.image,))
-        with self.assertRaises(ValueError):self.f.plan()
-        b=self.f.plan(visual_draft=True)
+        with self.assertRaises(ValueError):self.f.plan(visual_draft=False)
+        b=self.f.plan()
         self.assertIn('<Picture 1>',b['jobs'][0]['config']['prompt'])
         self.assertEqual('queued',self.h.enhance(b['id'])['status'])
 

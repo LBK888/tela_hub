@@ -27,7 +27,11 @@ SPECIAL={'control_strength','control_start','control_end','anchor_frames','ancho
 COMMON={'spectral','checkpoint','preset','text_encoder','video_vae','video_vae_decode','audio_vae','image_vae',
         'sampler','steps','cfg','shift','vram_budget','cuda_graph','ref_tokens','lora','quant','spark','refmods','ref_cache'}
 VIDEO=COMMON|{'audio','window_frames','window_overlap','window_blend','window_rope'}
+PRO={'max_face_px','tracking_id','face_target','crop_mp','crop_scale','blend_px','face_vae','split_scenes','vosr2','preview_only'}
+SPECIAL.update(PRO|{'designer'})
 MODE_OPTIONS={
+ 'facefix_pro':PRO|{'audio','canvas_id','mask_prompt','sam3_threshold','denoise','checkpoint','preset','text_encoder',
+                    'video_vae','video_vae_decode','cfg','lora','quant','spark','vram_budget','steps'},
  'ideogram':IDEO_KEYS,
  'ideogram_edit':IDEO_KEYS|{'snapback'},
  'controlnet':COMMON|{'audio','control_strength','control_start','control_end'},
@@ -35,6 +39,7 @@ MODE_OPTIONS={
  'extend':COMMON|{'audio','anchor_frames','anchor_audio','soft_anchor'},
  'image':COMMON,
  'image_edit':COMMON,
+ 'character_designer':(COMMON-{'refmods'})|{'designer'},
  'pi_video':VIDEO|{'dwd_adapter','first_frame_id','last_frame_id'},
  'keyframe_video':VIDEO|{'first_frame_id','last_frame_id'},
  'viggle_swap':VIDEO|{'pins','knots','keyframe_until'},
@@ -62,7 +67,7 @@ def apply_model_policy(kind,machine,options):
     policy=machine.get('model_policy') or {}
     if not policy or kind in IDEO or kind in ('upscale','refmod_build') or TASKS[kind].get('adapter')=='maintenance':return options
     options=dict(options)
-    if kind in ('image','image_edit'):
+    if kind in ('image','image_edit','character_designer'):
         if options.get('checkpoint')==policy.get('checkpoint',SULPHUR):
             for key in ('checkpoint','steps','cfg','sampler','shift','video_vae','video_vae_decode','lora'):
                 options.pop(key,None)
@@ -119,13 +124,14 @@ def expand_requests(request):
         if type(seed)!=int or not 0<=seed<2**32:raise ValueError('Invalid seed')
         for i in range(count):yield dict(request,seed=(seed+i)%2**32)
         return
-    if request['kind'] in ('image_edit','ideogram_edit'):
+    if request['kind'] in ('image_edit','ideogram_edit','character_designer'):
         primary=request.get('images',[]);secondary=request.get('secondary_images',[])
         if not isinstance(primary,list) or len(primary)!=1:raise ValueError('Choose one primary image')
         if not isinstance(secondary,list) or len(secondary)>15:raise ValueError('At most 15 secondary images')
+        if request['kind']=='character_designer' and len(secondary)>3:raise ValueError('At most three part references')
         images=primary+secondary
         if len(set(images))!=len(images):raise ValueError('Primary and secondary references must be distinct')
-        count=request.get('image_count',2)
+        count=request.get('image_count',1 if request['kind']=='character_designer' else 2)
         if type(count)!=int or not 1<=count<=100:raise ValueError('image_count must be 1..100')
         seed=request.get('seed')
         if seed is not None and (type(seed)!=int or not 0<=seed<2**32):raise ValueError('Invalid seed')
@@ -193,7 +199,7 @@ def expand_requests(request):
             yield item
 
 def validate_roles(kind,images,sources,voices):
-    if kind in ('image_edit','ideogram_edit'):
+    if kind in ('image_edit','ideogram_edit','character_designer'):
         if not 1<=len(images)<=16 or any(a['category'] not in ('ref_char','ref_pics') for a in images) or sources or voices:
             raise ValueError('Multi-image editing requires 1..16 image references only')
         return
@@ -290,6 +296,18 @@ def validate(kind,options,images,sources,voices,extras,frames):
         if not 0<float(options.get('sam3_threshold',.5))<1:raise ValueError('SAM3 threshold must be between 0 and 1')
         if not 1<=int(options.get('mask_chunk_frames',120))<=240:raise ValueError('SAM3 chunk frames must be 1..240')
         if any(not 0<=int(options.get(k,0))<=128 for k in ('mask_grow','mask_shrink')):raise ValueError('Mask cleanup pixels must be 0..128')
+    if kind=='facefix_pro':
+        if 'tracking_id' in options and not re.fullmatch('[0-9a-f]{32}',str(options['tracking_id'])):raise ValueError('Invalid tracking job id')
+        if len(sources)!=1 or len(images)>1 or options.get('audio') not in ('forced','none'):
+            raise ValueError('FaceFix Pro requires one video and at most one reference per output')
+        if options['face_target'] not in ('reference','center','largest') or options['face_vae'] not in ('fp16','machine'):
+            raise ValueError('Invalid FaceFix Pro target or VAE')
+        if options['face_target']=='reference' and not images:raise ValueError('請選擇主角參考圖，或改用中央／最大人臉。')
+        if not isinstance(options['mask_prompt'],str) or not options['mask_prompt'].strip():raise ValueError('Specify a face mask prompt')
+        for k,low,high in [('max_face_px',0,8192),('crop_mp',.25,2),('crop_scale',1.4,4),('blend_px',0,128),('steps',1,32),('sam3_threshold',.01,.99),('denoise',.01,1)]:
+            if type(options[k]) not in (int,float) or not low<=options[k]<=high:raise ValueError('Invalid FaceFix Pro '+k)
+        if any(type(options[k])!=int for k in ('steps','blend_px','max_face_px')) or any(type(options[k])!=bool for k in ('vosr2','preview_only','split_scenes')):
+            raise ValueError('Invalid FaceFix Pro settings')
     if kind=='facefix' and (options.get('pins') or options.get('first_frame_id') or options.get('last_frame_id')):raise ValueError('FaceFix cannot be combined with frame pins')
     if kind=='refmod_build' and not images+sources+voices:raise ValueError('RefMod build needs reference media')
     if kind=='refmod_build' and 'name' in options:
@@ -347,6 +365,7 @@ def resolve_profile(config):
     # Never stack a new distiller on a user preset with already fused turbo weights.
     if profile in ('image','fl2va','pi'):
         options.setdefault('lora',['none'])
+    if kind=="facefix_pro":return options
     return apply_model_policy(kind,m,options)
 
 def command(config,base,folder,resolve_models=True):
@@ -388,7 +407,7 @@ def command(config,base,folder,resolve_models=True):
             for line in preset.read_text(encoding='utf-8-sig').splitlines():
                 if '=' in line and not line.lstrip().startswith('#'):
                     k,v=line.split('=',1)
-                    if kind in ('image','image_edit') and k.strip()!='text-encoder':continue
+                    if kind in ('image','image_edit','character_designer') and k.strip()!='text-encoder':continue
                     if k.strip() in ('text-encoder','video-vae','video-vae-decode','audio-vae') and k.strip().replace('-','_') not in o:args += ['--'+k.strip(),v.strip()]
     if kind!='dub' and o.get('snapback')!='on':args+=['--size',config['size']]
     if kind not in IDEO and kind!='dub':args+=['--frames',str(config['frames'])]
@@ -409,8 +428,9 @@ def command(config,base,folder,resolve_models=True):
     skip=set()
     if kind=='keyframe_video':skip={o.get('first_frame_id'),o.get('last_frame_id')}
     if str(o.get('audio','')).startswith('asset:'):skip.add(o['audio'][6:])
-    for item in config['refs']:
+    for index,item in enumerate(config['refs']):
         if item['id'] not in skip:args += ['--ref',asset(item['id'])+((':'+item['size']) if item.get('size') else '')]
+        if index==0 and config.get('sheet_guide'):args+=['--ref',str(folder/'layout.png')+':0.92mp']
     for key,flag in (('first_frame_id','first-frame'),('last_frame_id','last-frame'),('canvas_id','canvas'),('mask_id','mask')):
         value=config.get('_prepared_media',{}).get(key)
         if o.get(key) or value:
@@ -475,7 +495,7 @@ def tracked_process(args,folder):
 
 
 def prepare_canvas(config,base,folder):
-    if config['kind'] not in ('inpaint','facefix'):return
+    if config['kind'] not in ('inpaint','facefix','facefix_pro'):return
     from batch_render import display_ratio,IMAGES
     o=config['options'];mapping=config['asset_map']
     canvas=base/'blobs'/mapping[o['canvas_id']]['blob']
@@ -486,7 +506,7 @@ def prepare_canvas(config,base,folder):
     px,py=(nw-fw)//2,(nh-fh)//2
     prepared={}
     for key,label in (('canvas_id','canvas'),('mask_id','mask')):
-        if key=='mask_id' and o.get('auto_mask')=='sam3':continue
+        if key=='mask_id' and (config['kind']=='facefix_pro' or o.get('auto_mask')=='sam3'):continue
         source=base/'blobs'/mapping[o[key]]['blob']
         video=source.suffix.lower() not in IMAGES
         extension='.mp4' if video else '.png'
@@ -512,6 +532,116 @@ def prepare_canvas(config,base,folder):
         tracked_process(args,folder);prepared['mask_id']=str(mask)
     config['_prepared_media']=prepared
     print('Canvas/mask share cover crop '+str(fw)+'x'+str(fh)+' and padding '+str(px)+','+str(py),flush=True)
+
+
+def face_schedule(denoise,steps):
+    # Invert the symmetric Beta(.6,.6) CDF on its lower half by integrating
+    # the binomial series. Mirror the other half, then apply H3 video shift 12.
+    def cdf(x):
+        term=1.0
+        acc=1/.6
+        for n in range(1,50):
+            term*=x*(n-.6)/n
+            acc+=term/(n+.6)
+        return x**.6*acc*math.gamma(1.2)/math.gamma(.6)**2
+    total=int(steps/denoise)
+    values=[]
+    for i in range(steps,0,-1):
+        q=i/total
+        lo,hi=0.,.5
+        for _ in range(32):
+            mid=(lo+hi)/2
+            if cdf(mid)<min(q,1-q):lo=mid
+            else:hi=mid
+        x=.5 if q==.5 else mid if q<.5 else 1-mid
+        t=(round(x*999)+1)/1000
+        sigma=12*t/(1+11*t)
+        if values and sigma>=values[-1]:sigma=values[-1]*.999
+        values.append(sigma)
+    return ','.join(format(s,'.9g') for s in values+[0])
+
+
+def reuse_tracking(config,base,folder):
+    key=config['options'].get('tracking_id')
+    if not key:return False
+    if not re.fullmatch('[0-9a-f]{32}',key):raise ValueError('Invalid tracking job')
+    src=base/'jobs'/key
+    if src==folder or not (src/'native-state.json').is_file():return False
+    old=json.loads((src/'config.json').read_text(encoding='utf8'))
+    if old['kind']!='facefix_pro':return False
+    def signature(c):
+        return (c['source']['blob'],[x['blob'] for x in c['images']],c['size'],c['final_size'],c['frames'],
+                [c['options'].get(k) for k in ('mask_prompt','sam3_threshold','crop_mp','crop_scale','face_target','split_scenes')])
+    if signature(old)!=signature(config):return False
+    plan=src/'tracks.json'
+    if not plan.is_file():return False
+    files=[plan,src/'canvas.prepared.mp4']+[src/str(i)/name for i,_ in enumerate(json.loads(plan.read_text())['parts']) for name in ('crop.mp4','mask.mp4')]
+    if not all(path.is_file() for path in files):return False
+    for path in files:
+        target=folder/path.relative_to(src)
+        target.parent.mkdir(exist_ok=True)
+        shutil.copyfile(path,target)
+    print('Reusing verified tracking inputs from',key,flush=True)
+    return True
+
+
+def protect_closeups(plan,limit):
+    # Only adjust compositing. Preserve reusable raw tracking data.
+    for part in plan['parts']:
+        weights=[max(0.,min(1.,4*(1-row[3]*row[-1]/limit))) if limit else 1. for row in part['coords']]
+        part['weights']=weights
+        if not any(weights):part['active']=False
+    if not any(p['active'] for p in plan['parts']):
+        raise ValueError('No faces below the height limit. Increase max_face_px or set it to 0.')
+
+
+def run_face_pro(config,base,folder):
+    o=config['options'];m=config['machine']
+    if not m.get('vlm_python') or not m.get('comfy_root'):
+        raise ValueError('FaceFix Pro requires the ComfyUI root and external Python in machine settings.')
+    helper=[m['vlm_python'],str(Path(__file__).with_name('face_pro.py')),str(folder),str(base)]
+    from long_render import atomic_json
+    def progress(done,total):
+        atomic_json(folder/'face-progress.json',dict(done=done,total=total))
+    progress(0,2)
+    if not reuse_tracking(config,base,folder):
+        prepare_canvas(config,base,folder)
+        sam=model('sam3.1_multiplex_fp16.safetensors',m)
+        tracked_process(helper+['track',sam],folder)
+    plan=json.loads((folder/'tracks.json').read_text(encoding='utf8'))
+    protect_closeups(plan,o.get('max_face_px',0))
+    (folder/'composite.json').write_text(json.dumps(plan),encoding='utf8')
+    total=2 if o['preview_only'] else 2+sum(p['active'] for p in plan['parts'])+int(o['vosr2'])
+    done=1
+    progress(done,total)
+    if not o['preview_only']:
+        opts=dict(o,audio='none',diff_diffusion='on',sampler='euler',mask_feather=12,
+                  knots=face_schedule(o['denoise'],o['steps']))
+        opts['denoise']=float(opts['knots'].split(',')[0])
+        del opts['steps']
+        if o['face_vae']=='fp16':
+            opts['video_vae']=opts['video_vae_decode']='minimax_h3_video_vae_fp16.safetensors'
+            opts['quant']={**opts.get('quant',{}),'vae-video-enc':'fp16','vae-video-dec':'fp16'}
+        side=plan['side']
+        for index,part in enumerate(plan['parts']):
+            if (folder/'cancel').exists():raise InterruptedError()
+            path=folder/str(index)
+            if not part['active']:continue
+            task=dict(config,options=opts,size=f'{side}x{side}',frames=part['frames'],
+                      _prepared_media={'canvas_id':str(path/'crop.mp4'),'mask_id':str(path/'mask.mp4')})
+            cmd,_=command(task,base,folder)
+            cmd[cmd.index('-o')+1]=str(path/'result.mp4')
+            cmd+=['--crf','12']
+            print('FaceFix Pro',index+1,'of',len(plan['parts']),json.dumps(cmd,ensure_ascii=False),flush=True)
+            tracked_process(cmd,folder)
+            done+=1
+            progress(done,total)
+        if o['vosr2']:
+            tracked_process(helper+['enhance'],folder)
+            progress(done+1,total)
+    tracked_process(helper+['merge'],folder)
+    progress(total,total)
+    return folder/'native.pending.mp4'
 
 
 def seed_windows(count,width,height,scale):
@@ -583,6 +713,9 @@ def main():
         from comfy_job import run
         pending=run(config,args.base,args.folder)
         config['final_size']=config['size']  # Workflow already scaled the video.
+    elif config['kind']=='facefix_pro':
+        pending=run_face_pro(config,args.base,args.folder)
+        config['size']=config['final_size']  # Merged directly at the requested size.
     else:
         if config.get('pose_map_id'):
             machine=config['machine']
@@ -592,6 +725,9 @@ def main():
             tracked_process([machine['vlm_python'],str(Path(__file__).with_name('pose_map.py')),
                              str(frame),str(model_path),str(args.folder/'pose-map.png')],args.folder)
         prepare_canvas(config,args.base,args.folder)
+        if config.get('sheet_guide'):
+            from sheet_guide import png
+            (args.folder/'layout.png').write_bytes(png(config['sheet_guide']))
         command_line,pending=command(config,args.base,args.folder)
         if pending.exists():os.replace(pending,pending.with_name('uncommitted.'+str(os.getpid())+'.'+pending.name))
         print(json.dumps(command_line,ensure_ascii=False),flush=True)

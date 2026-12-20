@@ -11,6 +11,7 @@ TASKS = {
  'multi_reference':task('Multi-Reference（融合多部影片、角色圖與聲音）',2,help='圖片、影片、聲音至少選一種；所選素材共同生成同一部影片，各類依勾選順序編號。',defaults={'audio':'generate'}),
  'native_long_video':task('Long Video（原生重疊視窗生成長影片）',3,defaults={'window_frames':141,'window_overlap':39,'window_blend':'average','window_rope':'local'}),
  'image':task('H3 Image（文字或參考圖生成高解析度靜圖）',4,'png',defaults={'image_vae':'auto'},profile='image',batch='per_image'),
+ 'character_designer':task('H3 Image · Character Designer（角色設定表）',4,'png',defaults={'image_vae':'auto'},profile='image'),
  'image_edit':task('H3 Image（多圖參考）',4,'png',defaults={'image_vae':'auto'},profile='image',help='主要圖片為 Picture 1，次要參考依勾選順序編號。所有圖片共同編輯，不做素材配對批次；可用不同 seed 生成多張候選圖。'),
  'ideogram':task('Ideogram 4.6 dev（文字生圖）',0,'png',profile='ideogram',minimum='0.5.25',megapixels_default=1.1,
     help='無需參考圖。用引號標出畫面要出現的文字，並指定字型、配色和排版。'),
@@ -33,6 +34,11 @@ TASKS = {
  'refmod_render':task('RefMod Render（套用已烘焙的參考生成）',9),
  'storyboard':task('Storyboard（依有序分鏡與提示詞生成）',9,help='選項的 shots 是官方分鏡陣列；素材路徑使用 asset:素材ID。'),
  'inpaint':task('Inpainting（用遮罩局部重繪圖片或影片）',10,help='每個原始素材各生成一項。可用 SAM3.1 關鍵字追蹤一個目標，或手動提供遮罩。白色重繪，黑色保留。',defaults={'denoise':1}),
+ 'facefix_pro':task('FaceFix Pro（分鏡局部臉部修復）',10,minimum='0.5.25',batch='face_video',
+    megapixels_default=None,aspect_ratio_default='original',
+    defaults=dict(audio='forced',mask_prompt='face of the main character',sam3_threshold=.5,
+                  face_target='reference',max_face_px=200,crop_mp=1,crop_scale=2,denoise=.4,steps=8,
+                  blend_px=50,face_vae='fp16',split_scenes=True,vosr2=True,preview_only=False)),
  'facefix':task('FaceFix（自動追蹤臉部並局部修復）',10,help='可用 SAM3.1 依文字自動偵測、追蹤臉部並產生遮罩，或選擇手動 mask。預設保留原影片音訊；未偵測到臉會停止，不會改成全畫面重繪。',defaults={'denoise':.5,'auto_mask':'sam3','audio':'forced'}),
  'flow_sampler':task('Flow Samplers（使用指定採樣器生成）',11,defaults={'sampler':'euler'}),
  'anyflow_video':task('AnyFlow 2.0（用匹配蒸餾權重快速生成影片）',12,profile='anyflow',minimum='0.5.6',defaults={'steps':4,'cfg':1,'sampler':'euler','shift':'12/3'}),
@@ -61,6 +67,8 @@ FORMS = {
  'multi_reference':dict(roles={'image':PICTURES,'source':VIDEOS,'voice':VOICES}),
  'native_long_video':dict(seconds=20,roles={'image':PICTURES,'source':VIDEOS,'voice':VOICES}),
  'image':dict(fields=['resolution','seed','prompt','advanced'],roles={'image':role('ref_pics,ref_char','圖片參考（每張各自生成，可不選）',0,10000)}),
+ 'character_designer':dict(fields=['seed','designer','image_count','advanced'],roles={
+     'image':role('ref_pics,ref_char','圖片參考（主要）',1,1),'secondary':role('ref_pics,ref_char','部位參考（最多 3 張）',0,3)}),
  'image_edit':dict(fields=['resolution','seed','prompt','advanced','image_count'],roles={'image':role('ref_pics,ref_char','圖片參考（主要）',1,1),'secondary':role('ref_pics,ref_char','次要參考（可多選）',0,15)}),
  'ideogram':dict(fields=['resolution','seed','prompt','advanced','image_count'],roles={}),
  'ideogram_edit':dict(fields=['resolution','seed','prompt','advanced','image_count','snapback'],roles={'image':role('ref_pics,ref_char','圖片參考（主要）',1,1),'secondary':role('ref_pics,ref_char','次要參考（可多選）',0,15)}),
@@ -78,6 +86,9 @@ FORMS = {
  'refmod_render':dict(fields=['resolution','seed','duration','audio','prompt','advanced','refmods'],roles={'image':PICTURES,'source':VIDEOS,'voice':VOICES}),
  'storyboard':dict(fields=['resolution','seed','advanced','shots'],roles={'image':PICTURES,'source':VIDEOS,'voice':VOICES}),
  'inpaint':dict(fields=['resolution','seed','audio','prompt','advanced','canvas'],roles={'image':PICTURES,'voice':VOICES}),
+ 'facefix_pro':dict(fields=['resolution','seed','prompt','advanced','face_pro'],canvas_role='source',roles={
+    'image':role('ref_pics,ref_char','主角參考圖（參考匹配時必選）',0,10000),
+    'source':role('ref_vids','要修復的影片（至少一部）',1,10000)}),
  'facefix':dict(fields=['resolution','seed','audio','prompt','advanced','face_mask'],canvas_role='source',roles={'image':role('ref_pics,ref_char','人臉參考圖（可多選，每張分別修復）',0,10000),'source':role('ref_vids','要修復的影片（至少一部）',0,10000),'voice':VOICES}),
  'flow_sampler':dict(roles={'image':PICTURES,'source':VIDEOS,'voice':VOICES}),
  'anyflow_video':dict(roles={'image':PICTURES,'source':VIDEOS,'voice':VOICES}),
@@ -117,11 +128,13 @@ TEMPLATES={
  'viggle_edit':BASE+'Edit the main subject of <Video 1> according to the reference image. Describe the desired change here. Preserve source motion, timing, camera movement and everything outside the intended edit.',
  'refmod_render':BASE+'Use the selected RefMod identity and appearance consistently throughout a coherent shot. Natural movement, stable anatomy and realistic contact with the environment. Natural ambience; no invented dialogue.',
  'inpaint':'Redraw only the white mask region to match the desired reference subject or object. {{character}} Match the surrounding perspective, lighting, texture and visual style. Preserve the unmasked content and source timing.',
+ 'facefix_pro':'Restore the masked face to match the person in <Picture 1>. Reconstruct clear, natural eyes, lips and skin detail. Follow the original performance exactly, preserving expression, gaze, head direction, lighting and lip sync throughout.',
  'facefix':'Improve the face inside the supplied mask, matching the reference identity. {{character}} Preserve the original head pose, expression, gaze, lighting, body motion and background. Maintain temporal consistency.',
  'flow_sampler':BASE+'A continuous cinematic shot with natural movement and consistent lighting. Preserve identity, anatomy and composition. Natural ambience; no invented dialogue.',
  'anyflow_video':BASE+'Animate the supplied references with clear, natural motion. Keep identity, clothing, anatomy and environment consistent. Smooth camera movement, natural ambience and no invented dialogue.',
 }
 for kind,text in TEMPLATES.items():TASKS[kind]['prompt_template']=text
+TASKS['facefix_pro']['prompt_template_locked']=TEMPLATES['facefix_pro']
 TASKS['image_edit']['prompt_templates']=[
  {'id':'replace_person','label':'人物取代','label_en':'Replace person','prompt':'Replace the main person in <Picture 1> with the person from <Picture 2>. Preserve the identity, face, hair and clothing from <Picture 2>. Match the pose, camera angle, framing, lighting and background of <Picture 1>. Keep all other elements unchanged.'},
  {'id':'place_in_scene','label':'人物融入場景','label_en':'Place person in scene','prompt':'Use <Picture 1> as the main scene. Place the person from <Picture 2> naturally in this scene. Preserve their face, hairstyle, body proportions and clothing. Match the perspective, scale, light direction, color temperature and contact shadows of <Picture 1>. Describe the intended position and action here.'},
@@ -162,7 +175,7 @@ for kind in ('motion','swap','lip','image','image_edit','reference_video','multi
 def supports_vram(kind):
     return kind in TASKS and TASKS[kind].get('adapter') not in ('vlm','maintenance') and kind!='refmod_build'
 
-LORA_TASKS=frozenset(['motion','swap','lip','image','image_edit','ideogram','ideogram_edit','multi_reference','reference_video','talking_video','controlnet','dub','extend','flow_sampler','keyframe_video','native_long_video','reference_cache','storyboard','inpaint','facefix','refmod_render'])
+LORA_TASKS=frozenset(['motion','swap','lip','image','image_edit','character_designer','ideogram','ideogram_edit','multi_reference','reference_video','talking_video','controlnet','dub','extend','flow_sampler','keyframe_video','native_long_video','reference_cache','storyboard','inpaint','facefix','facefix_pro','refmod_render'])
 
 def catalog():
     # Labels are bilingual for API/agent discovery; prompts and IDs remain opaque.
@@ -172,6 +185,8 @@ def catalog():
     english=json.loads(Path(__file__).with_name('static').joinpath('i18n-en.json').read_text(encoding='utf-8'))
     from .story_skills import choices
     tasks=deepcopy(TASKS)
+    from .designer import choices as designer_choices
+    tasks['character_designer']['designer']=designer_choices()
     for kind,task in tasks.items():
         task['lora_modes']=(['fold'] if kind.startswith('ideogram') else ['fold','branch']) if kind in LORA_TASKS else []
         if kind=='motion':task['pose_methods']=['ideogram','outline','controlnet','h3']

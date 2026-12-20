@@ -47,6 +47,8 @@ class AgentCliTests(unittest.TestCase):
         for argv,op,expected in [
             (['machines','loras','local'],'machines.loras',{'id':'local'}),
             (['machines','h3-models','local'],'machines.h3_models',{'id':'local'}),
+            (['machines','set-default-vram','local','--vram-gb','29'],'machines.set_default_vram',dict(id='local',vram_gb=29)),
+            (['machines','set-default-vram','remote','--unlimited-vram'],'machines.set_default_vram',dict(id='remote',vram_gb=None)),
             (['machines','set-comfy-root','remote','--path','/opt/ComfyUI'],'machines.set_comfy_root',{'id':'remote','comfy_root':'/opt/ComfyUI'}),
             (['machines','set-comfy-root','local','--clear'],'machines.set_comfy_root',{'id':'local','comfy_root':''}),
             (['jobs','regenerate','j'],'jobs.regenerate',dict(id='j',enqueue=False,same_seed=False)),

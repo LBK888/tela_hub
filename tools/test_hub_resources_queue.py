@@ -25,6 +25,27 @@ class ResourceQueueTests(unittest.TestCase):
 
     def batch(self,**kwargs):return self.f.plan(images=[self.f.image,self.second],**kwargs)
 
+    def test_machine_default_is_inherited_only_by_new_drafts(self):
+        service=Service(self.h)
+        for value in (0,True,'4gb',float('nan'),-5):
+            with self.assertRaises(ValueError):
+                service.call('machines.set_default_vram',dict(id='local',vram_gb=value))
+        service.call('machines.set_default_vram',dict(id='local',vram_gb=12.5))
+        b=self.batch()
+        self.assertEqual('12.5gb',b['jobs'][0]['config']['vram_budget'])
+        self.h.enqueue(b['id'])
+        service.call('machines.set_default_vram',dict(id='local',vram_gb=21))
+        self.assertEqual(12.5,self.h.batch(b['id'])['jobs'][0]['config']['vram_gb'])
+        def budget(**options):
+            return self.h.plan(dict(kind='image',machine='local',**options))['jobs'][0]['config']['options']['vram_budget']
+        self.assertEqual('21gb',budget())
+        self.assertEqual('auto',budget(vram_gb=None))
+        self.assertEqual('4gb',budget(vram_gb=4))
+        self.assertEqual('9gb',budget(options={'vram_budget':'9gb'}))
+        self.assertEqual(21,self.batch()['jobs'][0]['config']['vram_gb'])
+        service.call('machines.set_default_vram',dict(id='local',vram_gb=None))
+        self.assertEqual('auto',budget())
+
     def test_budget_plan_edit_clear_and_command_propagation(self):
         b=self.batch(vram_gb=12.5);j=b['jobs'][0]
         args=agent.segment_command(j['config'],self.h.data,self.h.data/'job',Path('scripts'))

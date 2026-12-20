@@ -12,7 +12,7 @@ def scene_cuts(source,threshold=.27):
     result=subprocess.run(args,capture_output=True,text=True,check=True)
     return {round(float(x)*24) for x in re.findall(r'pts_time:([0-9.]+)',result.stderr)}
 
-def run(source,output,comfy_root,model_path,prompt='face',threshold=.5,chunk_frames=120,grow=16,shrink=12):
+def run(source,output,comfy_root,model_path,prompt='face',threshold=.5,chunk_frames=120,grow=16,shrink=12,*,resets=None):
     import av,numpy as np,torch
     import torch.nn.functional as F
     import cv2
@@ -23,7 +23,7 @@ def run(source,output,comfy_root,model_path,prompt='face',threshold=.5,chunk_fra
     if not model_path.is_file():raise ValueError('Missing SAM3.1 model: '+str(model_path))
     model,clip,_=comfy.sd.load_checkpoint_guess_config(str(model_path),output_vae=False,output_clip=True,embedding_directory=folder_paths.get_folder_paths('embeddings'))[:3]
     conditioning=clip.encode_from_tokens_scheduled(clip.tokenize(prompt))
-    cuts=scene_cuts(source);print('SAM3.1 scene resets:',sorted(cuts),flush=True)
+    cuts=scene_cuts(source) if resets is None else set(resets);print('SAM3.1 scene resets:',sorted(cuts),flush=True)
     container=av.open(str(source));stream=container.streams.video[0];w,h=stream.width,stream.height
     scale=min(1,640/max(w,h));sw,sh=max(2,round(w*scale)),max(2,round(h*scale))
     static=Path(source).suffix.lower() in ('.png','.jpg','.jpeg','.webp','.bmp')

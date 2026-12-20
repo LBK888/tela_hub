@@ -186,10 +186,15 @@ class ExternalPlanningTests(unittest.TestCase):
         self.assertEqual({'8gb'},{j['config']['vram_budget'] for j in batch['jobs']})
         request.unlink()
 
-    def test_missing_prompt_never_creates_or_enqueues_a_batch(self):
+    def test_missing_prompt_can_create_a_draft_without_changing_the_asset(self):
         image=self.root/'without-description.png';png(image,(0,128,0))
-        with self.assertRaises(ValueError):self.plan('motion',{'images':str(image),'videos':self.videos[0]})
-        self.assertEqual([],self.h.batches())
+        draft=self.plan('motion',{'images':str(image),'videos':self.videos[0]},task_only=True)
+        self.assertEqual('draft',draft['status'])
+        c=draft['jobs'][0]['config']
+        self.assertIn('<Picture 1>',c['prompt'])
+        asset=self.h.asset(c['images'][0]['id'])
+        self.assertEqual('',asset['description'])
+        self.assertTrue(asset['task_only'])
         batch=self.plan('motion',{'images':str(image),'videos':self.videos[0]},prompt='An adult follows the motion reference.')
         self.assertEqual('draft',batch['status'])
 

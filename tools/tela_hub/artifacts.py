@@ -6,7 +6,7 @@ import threading
 
 from .agent import digest, safe_id, linked
 
-NAMES = ('output.mp4', 'output.png', 'output.wav', 'output.safetensors', 'comparison.mp4')
+NAMES = ('output.mp4', 'output.png', 'output.wav', 'output.safetensors', 'comparison.mp4', 'mask.mp4')
 _lock = threading.RLock()
 
 
@@ -15,7 +15,7 @@ def result_path(data, job, name):
     if name not in NAMES:
         raise ValueError('Unknown result')
     root = Path(data) / 'results'
-    target = root / (key + ('_compare.mp4' if name == 'comparison.mp4' else Path(name).suffix))
+    target = root / (key + {'comparison.mp4':'_compare.mp4','mask.mp4':'_mask.mp4'}.get(name,Path(name).suffix))
     legacy = root / key / name
     with _lock:
         if linked(target) or linked(legacy.parent) or linked(legacy):

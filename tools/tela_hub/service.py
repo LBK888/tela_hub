@@ -127,6 +127,8 @@ class Service:
             'vap.connect': lambda: bridge.connect(a.get('start') is True),
             'comfy.templates': comfy_job.available,
             'comfy.check': lambda: comfy_job.check(h,a),
+            'designer.preview': lambda: __import__('tela_hub.designer',fromlist=['preview']).preview(a.get('designer',{}),a.get('references',0)),
+            'machines.set_default_vram': lambda: h.machine_vram(a['id'],a['vram_gb']),
             'catalog': lambda: __import__('tela_hub.catalog',fromlist=['catalog']).catalog(),
             'state': lambda: {'machines': h.machines(), 'batches': h.batches(),
                              'assets': h.asset_counts(), 'kyoto_example':has_example(), **studio.overview(h)},

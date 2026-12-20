@@ -432,7 +432,15 @@ Machine model settings apply to newly created jobs. Existing jobs retain their
 recorded settings; create a new draft to use a new model configuration. Updating
 does not overwrite running jobs, presets, weights or frozen worker bundles.
 
+## Character Designer and draft settings
+
+H3 Image · Character Designer accepts one character and up to three part references. Choose a view preset or six expressions and click any panel to edit its prompt. The optional guide is drawn by Hub. The MiniMax H3 Image compiler is adapted from [H3 Character Sheet Designer](https://github.com/ukr8b3g-cmyk/H3-Character-Sheet-Designer). See the [notice](tools/tela_hub/character_sheet/NOTICE.md).
+
+Machine settings include a VRAM budget for future drafts. Leave it empty for automatic allocation. FaceFix Pro defaults to a 200 px face height limit with VOSR2 enabled. Disable enhancement if the VOSR2 node is unavailable.
+
 ## Drop files directly into a task
+
+Each picker supports file drops and independent sorting by name, newest first, least used, duration or favorites. Missing captions are marked in red and remain selectable. Saving new uploads to the library is optional and enabled by default for caption generation jobs.
 
 Drop files above each picker or use **Choose files**. Mix them with items from the library. Hub keeps input copies for previews, scheduling and retries, even if deselected. Task-only files stay out of the library.
 

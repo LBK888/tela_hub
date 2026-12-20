@@ -9,7 +9,7 @@ from batch_render import IMAGES, VIDEOS, AUDIOS
 
 FILE_FIELDS = {
     'images':'Image path or ordered list; ref_char for swap/character_prompt, otherwise ref_pics',
-    'secondary_images':'Ordered extra references for image_edit or ideogram_edit',
+    'secondary_images':'Ordered extra references for image_edit, character_designer or ideogram_edit',
     'control_image':'One ControlNet guide image, mutually exclusive with a source video',
     'videos':'Video path or ordered list; sources, or the inpainting canvas',
     'audio':'Audio path or ordered list; sources for lip, otherwise voices',
@@ -63,7 +63,6 @@ def import_files(hub, request):
             raise ValueError(field+' must be an array of asset IDs; use files for paths')
     task_only=result.pop('task_only',False)
     if not isinstance(task_only,bool):raise ValueError('task_only must be a boolean')
-    if task_only and kind not in ('facefix','inpaint','upscale'):raise ValueError('Task-only uploads require FaceFix, Inpainting or Upscale')
     if kind=='inpaint' and not (files.get('mask') or options.get('mask_id') or options.get('mask_prompt')):
         raise ValueError('Provide a mask or a SAM3 target keyword')
     planned=[];destinations=set()
@@ -71,7 +70,7 @@ def import_files(hub, request):
         paths=path_list(value,name)
         if not paths:continue
         if name=='secondary_images':
-            if 'secondary' not in roles:raise ValueError('Use image_edit or ideogram_edit for secondary references')
+            if 'secondary' not in roles:raise ValueError('Use image_edit, character_designer or ideogram_edit for secondary references')
             destination=('secondary_images',None);category='ref_pics'
         elif name=='control_image':
             if kind!='controlnet' or len(paths)!=1 or result.get('sources') or files.get('videos'):
@@ -84,7 +83,7 @@ def import_files(hub, request):
             else:
                 if role not in roles:raise ValueError('files.'+name+' does not apply to '+kind)
                 destination=({'image':'images','source':'sources','voice':'voices'}[role],None)
-                category='ref_char' if (kind in ('swap','character_prompt') or kind=='facefix' and task_only) and role=='image' else {'image':'ref_pics','source':'ref_voice' if kind=='lip' else 'ref_vids','voice':'ref_voice'}[role]
+                category='ref_char' if (kind in ('swap','character_prompt') or kind in ('facefix','facefix_pro') and task_only) and role=='image' else {'image':'ref_pics','source':'ref_voice' if kind=='lip' else 'ref_vids','voice':'ref_voice'}[role]
                 if category not in roles[role]['categories']:raise ValueError('files.'+name+' has an incompatible category for '+kind)
         elif name in ('first_frames','last_frames'):
             if 'keyframes' not in fields:raise ValueError('files.'+name+' requires a keyframe task')

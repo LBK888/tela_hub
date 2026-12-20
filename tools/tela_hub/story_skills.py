@@ -83,6 +83,7 @@ ROUTES = {
     'swap': ('identity','performance','contact'),
     'viggle_swap': ('identity','performance','contact'),
     'viggle_edit': ('contact','identity','performance','repair'),
+    'facefix_pro': ('repair','identity','speech'),
     'facefix': ('repair','identity','speech'),
     'inpaint': ('repair','identity','contact'),
     'image': ('moment','layout','still'),

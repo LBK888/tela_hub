@@ -21,7 +21,7 @@ from .service import Service
 from .artifacts import result_path
 
 STATIC = Path(__file__).with_name('static')
-STATIC_NAMES = {'/media.js':'media.js','/studio.js':'studio.js','/studio.css':'studio.css','/stories.js':'stories.js',
+STATIC_NAMES = {'/designer.js':'designer.js','/media.js':'media.js','/studio.js':'studio.js','/studio.css':'studio.css','/stories.js':'stories.js',
                 '/':'index.html','/index.html':'index.html','/app.js':'app.js','/style.css':'style.css',
                 '/Inter.ttf':'Inter.ttf','/i18n.js':'i18n.js','/i18n-en.json':'i18n-en.json'}
 THUMB_LOCK = threading.Semaphore(1)
@@ -141,7 +141,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.file(target, cache=True)
             if len(parts) == 4 and parts[:2] == ['media', 'result']:
                 self.hub.job(parts[2])
-                if parts[3] not in ('output.mp4','output.png','output.wav','output.safetensors','comparison.mp4'):
+                if parts[3] not in ('output.mp4','output.png','output.wav','output.safetensors','comparison.mp4','mask.mp4'):
                     raise ValueError('Unknown result')
                 return self.file(result_path(self.hub.data, parts[2], parts[3]), cache=True)
             if len(parts)==3 and parts[:2]==['media','character']:

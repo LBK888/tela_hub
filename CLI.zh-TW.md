@@ -131,6 +131,7 @@ tela-hub jobs results JOB_ID
 | `refmod_render` | `options.refmods: ["asset:REFMOD_ID"]`，可另選素材參考 |
 | `storyboard` | `options.shots` 為陣列或含 shots 陣列的物件，可另選共用參考素材 |
 | `inpaint` | `options.canvas_id` 或 `options.canvas_ids`，搭配手動遮罩或 SAM3.1 關鍵字 |
+| `facefix_pro` | 主角參考圖 × 影片，分鏡追蹤、局部遮罩及修復，可先只跑追蹤 |
 | `facefix` | `images` 人臉圖 × `sources` 影片，人臉圖可省略；SAM3.1 自動或手動遮罩 |
 | `upscale` | 每張圖片或每部影片各一項，例如 `options.upscaler: "relayvsr:x2"` |
 | `character_prompt`、`motion_prompt` | `images` 分別取自 ref_char 或 ref_pics；一批共用一次 VLM 載入 |
@@ -159,13 +160,45 @@ tela-hub jobs results JOB_ID
 原生 Talking Head／I2V 依 `seconds` 生成指定長度。`options.audio: "generate"` 表示生成音訊。
 Talking Head 與 I2V 必須有音訊；Lip Sync 使用既有音軌。
 
-這三種工作加上 `--task-only`（API `task_only: true`）可讓新素材不出現在素材庫，磁碟仍保留輸入副本。Inpainting 可用 `--mask-prompt` 啟用 SAM3.1（API 設定 `options.auto_mask="sam3"` 與 `options.mask_prompt`），以英文指定畫面中一個既有物件，不能同時指定手動遮罩。
+有檔案輸入的工作加上 `--task-only`（API `task_only: true`）可讓新素材不出現在素材庫，磁碟仍保留輸入副本。Inpainting 可用 `--mask-prompt` 啟用 SAM3.1（API 設定 `options.auto_mask="sam3"` 與 `options.mask_prompt`），以英文指定畫面中一個既有物件，不能同時指定手動遮罩。
 
 ```powershell
 tela-hub batches plan --machine local --kind facefix --image face.png --video a.mp4 --video b.mp4 --task-only
 tela-hub batches plan --machine local --kind inpaint --canvas a.png --canvas b.mp4 --mask-prompt "red shirt" --prompt "Change the shirt to blue." --task-only
 tela-hub batches plan --machine local --kind upscale --image a.png --video b.mp4 --task-only
 ```
+
+### 新草稿的 VRAM 上限與 Character Designer
+
+```powershell
+tela-hub machines set-default-vram local --vram-gb 29
+tela-hub machines set-default-vram local --unlimited-vram
+tela-hub batches plan --machine local --kind character_designer --image lady.png
+tela-hub batches plan --machine local --kind character_designer --image lady.png --secondary-image hat.png --options-file sheet.json
+```
+
+第一行只改變之後建立的草稿，第二行恢復自動分配。單次任務的 `--vram-gb`、`--unlimited-vram` 或 `options.vram_budget` 優先。已有草稿、排程、ComfyUI 工作及 VLM 都不受影響。
+
+`sheet.json` 範例
+
+```json
+{"designer":{"style":"photo","use_layout_image":true,"state":{"views":["face_front","body_front","body_back"],"reference_roles":{"reference_image_1":"head","reference_image_2":"same_character","reference_image_3":"same_character"}}}}
+```
+
+主圖為 Picture 1。選用版面引導圖時佔 Picture 2，再依序放最多三張部位參考圖。以 `state.expression_sheet=true` 製作六格表情。在 `catalog.tasks.character_designer.designer` 查詢預設、視圖 ID 與可用角色。呼叫 `designer.preview` 時傳入相同的 `designer` 與部位參考張數 `references`，可預覽尺寸、版面及提示詞。尺寸選項放在 `state.size`，手動寬高使用 32 的倍數。
+
+### FaceFix Pro
+
+```powershell
+tela-hub batches plan --machine local --kind facefix_pro --image face.png --video a.mp4 --preview-only
+tela-hub batches plan --machine local --kind facefix_pro --image face.png --video a.mp4 --tracking-id <預覽工作ID>
+```
+
+兩個指令都先建立草稿，需各自排入佇列。預覽不執行 H3，黃色方框表示追蹤範圍，紅色區域表示修復遮罩。完成後可下載黑白 `mask.mp4`。沿用同一機器的工作 ID（非批次 ID）時，若影片、參考圖、畫面尺寸及追蹤設定相符且快取完整，會沿用裁切與遮罩，否則重新追蹤。無可靠遮罩的影格保留原畫面，全片找不到目標會停止。
+
+預設依參考圖比對人臉。無參考圖請指定 `--face-target center` 或 `--face-target largest`。預設 24 fps、原尺寸、保留原音訊，局部約 1 MP，裁切為臉部的 2 倍。只修小臉可用 `--max-face-px 320`，在輸出畫面中臉高 240 至 320 px 逐漸降低合成比例，達 320 px 保留原臉。預設 200 px，0 不限。可用 `--crop-mp`、`--crop-scale`、`--blend-px`、`--mask-prompt`、`--no-split-scenes` 調整。用 `--options-file` 設定 `{"steps":8,"denoise":0.4,"sam3_threshold":0.5}`。Beta 排程會把重繪強度換算為起始噪聲，因此 log 中的 denoise 數字不同。
+
+機器需設定 ComfyUI 根目錄與外部 Python，具備 OpenCV、NumPy、InsightFace、ONNX Runtime、SAM3.1 及 `models/insightface/models/antelopev2/scrfd_10g_bnkps.onnx`，參考匹配另需同目錄的 `glintr100.onnx`。修復需 H3 及 FP16 Video VAE，或選用 `--face-vae machine`。預設啟用 `--vosr2`，未安裝時可加 `--no-vosr2` 關閉。啟用時需 ComfyUI-VOSR2 節點與 `models/vosr2/VOSR2` 權重。外部節點與人臉模型需另行安裝。
 
 自動 FaceFix 範例：
 
@@ -355,7 +388,7 @@ tela-hub batches get DRAFT_ID
 
 預設自動將成功的提示詞寫回未變更的草稿。等強化完成後，逐項檢查 `enhancement.applied` 及 `config` 再送入生成排程。若需手動確認，在 `batches enhance` 加上 `--review-only`（API `auto_apply: false`），審閱後再執行 `batches apply-enhancements DRAFT_ID --job JOB_ID`。
 
-全程使用原草稿 ID。若 motion、swap 或 lip 的圖片尚無描述，可在建立草稿時加上 `--visual-draft`（`visual_draft: true`）先套用通用文字。`batches enhance` 會另外回傳一組已排程的 VLM 工作。兩個指令皆可重複指定 `--job` 限定逐項任務，省略則處理全部符合條件的項目。可用 `--brief` 或 UTF-8 `--brief-file` 補充故事。未指定 VLM 機器時沿用原草稿機器。依 `catalog.tasks[KIND].story_routes` 選擇路線，例如參考影片可選 `drama15`、`comedy18`、`pov20` 或 `scene`。
+全程使用原草稿 ID。若 motion、swap 或 lip 的圖片尚無描述，預設先套用通用文字，素材庫的描述維持空白。`batches enhance` 會另外回傳一組已排程的 VLM 工作。兩個指令皆可重複指定 `--job` 限定逐項任務，省略則處理全部符合條件的項目。可用 `--brief` 或 UTF-8 `--brief-file` 補充故事。未指定 VLM 機器時沿用原草稿機器。依 `catalog.tasks[KIND].story_routes` 選擇路線，例如參考影片可選 `drama15`、`comedy18`、`pov20` 或 `scene`。
 
 API 為 `batches.enhance` 與 `batches.apply_enhancements`，接受 `id` 與可選的 `ids`（草稿逐項 ID 陣列）。前者也接受 `machine`、`route`、`brief`。從原草稿的 `jobs[].enhancement` 取得工作狀態、強化批次、是否過期與 `result` 中的素材觀察、故事及各鏡提示詞。部分失敗時只選成功項目套用。整次套用會一起成功或一起回復，保留 seed、分鏡與資源設定。預設需另外送入生成排程。
 
