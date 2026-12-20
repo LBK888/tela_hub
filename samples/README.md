@@ -10,9 +10,13 @@ Install Tela in Machine settings, then install these five models for the default
 - video_vae_decode — minimax_h3_video_vae_int8_convrot.safetensors
 - audio_vae — minimax_h3_audio_vae_fp32.safetensors
 
-在模型清單按「只選 京都範例」。安裝完成後，在「建立任務」選好執行機器，按「建立京都範例草稿 · 20 秒」，即可匯入三個素材與提示詞。確認草稿後再排隊。
+在模型清單按「只選 京都範例」。安裝完成後，使用下列 CLI 指令匯入三個素材與提示詞，再到任務佇列檢查草稿並排隊。
 
-In the model dialog click **Select only Kyoto example**. Once installed, choose a machine under Create task and click **Create Kyoto demo draft · 20s**. Review it before enqueueing.
+In the model dialog choose **Select only Kyoto example**. After installation, import the inputs and prompt with the CLI, then review the draft in the queue before submitting it.
+
+```powershell
+tela-hub call batches.kyoto '{"machine":"local"}'
+```
 
 範例草稿會讀取 my_asset/prompt.txt、lady.png、kyoto_fpv.mp4、lady_voice.wav。全新本機使用 kyoto-pika.txt 的 Pika 六步設定。已設定自訂模型策略或使用遠端機器時，沿用該機器的設定，避免重複套用加速 LoRA。
 

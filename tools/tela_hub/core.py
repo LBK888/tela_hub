@@ -439,7 +439,20 @@ class Hub:
             source_category = 'ref_voice' if kind == 'lip' else 'ref_vids'
             if not sources or any(s['category'] != source_category for s in sources):
                 raise ValueError(f'Select sources from {source_category}')
-            if len(sources) * len(images) > 10000:
+            # A prior motion batch can contain a different aligned image per video.
+            # Reuse the actual pairs instead of multiplying the distinct inputs.
+            pairs=None
+            if request.get('reuse_pairs'):
+                previous=self.batch(request['reuse_pairs'])
+                if previous['kind']!=kind:raise ValueError('Input pair task kind mismatch')
+                by_image={a['id']:a for a in images}
+                by_source={a['id']:a for a in sources}
+                pairs=[(by_source[j['config']['source']['id']],by_image[j['config']['images'][0]['id']])
+                       for j in previous['jobs'] if j['config']['source']['id'] in by_source
+                       and j['config']['images'][0]['id'] in by_image]
+                if not pairs or {a['id'] for a,b in pairs}!=set(by_source) or {b['id'] for a,b in pairs}!=set(by_image):
+                    raise ValueError('Selected assets do not match the original pairs')
+            if (len(pairs) if pairs else len(sources) * len(images)) > 10000:
                 raise ValueError('A batch supports at most 10,000 pairs')
             chunk = float(request.get('chunk_seconds', 10))
             if 'overlap_seconds' in request and 'context_seconds' in request:
@@ -466,33 +479,33 @@ class Hub:
             if seed is not None and not 0 <= int(seed) < 2**32:
                 raise ValueError('Seed must be 0..4294967295 or null for random')
             configs = []
-            for source in sources:
+            for source,image in pairs or ((src,img) for src in sources for img in images):
                 has_audio = any(s['codec_type'] == 'audio' for s in source['info']['streams'])
-                for image in images:
-                    if size:
-                        geo = batch.geometry(batch.display_ratio(source['info'])) if size == 'auto' else {'native': batch.size(size), 'final': batch.size(size)}
-                    else:
-                        resolved_ratio = ratio or batch.display_ratio(image['info'] if kind == 'lip' else source['info'])
-                        geo = batch.geometry(resolved_ratio, cap)
-                    detail = image['description'].strip()
-                    if not detail and request.get('visual_draft') is True:
-                        detail='The primary subject in <Picture 1>, preserving their full visual identity, clothing and rendering style.'
-                    if not detail and not request.get('prompt'):
-                        raise ValueError(f'{image["name"]}: generate or enter its character description first')
-                    text = request.get('prompt') or batch.template_prompt(kind, detail, request.get('performer') or 'the main performer in <Video 1>',
-                                                                         has_audio, image['scene'] or None if kind == 'motion' else None)
-                    if kind == 'motion' and request.get('pose_priority', True):
-                        text = text.replace('retention_analysis:\n', 'retention_analysis:\n' + POSE_RULE + '\n', 1) if 'retention_analysis:\n' in text else text+'\n'+POSE_RULE
-                    batch.validate_prompt(text, 'Hub draft', kind, has_audio)
-                    configs.append(dict(kind=kind, machine=machine, images=[self.snapshot(image)], source=self.snapshot(source),
-                                        prompt=text, seed=secrets.randbits(32) if seed is None else int(seed),
-                                        size='x'.join(map(str, geo['native'])), final_size='x'.join(map(str, geo['final'])),
-                                        megapixels=float(megapixels) if not size else None, aspect_ratio=aspect if not size else None,
-                                        chunk_seconds=chunk, context_seconds=context, overlap_seconds=context*2,
-                                        ref_size='0.92mp', guide_size='0.28mp',
-                                        has_audio=has_audio))
-                    if loras:configs[-1]['lora']=loras
-                    if spectral!='off':configs[-1]['spectral']=spectral
+                if size:
+                    geo = batch.geometry(batch.display_ratio(source['info'])) if size == 'auto' else {'native': batch.size(size), 'final': batch.size(size)}
+                else:
+                    resolved_ratio = ratio or batch.display_ratio(image['info'] if kind == 'lip' else source['info'])
+                    geo = batch.geometry(resolved_ratio, cap)
+                detail = image['description'].strip()
+                if not detail and request.get('visual_draft') is True:
+                    detail='The primary subject in <Picture 1>, preserving their full visual identity, clothing and rendering style.'
+                if not detail and not request.get('prompt'):
+                    raise ValueError(f'{image["name"]}: generate or enter its character description first')
+                text = request.get('prompt') or batch.template_prompt(kind, detail, request.get('performer') or 'the main performer in <Video 1>',
+                                                                     has_audio, image['scene'] or None if kind == 'motion' else None)
+                if kind == 'motion' and request.get('pose_priority', True) and POSE_RULE.strip() not in text:
+                    text = text.replace('retention_analysis:\n', 'retention_analysis:\n' + POSE_RULE + '\n', 1) if 'retention_analysis:\n' in text else text+'\n'+POSE_RULE
+                batch.validate_prompt(text, 'Hub draft', kind, has_audio)
+                configs.append(dict(kind=kind, machine=machine, images=[self.snapshot(image)], source=self.snapshot(source),
+                                    prompt=text, seed=secrets.randbits(32) if seed is None else int(seed),
+                                    size='x'.join(map(str, geo['native'])), final_size='x'.join(map(str, geo['final'])),
+                                    megapixels=float(megapixels) if not size else None, aspect_ratio=aspect if not size else None,
+                                    chunk_seconds=chunk, context_seconds=context, overlap_seconds=context*2,
+                                    performer=request.get('performer'),pose_priority=request.get('pose_priority',True),
+                                    ref_size='0.92mp', guide_size='0.28mp',
+                                    has_audio=has_audio))
+                if loras:configs[-1]['lora']=loras
+                if spectral!='off':configs[-1]['spectral']=spectral
         key = identifier()
         now = time.time()
         with self.db(True) as db:
@@ -625,6 +638,7 @@ class Hub:
         refs=[dict(self.snapshot(x),size=None if kind in native_job.IDEO else '0.92mp' if x in images else '0.28mp' if x in sources else None) for x in images+reference_sources+voices]
         base=dict(kind=kind,adapter='native',machine=machine,images=[self.snapshot(x) for x in images],
                   refs=refs,asset_map=asset_map,options=options,prompt=text,seed=seed,frames=frames,
+                  seconds=seconds if not request.get('frames') else frames/24,
                   output_ext=output,size='x'.join(map(str,geo['native'])),final_size='x'.join(map(str,geo['final'])),
                   megapixels=float(mp),aspect_ratio=aspect)
         if kind=='dub' or options.get('snapback')=='on':base.update(megapixels=None,aspect_ratio='original')

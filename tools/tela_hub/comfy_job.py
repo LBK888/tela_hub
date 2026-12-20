@@ -103,7 +103,7 @@ def bind(c,option,seconds):
     if not 1<=port<=65535:raise ValueError('Invalid ComfyUI port')
     task=('FL2VA' if 'FIRST_FRAME' in slots and 'LAST_FRAME' in slots else
           'I2VA' if 'FIRST_FRAME' in slots else 'L2VA' if 'LAST_FRAME' in slots else 'Ref2VA' if labels else 'T2VA')
-    w.update(labels=labels,port=port,low=low,task=task,seconds=float(seconds))
+    w.update(labels=labels,gb10=bool(option.get("gb10")),port=port,low=low,task=task,seconds=float(seconds))
     c['comfy']=w
 
 

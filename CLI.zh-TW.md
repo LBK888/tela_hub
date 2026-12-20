@@ -402,6 +402,8 @@ tela-hub jobs pose-image JOB_ID --revision 5 --choice original
 tela-hub jobs regenerate COMPLETED_JOB_ID
 ~~~
 
+SeedVR2 3B 和 7B Sharp 可用 1× 或小數倍率，例如 `--upscaler seedvr2-7b:x1.6`。長影片自動分段運算，裁掉重疊影格後接回原音軌。RelayVSR 請用 `relayvsr:x2` 或 `relayvsr-x4` 搭配相應模型。
+
 `catalog` 提供 `pose_methods`、`lora_modes`、`upscalers` 和 `spectral_modes`。一般 `image` 可重複指定 `--image` 逐張生成，`image_edit` 和 `ideogram_edit` 使用一張主圖與依序指定的次要參考。JSON 路徑欄位為 `files.secondary_images` 和 `files.control_image`。ControlNet 引導圖與引導影片擇一。Dub 與 Extend 都用 `--video`。
 
 姿勢校正立即排入輔助工作，可用 `--all`、`--failed` 或重複 `--job ID:REVISION`。單筆也可使用 `jobs align-pose ID --revision REV`。只有明確要求全自動時才加上 `--auto-enqueue`。從原草稿的 `pose_alignment` 檢查個別狀態與骨架失敗原因。退回原圖後，使用新 revision 與 `--choice aligned` 可重新套用。切換會停止該次待執行的自動流程。重新生成預設建立可編輯草稿。

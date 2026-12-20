@@ -26,6 +26,38 @@ class Native525(unittest.TestCase):
     def command(self,b):
         return native_job.command(b['jobs'][0]['config'],self.root,self.root,False)[0]
 
+    def test_reuse_segment_pairs(self):
+        image=self.f.add_asset('ref_pics','aligned.png','e'*64+'.png')
+        source=self.f.add_asset('ref_vids','next.mp4','f'*64+'.mp4')
+        batch=self.f.plan(sources=[self.f.source,source])
+        with self.h.db(True) as db:
+            db.execute("UPDATE jobs SET config=json_set(config,'$.images[0].id',?) WHERE id=?",
+                       (image,batch['jobs'][1]['id']))
+        form=dict(images=[self.f.image,image],sources=[self.f.source,source])
+        self.assertEqual(4,len(self.f.plan(**form)['jobs']))
+        reused=self.f.plan(reuse_pairs=batch['id'],**form)
+        self.assertEqual([(self.f.image,self.f.source),(image,source)],
+                         [(j['config']['images'][0]['id'],j['config']['source']['id']) for j in reused['jobs']])
+
+    def test_custom_seedvr_scale(self):
+        for scale in ('1','1.5','1.6','8'):
+            spec='seedvr2-7b:x'+scale
+            cmd=self.command(self.plan('upscale',images=[self.f.image],options=dict(upscaler=spec)))
+            self.assertEqual(cmd[cmd.index('--upscaler')+1],spec)
+        for spec in ('seedvr2:x0','seedvr2-7b:x9','seedvr2:xnan','relayvsr:x1.6'):
+            with self.assertRaises(ValueError):
+                self.plan('upscale',images=[self.f.image],options=dict(upscaler=spec))
+
+    def test_seedvr_windows_keep_every_frame_once(self):
+        self.assertFalse(native_job.seed_windows(10,1440,810,2))
+        for count,scale in [(464,2),(465,1.6),(91,8),(301,1)]:
+            kept=[]
+            for start,end,first,length in native_job.seed_windows(count,1440,810,scale):
+                self.assertTrue(0<=start<=first<first+length<=end<=count)
+                self.assertLessEqual(end-start,max(5,int(128_000_000/(1440*810*scale**2))))
+                kept.extend(range(first,first+length))
+            self.assertEqual(kept,list(range(count)))
+
     def test_image_modes_ignore_video_policy(self):
         machine=self.h.machine('local')
         machine['model_policy']=dict(checkpoint=native_job.SULPHUR)

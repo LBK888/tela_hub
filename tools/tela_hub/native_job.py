@@ -263,6 +263,14 @@ def validate(kind,options,images,sources,voices,extras,frames):
     if frames<1 or frames>14400:raise ValueError('frames must be 1..14400')
     if kind=='image' and sources:raise ValueError('Still-image generation does not accept guide videos')
     if options.get('upscaler') and kind!='upscale':raise ValueError('Use a separate Upscale task to preserve output geometry')
+    if kind=='upscale':
+        spec=str(options.get('upscaler','relayvsr'))
+        if spec.split(':')[0] in ('seedvr2','seedvr2-7b','relayvsr','relayvsr-x4'):
+            scales=[part[1:] for part in spec.split(':')[1:] if part.startswith('x')]
+            if len(scales)>1 or any(not re.fullmatch(r'\d+(?:\.\d+)?',s) or not 0<float(s)<=8 for s in scales):
+                raise ValueError('Upscale requires one positive scale up to 8x')
+            if scales and spec.startswith('relayvsr') and float(scales[0])!=(4 if spec.startswith('relayvsr-x4') else 2):
+                raise ValueError('RelayVSR requires matching x2 or x4 weights. Use SeedVR2 for custom scales.')
     if kind=='upscale' and set(options)-{'upscaler','vram_budget','quant','cuda_graph'}:raise ValueError('Upscale accepts only upscaler and resource/precision options')
     if kind=='refmod_build' and set(options)-{'concept','dtype','retention','max_seconds','mask_id','bake_size','bake_frames','description','name'}:raise ValueError('RefMod build accepts only bake options')
     if kind=='image' and set(options)&{'audio','window_frames','window_overlap','window_blend','window_rope','dwd_adapter'}:raise ValueError('Image generation does not use audio, windows or DWD')
@@ -506,6 +514,66 @@ def prepare_canvas(config,base,folder):
     print('Canvas/mask share cover crop '+str(fw)+'x'+str(fh)+' and padding '+str(px)+','+str(py),flush=True)
 
 
+def seed_windows(count,width,height,scale):
+    # Tela's internal DiT batch does not limit whole-clip FP32 VAE output.
+    # Bound the decoded tensor to ~1.5 GiB. Keep context at internal cuts.
+    limit=max(5,min(97,int(128_000_000/(width*height*scale**2))))
+    if count<=limit:
+        return []
+    pad=min(4,limit//4)
+    stride=max(1,(limit-2*pad)//4)*4
+    stride=min(stride,limit-2*pad)
+    return [(max(0,i-pad),min(count,i+stride+pad),i,max(0,min(count-i,stride)))
+            for i in range(0,count,stride)]
+
+
+def video_info(path):
+    raw=subprocess.check_output(['ffprobe','-v','error','-select_streams','v:0','-count_frames',
+        '-show_entries','stream=width,height,nb_read_frames,avg_frame_rate','-of','json',str(path)])
+    stream=json.loads(raw)['streams'][0]
+    return int(stream['nb_read_frames']),stream['width'],stream['height'],Fraction(stream['avg_frame_rate'])
+
+
+def render_upscale_parts(cmd,folder,pending):
+    import tempfile
+    spec=cmd[cmd.index('--upscaler')+1]
+    if spec.split(':')[0] not in ('seedvr2','seedvr2-7b'):return False
+    source=cmd[cmd.index('-i')+1]
+    count,w,h,rate=video_info(source)
+    scale=next((float(p[1:]) for p in spec.split(':')[1:] if p.startswith('x')),2.)
+    windows=seed_windows(count,w,h,scale)
+    if not windows:return False
+    ff=['ffmpeg','-nostdin','-v','error','-y','-threads','4']
+    with tempfile.TemporaryDirectory(dir=folder) as tmp:
+        root=Path(tmp)
+        clip=str(root/'clip.mp4')
+        raw=str(root/'scaled.mp4')
+        parts=[]
+        for index,(start,end,first,length) in enumerate(windows):
+            print(f'SeedVR2 {index+1}/{len(windows)} frames {first+1}-{first+length} of {count}',flush=True)
+            def trim(a,b):
+                return f'trim=start_frame={a}:end_frame={b},setpts=N*{rate.denominator}/({rate.numerator}*TB)'
+            tracked_process(ff+['-i',source,'-an','-vf',trim(start,end),'-r',str(rate),
+                '-c:v','libx264','-preset','ultrafast','-crf','0',clip],folder)
+            part=cmd.copy()
+            part[part.index('-i')+1]=clip
+            part[part.index('-o')+1]=raw
+            tracked_process(part,folder)
+            name=f'part{index}.mp4'
+            tracked_process(ff+['-i',raw,'-an','-vf',trim(first-start,first-start+length),
+                '-r',str(rate),'-c:v','libx264','-preset','veryfast','-crf','15','-pix_fmt','yuv420p',
+                '-bf','0',str(root/name)],folder)
+            Path(raw).unlink()
+            parts.append('file '+name)
+        manifest=root/'list.txt'
+        manifest.write_text('\n'.join(parts)+'\n',encoding='ascii')
+        tracked_process(ff+['-f','concat','-safe','1','-i',str(manifest),'-i',source,
+            '-map','0:v:0','-map','1:a:0?','-c:v','copy','-c:a','aac','-b:a','192k',
+            '-movflags','+faststart',str(pending)],folder)
+        if video_info(pending)[0]!=count:raise ValueError('SeedVR2 output frame count mismatch')
+    return True
+
+
 def main():
     import argparse
     from long_render import atomic_json
@@ -527,7 +595,8 @@ def main():
         command_line,pending=command(config,args.base,args.folder)
         if pending.exists():os.replace(pending,pending.with_name('uncommitted.'+str(os.getpid())+'.'+pending.name))
         print(json.dumps(command_line,ensure_ascii=False),flush=True)
-        tracked_process(command_line,args.folder)
+        if not (config['kind']=='upscale' and pending.suffix=='.mp4' and render_upscale_parts(command_line,args.folder,pending)):
+            tracked_process(command_line,args.folder)
     output=finish(config,args.folder,pending)
     with output.open('rb') as stream:checksum=hashlib.file_digest(stream,'sha256').hexdigest()
     atomic_json(args.folder/'native-state.json',{'sha256':checksum,'bytes':output.stat().st_size})

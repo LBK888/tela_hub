@@ -134,3 +134,34 @@ context.actions['pose-failed']();
 assert.deepEqual({...model.poseRequest.revisions},{motion2:3});
 assert.equal(nodes['#pose-method'].value,'outline');
 console.log('Failed-only selection and outline recommendation passed.');
+
+// A gallery result may point to a removed pose image and a task-only guide.
+// Keep the settings and guide, without importing other gallery selections.
+{
+ const source={id:'guide',name:'guide.mp4',task_only:true,category:'ref_vids'};
+ const image={id:'lost',name:'aligned.png'};
+ const job={id:'one',config:{kind:'motion',images:[image],source,seed:12,prompt:'Keep me'}};
+ const state={page:'compose',assets:[image],imageSet:new Set(['sibling']),sourceSet:new Set()};
+ for(const role of ['secondary','voice','first','last','canvas','mask'])state[role+'Set']=new Set();
+ const files=new Map();
+ let restored;
+ const ctx=vm.createContext({vm:state,taskFiles:files,window:{scrollTo(){}},
+  taskForm:()=>({roles:{image:{},source:{}}}),taskField:()=>false,
+  clearComposeSelection:()=>state.imageSet.clear(),
+  renderCompose:data=>restored=data,
+  api:async(op,{id})=>{
+   assert.equal(op,'assets.read');
+   if(id===image.id)throw Error('deleted');
+   return source;
+  }});
+ vm.runInContext(appSource.slice(appSource.indexOf('function pickSet('),appSource.indexOf('const composePreferences')),ctx);
+ vm.runInContext(appSource.slice(appSource.indexOf('async function reuseCompose('),appSource.indexOf('function fillReuse(')),ctx);
+ await ctx.reuseCompose({batch:{jobs:[job],machine:'local'},job,fromGallery:true});
+ assert.deepEqual([...restored.missing],[image.name]);
+ assert.equal(restored.job.config.prompt,'Keep me');
+ assert.equal(restored.job.config.seed,12);
+ assert.equal(state.imageSet.size,0);
+ assert.deepEqual([...state.sourceSet],['guide']);
+ assert.equal(files.get('source').get('guide'),source);
+ console.log('Gallery reuse with a missing image and a temporary guide passed.');
+}

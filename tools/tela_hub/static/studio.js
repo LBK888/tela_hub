@@ -265,7 +265,8 @@ function renderGallery(){
  <a href="#batch/${x.batch}" data-focus="${x.id}">${esc(x.name)}</a>
  <small>${esc(x.machine)} · ${esc(x.kind)} · ${esc(x.size)}<br>${new Date(x.updated*1000).toLocaleString()} · Seed ${x.seed}</small>
  ${mediaActions(x,'result')}<div class="actions">${btn('inspect-media',tr('預覽與設定','Preview'),x.id)}${btn('recycle',tr('刪除','Delete'),x.id,'danger')}
- ${x.status==='succeeded'&&x.kind!=='upscale'?btn('regenerate',tr('重新生成','Regenerate'),x.id):''}</div></article>`).join('')||`<p>${tr('找不到成品','No results')}</p>`;
+ ${x.status==='succeeded'&&x.kind!=='upscale'?btn('regenerate',tr('重新生成','Regenerate'),x.id):''}
+ ${btn('gallery-compose',tr('建立任務','Create task'),x.id)}</div></article>`).join('')||`<p>${tr('找不到成品','No results')}</p>`;
  $('#gallery-page').innerHTML=(vm.gp?btn('gallery-prev','←'):'')+' '+(vm.gp+1)+' / '+pages+' '+(vm.gp+1<pages?btn('gallery-next','→'):'');
 }
 function confirmRecycle(ids){
@@ -359,6 +360,15 @@ Object.assign(actions,{
  'bulk-copy':()=>submitBulk('copy'),
  'bulk-send':()=>{if(confirm(tr('只排程已選取的任務？','Queue selected tasks only?')+' '+selectedJobs.size))return submitBulk('enqueue');},
  'bulk-enhance':()=>{selection();return openEnhance(null,selectedJobs);},
+ 'gallery-compose':async b=>{
+  const id=b.dataset.id,job=await api('jobs.get',{id});
+  const item=vm.gallery?.find(x=>x.id===id)||vm.state.batches.find(x=>x.id===job.batch);
+  // Never import sibling jobs, even when the gallery has a multi-selection.
+  const batch={name:item?.name||labels[job.config.kind],machine:item?.machine||job.config.machine?.id,jobs:[job]};
+  vm.pendingReuse={batch,job,fromGallery:true};
+  $('#dialog').close();
+  location.hash='compose';
+ },
  'regenerate':async b=>{
   const result=await api('jobs.regenerate',{id:b.dataset.id});
   $('#dialog').close();await refresh();location.hash='batch/'+result.id;
