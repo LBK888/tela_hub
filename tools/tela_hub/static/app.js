@@ -76,12 +76,16 @@ function saveComposePreferences(){
  if($('.compose-settings')?.dataset.reused)return;
  if(vm.page!=='compose'||!$('#task-kind'))return;
  const values=Object.fromEntries(preferenceFields().map(x=>[x.id,{value:x.value,checked:x.checked}]));
+ if(vm.kind==='facefix')values.sourceSizing=true;
  composePreferences.set(vm.kind,values);
  try{localStorage.setItem('telaHub.compose.'+vm.kind,JSON.stringify(values));}catch{}
 }
 function restoreComposePreferences(){
  let values=composePreferences.get(vm.kind);
  if(!values)try{values=JSON.parse(localStorage.getItem('telaHub.compose.'+vm.kind)||'{}');}catch{values={};}
+ if(vm.kind==='facefix'&&values&&!values.sourceSizing){
+  delete values['task-mp'];delete values['task-aspect'];
+ }
  for(const x of preferenceFields())if(values?.[x.id]){x.value=values[x.id].value;if(x.type==='checkbox')x.checked=values[x.id].checked;}
  if($('#seed-mode'))$('#task-seed').disabled=$('#seed-mode').value!=='fixed';
 }
@@ -365,6 +369,15 @@ function renderCompose(reuse=null){
   $('#native-prompt').nextElementSibling.textContent=kind==='ideogram'?tr('用雙引號標示海報上要印出的原文。','Quote the exact lettering to print.'):tr('請依序說明各張圖片提供的元素，以及要保留的細節。','Describe the role of each image and what to preserve.');
  }
  if(['extend','controlnet'].includes(kind))$('#task-aspect').value='original';
+ if(kind==='facefix'){
+  const mp=$('#task-mp');
+  mp.value=mp.defaultValue='';
+  mp.placeholder=tr('沿用原素材像素','Original pixel count');
+  $('#task-aspect').value='original';
+  mp.closest('.form-grid').nextElementSibling.textContent=tr(
+   'MP 留空沿用每部影片的像素數，輸入數值可另設上限。長寬比可獨立調整，兩者皆沿用時保留原尺寸。',
+   'Leave MP blank to use each source’s pixel count, or enter a limit. Aspect ratio is independent. Leave both at their defaults to keep the original dimensions.');
+ }
  if(kind==='controlnet')$('#native-audio').value='none';
  if(!reuse)restoreComposePreferences();
  else fillReuse(reuse);
@@ -457,7 +470,12 @@ function composeRequest(){
   if(ids.length<spec.min||ids.length>spec.max)throw Error(spec.label+I18N.tpl`：請選 ${spec.min}–${spec.max} 個。`);
   request[key]=ids;
  }
- if(taskField('resolution'))Object.assign(request,{megapixels:Number($('#task-mp').value),aspect_ratio:$('#task-aspect').value});
+ if(taskField('resolution')){
+  const mp=$('#task-mp');
+  if(mp.validity.badInput)throw Error(tr('請輸入有效的像素上限。','Enter a valid megapixel limit.'));
+  if(vm.kind!=='facefix'||mp.value!=='')request.megapixels=Number(mp.value);
+  request.aspect_ratio=$('#task-aspect').value;
+ }
  if(taskField('segments'))Object.assign(request,{visual_draft:true,overlap_seconds:Number($('#task-overlap').value),chunk_seconds:Number($('#task-chunk').value)});
  if(taskField('seed'))request.seed=$('#seed-mode').value==='random'?null:Number($('#task-seed').value);
  if($('#reuse-pairs')?.checked)request.reuse_pairs=$('#reuse-pairs').batch.id;

@@ -76,6 +76,20 @@ class LibraryGalleryTests(unittest.TestCase):
   a=self.h.asset(self.f.character);self.h.asset_delete(a['id'],a['revision'])
   with self.h.db(True) as db:self.assertTrue(self.h.merge_prompt(db,dict(id=a['id'],revision=a['revision'],description='Later VLM text',scene='')))
   self.assertTrue(self.h.asset(a['id'])['deleted']);self.assertEqual(a['description'],self.h.asset(a['id'])['description'])
+ def test_facefix_source_dimensions_and_independent_overrides(self):
+  def plan(**settings):
+   return self.h.plan(dict(kind='facefix',machine='local',sources=[self.f.source],**settings))['jobs'][0]['config']
+  default=plan()
+  self.assertEqual(('1080x1920','1088x1920','original',None),
+                   tuple(default[k] for k in ('final_size','size','aspect_ratio','megapixels')))
+  limited=plan(megapixels=1.2)
+  self.assertEqual('original',limited['aspect_ratio'])
+  self.assertNotEqual(default['final_size'],limited['final_size'])
+  self.assertEqual('1440x1440',plan(aspect_ratio='1:1')['final_size'])
+  self.assertEqual('992x992',plan(megapixels=1,aspect_ratio='1:1')['final_size'])
+  with self.h.db(True) as db:
+   db.execute("UPDATE assets SET info=json_set(info,'$.streams[0].side_data_list',json('[{\"rotation\":90}]')) WHERE id=?",(self.f.source,))
+  self.assertEqual('1920x1080',plan()['final_size'])
  def test_facefix_selected_video_is_canvas_and_audio_not_a_guide(self):
   c=self.h.plan(dict(kind='facefix',machine='local',images=[self.f.image],sources=[self.f.source]))['jobs'][0]['config']
   self.assertEqual(self.f.source,c['options']['canvas_id']);self.assertEqual(self.f.source,c['source']['id'])

@@ -402,6 +402,8 @@ tela-hub jobs pose-image JOB_ID --revision 5 --choice original
 tela-hub jobs regenerate COMPLETED_JOB_ID
 ~~~
 
+FaceFix 預設沿用每部原影片的尺寸與比例。可分別指定 --megapixels 和 --aspect-ratio，調整像素上限與長寬比。
+
 SeedVR2 3B 和 7B Sharp 可用 1× 或小數倍率，例如 `--upscaler seedvr2-7b:x1.6`。長影片自動分段運算，裁掉重疊影格後接回原音軌。RelayVSR 請用 `relayvsr:x2` 或 `relayvsr-x4` 搭配相應模型。
 
 `catalog` 提供 `pose_methods`、`lora_modes`、`upscalers` 和 `spectral_modes`。一般 `image` 可重複指定 `--image` 逐張生成，`image_edit` 和 `ideogram_edit` 使用一張主圖與依序指定的次要參考。JSON 路徑欄位為 `files.secondary_images` 和 `files.control_image`。ControlNet 引導圖與引導影片擇一。Dub 與 Extend 都用 `--video`。

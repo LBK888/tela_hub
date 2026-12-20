@@ -98,7 +98,7 @@ class RevisionTests(unittest.TestCase):
                                  options={'checkpoint':'base-'+quant+'.safetensors','dwd_adapter':'decoder'}))
         mask=self.f.add_asset('ref_masks','mask.png','e'*64+'.png')
         job=self.h.plan(dict(kind='facefix',machine='local',images=[self.f.image],
-                            options={'canvas_id':self.f.source,'mask_id':mask,'audio':'forced'}))['jobs'][0]['config']
+                            megapixels=1.2,options={'canvas_id':self.f.source,'mask_id':mask,'audio':'forced'}))['jobs'][0]['config']
         self.assertEqual('810x1440',job['final_size'])
         args,_=native_job.command(job,self.folder,self.folder,False)
         self.assertEqual(str(self.folder/'blobs'/self.h.asset(self.f.source)['blob']),args[args.index('--audio')+1])

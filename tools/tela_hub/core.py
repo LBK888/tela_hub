@@ -594,14 +594,26 @@ class Hub:
             if duration and options.get('anchor_frames',39)>math.ceil(duration*24):
                 raise ValueError('Opening anchor exceeds the source duration at 24 fps')
         native_job.requirements(kind,options,machine)
-        mp=Fraction(str(request.get('megapixels',definition.get('megapixels_default',1.2))))
-        if not Fraction(1,10)<=mp<=32:raise ValueError('MP must be 0.1..32')
-        aspect=str(request.get('aspect_ratio','1:1' if kind in native_job.IDEO else '9:16'))
+        requested_mp=request.get('megapixels',definition.get('megapixels_default',1.2))
+        original_pixels=kind=='facefix' and requested_mp is None
+        mp=None if original_pixels else Fraction(str(requested_mp))
+        if mp is not None and not Fraction(1,10)<=mp<=32:raise ValueError('MP must be 0.1..32')
+        aspect=str(request.get('aspect_ratio',definition.get('aspect_ratio_default','1:1' if kind in native_job.IDEO else '9:16')))
         frame_id=options.get('first_frame_id') or options.get('last_frame_id')
         sizing_ref=canvas or next(iter(sources+images),None) or next((a for a in extras if a['id']==frame_id),None)
         if aspect=='original' and not sizing_ref:raise ValueError('Original aspect ratio requires an image or video')
         ratio=batch.display_ratio(sizing_ref['info']) if aspect=='original' else Fraction(aspect.replace(':','/'))
-        geo=batch.geometry(ratio,math.floor(mp*1_000_000))
+        if original_pixels:
+            stream=next(s for s in canvas['info']['streams'] if s['codec_type']=='video')
+            pixels=stream['width']*stream['height']
+            if aspect=='original':
+                # Preserve the displayed orientation. Padding is removed after inference.
+                dims=[max(2,2*round(math.sqrt(pixels*r)/2)) for r in (ratio,1/ratio)]
+                geo=dict(final=dims,native=[(n+31)//32*32 for n in dims])
+            else:
+                geo=batch.geometry(ratio,pixels)
+        else:
+            geo=batch.geometry(ratio,math.floor(mp*1_000_000))
         if kind=='dub' or options.get('snapback')=='on':
             stream=next(s for s in sizing_ref['info']['streams'] if s.get('codec_type')=='video')
             dims=[int(stream['width']),int(stream['height'])]
@@ -640,7 +652,7 @@ class Hub:
                   refs=refs,asset_map=asset_map,options=options,prompt=text,seed=seed,frames=frames,
                   seconds=seconds if not request.get('frames') else frames/24,
                   output_ext=output,size='x'.join(map(str,geo['native'])),final_size='x'.join(map(str,geo['final'])),
-                  megapixels=float(mp),aspect_ratio=aspect)
+                  megapixels=None if original_pixels else float(mp),aspect_ratio=aspect)
         if kind=='dub' or options.get('snapback')=='on':base.update(megapixels=None,aspect_ratio='original')
         if sources:base['source']=self.snapshot(sources[0])
         elif canvas and canvas['category']=='ref_vids':base['source']=self.snapshot(canvas)

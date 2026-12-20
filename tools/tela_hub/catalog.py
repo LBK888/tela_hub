@@ -97,6 +97,7 @@ TASKS['reference_video']['help']='一般圖片動畫，生成音訊適合環境�
 TASKS['talking_video']['help']='人物說話影片：可生成文字對白，或鎖定既有音檔。生成對白可用 (S1) <d>[語言]逐字對白</d>；此格式為建議。'
 TASKS['image']['help']='不選圖片時使用文字生圖；多選圖片時，每張各自套用同一份 prompt，每項工作最多一張參考圖。'
 TASKS['motion']['pose_alignment_supported']=True
+TASKS['facefix'].update(megapixels_default=None,aspect_ratio_default='original')
 for kind in ('image','image_edit'):TASKS[kind]['megapixels_default']=2.0
 for kind in ('reference_video','talking_video'):TASKS[kind]['audio_required']=True
 
