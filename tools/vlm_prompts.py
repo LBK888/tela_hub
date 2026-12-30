@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from batch_render import files, IMAGES, lease, SECTIONS, template_prompt
@@ -433,7 +434,8 @@ def main(argv=None) -> int:
                         correction = ''
                         for retry in range(2):
                             raw, reason = engine.analyze(urls[str(plan['image'])], correction)
-                            attempt = str(time.time_ns())
+                            # Fast retries can share a clock tick on Windows.
+                            attempt = f'{time.time_ns()}-{uuid.uuid4().hex}'
                             atomic_text(cache / ('raw-' + attempt + '.txt'), raw)
                             try:
                                 if reason != 'stop':

@@ -26,9 +26,13 @@ One person, one coherent image; no collage, text or extra limbs.'''
 
 def extract_start_frame(source, output):
     """Prefer the 10th decoded frame; skip black/white fades within 60 frames."""
-    probe=subprocess.run(['ffmpeg','-nostdin','-v','error','-i',str(source),
-        '-an','-vf','scale=64:64','-vsync','0','-frames:v','60','-pix_fmt','gray',
-        '-f','rawvideo','pipe:1'],capture_output=True,timeout=60)
+    def sample(sync):
+        return subprocess.run(['ffmpeg','-nostdin','-v','error','-i',str(source),
+            '-an','-vf','scale=64:64',*sync,'-frames:v','60','-pix_fmt','gray',
+            '-f','rawvideo','pipe:1'],capture_output=True,timeout=60)
+    probe=sample(['-fps_mode','passthrough'])
+    if probe.returncode and b"Unrecognized option 'fps_mode'" in probe.stderr:
+        probe=sample(['-vsync','0'])
     if probe.returncode:raise ValueError('Cannot decode guide video: '+probe.stderr.decode(errors='replace')[-500:])
     length=64*64
     frames=[probe.stdout[i:i+length] for i in range(0,len(probe.stdout)-length+1,length)]

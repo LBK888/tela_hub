@@ -107,7 +107,7 @@ class WriterTests(unittest.TestCase):
             self.assertEqual(self.run_main('--refresh'), 1)
         progress = json.loads((self.root / '.vlm-prompts/progress.json').read_text())
         self.assertEqual((2, 1), (progress['done'], len(progress['errors'])))
-        receipt = json.loads((self.root / '.vlm-prompts/completed.json').read_text())
+        receipt = json.loads((self.root / '.vlm-prompts/completed.json').read_text(encoding='utf-8'))
         self.assertEqual([self.image.name], receipt['images'])
         saved = writer.output_paths(self.root, 'motion', self.image)['description'].read_bytes()
         self.assertEqual(self.run_main(), 0)
@@ -154,7 +154,7 @@ class WriterTests(unittest.TestCase):
         self.assertEqual(FakeVLM.instances, [])
         self.image.write_bytes(b'different image')
         self.assertEqual(self.run_main(), 2)
-        self.assertEqual([], json.loads((self.root / '.vlm-prompts/completed.json').read_text())['images'])
+        self.assertEqual([], json.loads((self.root / '.vlm-prompts/completed.json').read_text(encoding='utf-8'))['images'])
         self.assertEqual(FakeVLM.instances, [])
         self.assertEqual(self.run_main('--refresh'), 0)
         self.assertEqual(len(FakeVLM.instances), 1)
@@ -171,6 +171,7 @@ class WriterTests(unittest.TestCase):
         b = writer.output_paths(self.root, 'motion', Path('portrait.jpg'))
         self.assertNotEqual(a['prompt'], b['prompt'])
 
+    @patch.object(writer.time, 'time_ns', new=lambda: 123456789)
     def test_bad_or_truncated_json_preserves_original_and_closes_model(self):
         paths = writer.output_paths(self.root, 'motion', self.image)
         paths['description'].write_text('Manually reviewed character.', encoding='utf-8')
