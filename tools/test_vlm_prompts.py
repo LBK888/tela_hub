@@ -54,14 +54,20 @@ class WriterTests(unittest.TestCase):
         assert self.root.is_relative_to(parent.resolve())
         for name in ['ref_char', 'ref_pics']:
             (self.root / name).mkdir()
-        self.comfy = self.root / 'comfy'
-        model_dir = self.comfy / 'models/LLM/Qwen3.8'
-        model_dir.mkdir(parents=True)
-        for name in [writer.MODEL_NAME, writer.MMPROJ_NAME]:
-            (model_dir / name).write_bytes(b'fake model')
+        self.job = dict(machine=dict(root=str(self.root)))
+        runtime = self.root / '.hub/muse'
+        runtime.mkdir(parents=True)
+        (runtime/'model-dir.txt').write_text(str(runtime), encoding='utf8')
+        for name in ['llama-server.exe', 'llama-server', 'muse.jinja',
+                     'Muse-Glimmer-1.5-30B-heretic-v2.mmproj-Q8_0.gguf',
+                     'Muse-Glimmer-1.5-30B-Uncensored-HauhauCS-Aggressive-Q5_K_P.gguf',
+                     'Muse-Glimmer-1.5-30B-Uncensored-HauhauCS-Aggressive-Q6_K_P.gguf',
+                     'mmproj-Muse-Glimmer-1.5-30B-Uncensored-HauhauCS-Aggressive-f16.gguf']:
+            (runtime/name).write_bytes(b'GGUFfake model')
+        (runtime/'llama-server').chmod(0o755)
         self.image = self.root / 'ref_pics/新圖 & !.png'
         self.image.write_bytes(b'image contents')
-        self.config = writer.settings(self.comfy, 'motion', True)
+        self.config = writer.settings(writer.checked_profile(self.job), 'motion', True)
         FakeVLM.instances = []
         FakeVLM.response, FakeVLM.reason = json.dumps(FACTS), 'stop'
 
@@ -71,7 +77,7 @@ class WriterTests(unittest.TestCase):
     def run_main(self, *extra):
         with patch.object(writer, 'LocalVLM', FakeVLM), patch.object(writer, 'check_memory'), \
              patch.object(writer, 'image_url', return_value='data:image/jpeg;base64,test'), redirect_stdout(io.StringIO()):
-            return writer.main(['motion', '--root', str(self.root), '--comfy-root', str(self.comfy), '--cpu', *extra])
+            return writer.main(['motion', '--root', str(self.root), '--cpu', *extra])
 
     def test_schema_fences_and_incomplete_output(self):
         self.assertEqual(writer.parse_analysis('```json\n' + json.dumps(FACTS) + '\n```', 'motion'), FACTS)
@@ -207,7 +213,7 @@ class WriterTests(unittest.TestCase):
     def test_invalid_image_fails_before_loading_model(self):
         with patch.object(writer, 'check_memory'), patch.object(writer, 'LocalVLM') as loader, redirect_stdout(io.StringIO()):
             with self.assertRaises(Exception):
-                writer.main(['motion', '--root', str(self.root), '--comfy-root', str(self.comfy), '--cpu'])
+                writer.main(['motion', '--root', str(self.root), '--cpu'])
             loader.assert_not_called()
 
     def test_cpu_and_cuda_memory_checks(self):
@@ -278,15 +284,29 @@ class WriterTests(unittest.TestCase):
         self.assertEqual(fresh['contents']['description'], 'My new manual description.')
 
     def test_model_content_and_sampling_are_in_analysis_identity(self):
-        first = writer.settings(self.comfy, 'motion', True, self.root)
-        writer.save(self.root / '.vlm-prompts/model_hashes.json', first['models'])
-        model = self.comfy / 'models/LLM/Qwen3.8' / writer.MODEL_NAME
-        model.write_bytes(b'an updated model')
-        second = writer.settings(self.comfy, 'motion', True, self.root)
-        self.assertNotEqual(first['models'][writer.MODEL_NAME]['sha256'], second['models'][writer.MODEL_NAME]['sha256'])
+        first = self.config
+        self.job['muse_files'] = first['models']
+        model = Path(first['models']['model']['path'])
+        model.write_bytes(b'GGUFan updated model')
+        with self.assertRaisesRegex(ValueError,'changed'):
+            writer.checked_profile(self.job)
+        self.job.pop('muse_files')
+        second = writer.settings(writer.checked_profile(self.job), 'motion', True)
+        self.assertNotEqual(first['models'], second['models'])
         with patch.dict(writer.SAMPLING, temperature=0.5):
-            third = writer.settings(self.comfy, 'motion', True, self.root)
+            third = writer.settings(writer.checked_profile(self.job), 'motion', True)
         self.assertNotEqual(second['sampling'], third['sampling'])
+
+    def test_worker_profiles_distinguish_quantizations_and_reject_draft(self):
+        from tela_hub.motion_muse import profile
+        for windows,model,projector in [(True,'Q5_K_P','Q8_0'),(False,'Q6_K_P','f16')]:
+            with patch('os.access',return_value=True):
+                files=profile(self.job['machine'],windows=windows)
+            self.assertTrue(files['model']['path'].endswith(model+'.gguf'))
+            self.assertTrue(files['projector']['path'].endswith(projector+'.gguf'))
+        Path(files['model']['path']).rename(Path(files['model']['path']).with_name('dflash-test.gguf'))
+        with self.assertRaises(FileNotFoundError),patch('os.access',return_value=True):
+            profile(self.job['machine'],windows=False)
 
     def test_snapshot_pose_is_not_an_appearance_constraint(self):
         observed = dict(FACTS)

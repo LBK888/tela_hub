@@ -94,6 +94,7 @@ class ImageEditTests(unittest.TestCase):
         with patch.object(pose_alignment,'extract_start_frame',return_value=10),patch.object(self.h,'asset_import',return_value=self.h.asset(self.f.character)):
             helpers=self.call('batches.align_pose',dict(id=b['id'],revisions={first['id']:1},method='ideogram',enhance=True,auto_enqueue=True))
             self.assertEqual(helpers['kind'],'ideogram_edit')
+            self.assertIn('rendering style from the first image',helpers['jobs'][0]['config']['prompt'])
             self.assertEqual(helpers['jobs'][0]['config']['options']['snapback'],'off')
             worker=self.h.claim('local')
             self.complete(worker)
@@ -156,10 +157,20 @@ class ImageEditTests(unittest.TestCase):
         header=json.dumps({'__metadata__':{'ss_base_model_version':'minimax_h3_ref2va'},'layer.lora_A.weight':{}}).encode()
         weight=folder/'sample.safetensors'
         weight.write_bytes(struct.pack('<Q',len(header))+header)
+        def write_adapter(name,keys):
+            header=json.dumps({'__metadata__':{'ss_base_model_version':'ideogram4.6'},**dict.fromkeys(keys,{})}).encode()
+            (folder/name).write_bytes(struct.pack('<Q',len(header))+header)
+        layer='diffusion_model.layers.0.attention.qkv'
+        write_adapter('realism.safetensors',[layer+'.lokr_w1',layer+'.lokr_w2',layer+'.alpha'])
+        write_adapter('incomplete.safetensors',[layer+'.lokr_w1','other.lokr_w2'])
+        write_adapter('checkpoint.safetensors',[layer+'.weight'])
         (folder/'bad.safetensors').write_bytes(b'bad')
         m=self.h.machine('local')
         m['comfy_root']=self.f.temp.name
         models=model_store.lora_models(m)
+        lokr=next(x for x in models if x['name']=='test/realism.safetensors')
+        self.assertEqual(('LoKr','ideogram4.6','ComfyUI'),(lokr['format'],lokr['family'],lokr['source']))
+        self.assertFalse(any(x['name'] in ('test/incomplete.safetensors','test/checkpoint.safetensors') for x in models))
         self.assertEqual('minimax_h3_ref2va',next(x for x in models if x['name']=='test/sample.safetensors')['family'])
         self.assertFalse(any(x['name']=='test/bad.safetensors' for x in models))
         value=str(weight)+':0.35:fold'

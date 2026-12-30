@@ -192,6 +192,9 @@ class ExternalPlanningTests(unittest.TestCase):
         self.assertEqual('draft',draft['status'])
         c=draft['jobs'][0]['config']
         self.assertIn('<Picture 1>',c['prompt'])
+        self.assertIn('sole visual source',c['prompt'])
+        self.assertIn('Never copy or blend guide frames',c['prompt'])
+        self.assertNotIn('<Audio 1>',c['prompt'])
         asset=self.h.asset(c['images'][0]['id'])
         self.assertEqual('',asset['description'])
         self.assertTrue(asset['task_only'])
@@ -200,11 +203,61 @@ class ExternalPlanningTests(unittest.TestCase):
 
 
 class DirectCliTests(unittest.TestCase):
+    def test_long_video_manual_windows_passes_explicit_false(self):
+        code,_,err,calls=self.invoke(['batches','plan','--kind','native_long_video','--machine','local',
+                                      '--no-latent-chain'])
+        self.assertEqual(0,code,err)
+        self.assertIs(calls.call_args.args[-1]['options']['latent_chain'],False)
+
+    def test_segment_target_is_passed_to_the_draft_before_enhancement(self):
+        code,_,err,calls=self.invoke(['batches','plan','--kind','native_long_video','--machine','local',
+                                      '--seconds','20','--target-segments','3','--enhance'])
+        self.assertEqual(0,code,err)
+        self.assertEqual(3,calls.call_args_list[0].args[-1]['target_segments'])
+        self.assertEqual('batches.enhance',calls.call_args.args[2])
+
     def invoke(self,argv,effects=None):
         out,err=io.StringIO(),io.StringIO()
         with patch.object(sys,'argv',['tela-hub',*argv]),contextlib.redirect_stdout(out),contextlib.redirect_stderr(err),patch.object(cli,'call',side_effect=effects,return_value={'id':'batch','status':'draft'}) as calling:
             code=cli.main()
         return code,out.getvalue(),err.getvalue(),calling
+
+    def test_motion_pipeline_defers_render_and_preserves_parent(self):
+        argv=['batches','plan','--kind','motion','--machine','local','--image','person.png','--video','ref.mp4',
+              '--performer','actor on left','--align-pose','--pose-method','outline','--pose-hint','raised hand',
+              '--enhance','--enhance-machine','vlm','--route','identity','--brief','red coat','--enqueue']
+        draft=dict(id='original',status='draft',jobs=[dict(id='a',revision=1),dict(id='b',revision=3)])
+        code,out,err,calls=self.invoke(argv,[draft,dict(id='pose')])
+        self.assertEqual((0,''),(code,err))
+        self.assertEqual(2,calls.call_count)
+        self.assertEqual('actor on left',calls.call_args_list[0].args[-1]['performer'])
+        self.assertEqual(('batches.align_pose',dict(id='original',revisions={'a':1,'b':3},method='outline',
+            hint='raised hand',enhance=True,machine='vlm',route='identity',brief='red coat',auto_enqueue=True)),calls.call_args.args[2:])
+        result=json.loads(out)
+        self.assertEqual('original',result['id'])
+        self.assertEqual('pose',result['preparation']['batch_id'])
+        code,_,err,calls=self.invoke(argv,[draft,RuntimeError('No detector')])
+        self.assertEqual((1,'original','align_pose',2),(code,json.loads(err)['batch_id'],json.loads(err)['phase'],calls.call_count))
+
+    def test_every_prompt_kind_can_enhance_without_rendering(self):
+        from tela_hub.catalog import catalog
+        for kind,task in catalog()['tasks'].items():
+            if not task['story_routes']:continue
+            with self.subTest(kind=kind):
+                code,out,err,calls=self.invoke(['batches','plan','--kind',kind,'--machine','local','--enhance'])
+                self.assertEqual(0,code,err)
+                self.assertEqual(('batches.enhance',dict(id='batch',auto_apply=True,auto_enqueue=False)),calls.call_args.args[2:])
+
+    def test_preparation_preflight_and_pose_text_only(self):
+        for kind,flags in [('swap',['--align-pose']),('lip',['--pose-priority']),('motion',['--pose-method','h3']),
+                           ('image',['--route','identity']),('image',['--enhance','--route','speech']),('upscale',['--enhance'])]:
+            code,_,err,calls=self.invoke(['batches','plan','--kind',kind,'--machine','local',*flags,'--enqueue'])
+            self.assertEqual(1,code,err)
+            calls.assert_not_called()
+        code,_,err,calls=self.invoke(['batches','plan','--kind','motion','--machine','local','--no-pose-priority','--enhance','--enqueue'])
+        self.assertEqual(0,code,err)
+        self.assertFalse(calls.call_args_list[0].args[-1]['pose_priority'])
+        self.assertTrue(calls.call_args.args[-1]['auto_enqueue'])
 
     def test_flags_plan_without_ids_or_json_file(self):
         code,out,err,calling=self.invoke(['batches','plan','--kind','lip','--machine','gb10','--image','person.png','--audio','speech.wav','--prompt','Speak naturally.'])
@@ -218,6 +271,20 @@ class DirectCliTests(unittest.TestCase):
         self.assertEqual(0,code);self.assertEqual('queued',json.loads(out)['status']);self.assertEqual(('batches.enqueue',{'id':'created'}),calling.call_args.args[2:])
         code,out,err,calling=self.invoke(argv,[{'id':'created','status':'draft'},RuntimeError('Connection lost')])
         self.assertEqual((1,''),(code,out));self.assertEqual('created',json.loads(err)['batch_id']);self.assertEqual(2,calling.call_count)
+
+    def test_json_plan_preparation_uses_service_operations(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path=Path(temp)/'request.json'
+            request=dict(machine='local',kind='motion',align_pose=True,pose_method='h3',enhance=True,brief='rain')
+            path.write_text(json.dumps(request),encoding='utf-8')
+            code,out,err,calls=self.invoke(['batches','plan','--file',str(path)],[dict(id='draft',jobs=[dict(id='j',revision=1)]),dict(id='p')])
+            self.assertEqual(0,code,err)
+            self.assertEqual(dict(machine='local',kind='motion'),calls.call_args_list[0].args[-1])
+            self.assertEqual(('batches.align_pose',dict(id='draft',revisions={'j':1},method='h3',brief='rain',enhance=True,auto_enqueue=False)),calls.call_args.args[2:])
+            path.write_text(json.dumps(dict(request,align_pose='false')),encoding='utf-8')
+            code,_,_,calls=self.invoke(['batches','plan','--file',str(path)])
+            self.assertEqual(1,code)
+            calls.assert_not_called()
 
     def test_generic_call_resolves_json_file_paths(self):
         with tempfile.TemporaryDirectory() as temp:

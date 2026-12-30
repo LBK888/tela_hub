@@ -1,5 +1,62 @@
 'use strict';
 
+function packVoiceTask(){
+ return ['reference_video','talking_video','multi_reference','native_long_video'].includes(vm.kind);
+}
+function pickHead(a,which){
+ return which==='image'&&['facefix','facefix_pro','talking_video'].includes(vm.kind)
+  ? a.info?.pack?.members.findIndex(m=>m.role==='headshot')??-1 : -1;
+}
+function pickThumb(a,which){
+ const index=pickHead(a,which);
+ return index<0?thumb(a):`<img loading="lazy" src="/media/member/${a.id}/${index}" alt="${esc(a.name)}">`;
+}
+function packSummary(a,which){
+ const pack=a.info?.pack;
+ if(!pack)return '';
+ const main=pickHead(a,which)>=0?tr('大頭照','Headshot'):pack.members.some(m=>m.role==='turnaround')?tr('七視圖','Turnaround'):tr('主圖','Main image');
+ const voice=packVoiceTask()&&pack.members.some(m=>m.role==='voice');
+ return `<small>${cats[a.category]} · ${main}${voice?tr(' · 附聲音',' · Voice available'):''}</small>`;
+}
+function packButtons(a){
+ return `<small>${a.info.pack.members.length} ${tr('份材料','files')}</small><div class="actions">
+ <button data-action="asset-preview" data-id="${a.id}">${tr('查看整包','View pack')}</button>
+ <button data-action="pack-copy" data-id="${a.id}">${tr('複製整包','Duplicate pack')}</button>
+ <button data-action="asset-rename" data-id="${a.id}">${tr('修改名稱','Rename')}</button>
+ <button data-action="asset-edit" data-id="${a.id}">${tr('編輯描述','Edit description')}</button></div>`;
+}
+function packMembers(a){
+ return `<div class="pack-members">${a.info.pack.members.map((m,i)=>{
+  const url='/media/member/'+a.id+'/'+i,name=esc(m.name);
+  if(m.role==='voice')return `<div>${name}<audio controls preload="none" src="${url}"></audio></div>`;
+  if(m.role==='document')return `<a href="${url}" download="${name}">${name} ↓</a>`;
+  return `<a href="${url}" target="_blank" rel="noopener"><img src="${url}" alt="">${name}</a>`;
+ }).join('')}</div>`;
+}
+function uploadPack(files,category){
+ if(!files.length)return;
+ const label=files.find(f=>f.type.startsWith('image/'))||files[0];
+ const name=label.name.replace(/\.[^.]+$/,'');
+ showDialog(cats[category],`<label>${tr('素材包名稱','Pack name')}<input id="pack-name" maxlength="180" value="${esc(name)}"></label>
+ <ul>${files.map(f=>`<li>${esc(f.name)}</li>`).join('')}</ul>
+ <button class="primary" id="pack-save">${tr('建立素材包','Create pack')}</button>`);
+ const save=$('#pack-save');
+ save.onclick=()=>busy(save,async()=>{
+  const name=$('#pack-name').value.trim();
+  if(!name)throw Error(tr('請填入素材包名稱','Enter a pack name'));
+  const body=new Blob([JSON.stringify(files.map(({name,size})=>({name,size})))+'\n',...files]);
+  vm.uploading=true;
+  try{
+   const r=await fetch('/api/pack?'+new URLSearchParams({category,name}),{method:'POST',headers:{'X-Hub-Token':vm.token},body});
+   const d=await r.json();
+   if(!r.ok)throw Error(d.error);
+   if(save.isConnected)$('#dialog').close();
+   await loadAssets();await refresh();
+   if(vm.page==='assets'){renderAssets();$('#drop-status').textContent=d.result.name;}
+  }finally{vm.uploading=false;}
+ });
+}
+
 function pictureToken(index){
  if(vm.kind!=='ideogram_edit')return '<Picture '+index+'>';
  const ordinal=['first','second','third','fourth','fifth','sixth','seventh','eighth','ninth','tenth','eleventh','twelfth','thirteenth','fourteenth','fifteenth','sixteenth'];
@@ -11,6 +68,13 @@ function imageEditTools(kind){
  return `<div class="field template-picker"><label for="image-edit-template">${tr('多圖編輯模板','Multi-image edit template')}</label><select id="image-edit-template">${d.prompt_templates.map(t=>opt(t.id,I18N.language==='en'?t.label_en:t.label)).join('')}</select><button data-action="image-edit-template">${tr('套用模板','Apply template')}</button></div><div class="template-help"><p class="help">${kind==='ideogram_edit'?tr('依序插入英文圖片名稱，描述每張圖的用途。','Insert references in order and describe each role.'):tr('主要圖 = <Picture 1>；次要圖依勾選順序編號。點標籤可插入游標位置，請明確指定各圖片的用途及要保留的部分。','Primary = <Picture 1>; secondary images follow selection order. Insert tags at the cursor and specify what each reference supplies and what to preserve.').replaceAll('<','&lt;')}</p><div id="picture-tokens" class="actions"></div><a target="_blank" rel="noreferrer" href="${esc(d.prompt_guide)}">${kind==='ideogram_edit'?'Ideogram 4.6 dev ↗':tr('H3 官方提示詞指南','Official H3 prompting guide')}</a></div>`;
 }
 Object.assign(actions,{
+ 'pack-copy':async b=>{
+  const a=assetById(b.dataset.id);
+  const name=window.prompt(tr('副本名稱','Copy name'),a.name+tr(' 副本',' copy'));
+  if(!name?.trim())return;
+  await api('assets.copy',{id:a.id,revision:a.revision,name:name.trim()});
+  await loadAssets();await refresh();renderAssets();
+ },
  'insert-picture':b=>{const p=$('#native-prompt');p.focus();p.setRangeText(pictureToken(Number(b.dataset.index)),p.selectionStart,p.selectionEnd,'end');},
  'image-edit-template':()=>{const t=taskCatalog[vm.kind].prompt_templates.find(t=>t.id===$('#image-edit-template').value);$('#native-prompt').value=t.prompt;},
  'asset-preview':b=>openAssetViewer(b.dataset.id,b),
@@ -30,7 +94,31 @@ async function playHover(video){
  try{await video.play();if(hoveredPreview!==video||$('#dialog').open)video.pause();video.removeAttribute('title');}
  catch{video.title=tr('點擊縮圖啟用有聲播放','Click the thumbnail to enable playback with sound');}
 }
-document.addEventListener('pointerover',e=>{if(e.target.matches('video.rollover')&&e.pointerType==='mouse')playHover(e.target);});
+// Keep large libraries cheap to open and switch. Only a hovered thumbnail needs a player.
+document.addEventListener('pointerover',e=>{
+ if(e.pointerType!=='mouse')return;
+ const target=e.target;
+ if(target.matches('video.rollover')){
+  if(hoveredPreview!==target)playHover(target);
+  return;
+ }
+ if(!target.matches('img[data-preview-video]')||$('#dialog').open)return;
+ const video=document.createElement('video');
+ video.className=target.className;
+ video.setAttribute('aria-label',target.alt);
+ video.playsInline=video.loop=true;
+ video.poster=target.src;
+ video.src=target.dataset.previewVideo;
+ video.addEventListener('pointerleave',()=>{
+  video.pause();
+  if(hoveredPreview===video)hoveredPreview=null;
+  video.replaceWith(target);
+  video.removeAttribute('src');
+  video.load();
+ },{once:true});
+ target.replaceWith(video);
+ playHover(video);
+});
 document.addEventListener('pointerout',e=>{if(e.target.matches('video.rollover')){e.target.pause();if(hoveredPreview===e.target)hoveredPreview=null;}});
 document.addEventListener('visibilitychange',()=>{if(document.hidden)$$('video.rollover').forEach(v=>v.pause());});
 document.addEventListener('click',e=>{
@@ -57,6 +145,10 @@ async function openAssetViewer(id,button){
  viewer={scope:'asset',ids:ids.includes(id)?ids:[id],id};
  await renderViewer();
 }
+function resultTaskButtons(id,status){
+ const regenerate=`<button data-action="regenerate" data-id="${esc(id)}" ${status==='succeeded'?'':'disabled'}>${tr('重新生成','Regenerate')}</button>`;
+ return `<div class="result-tasks">${regenerate}${btn('gallery-compose',tr('下一步任務','Next task'),id)}${btn('gallery-settings',tr('重開原任務','Reopen task'),id)}</div>`;
+}
 async function openResultViewer(id){
  const ids=(vm.galleryView||vm.gallery||[]).map(x=>x.id);
  viewer={scope:'result',ids:ids.includes(id)?ids:[id],id};
@@ -65,11 +157,11 @@ async function openResultViewer(id){
 function linkedMedia(title,items,results){
  if(!items.length)return '';
  return `<section class="related"><h3>${title} (${items.length})</h3><div>${items.map(x=>{
-  const url=results?mediaURL(x):'/media/asset/'+x.id;
+  const url=results?mediaURL(x):x.member_path||'/media/asset/'+x.id;
   const video=results?x.ext==='mp4':isVideo(x);
   const audio=results?x.ext==='wav':x.category==='ref_voice'||/\.(wav|mp3|ogg|flac|m4a)$/i.test(x.blob||x.name);
   const caption=esc(x.name)+(results?' · #'+(x.position+1):'');
-  const player=video?`<video controls playsinline preload="metadata" src="${url}#t=0.05"></video>`:audio?`<audio controls preload="none" src="${url}"></audio>`:x.category==='ref_mods'?'':`<a href="${url}" target="_blank" rel="noopener"><img loading="lazy" src="${url}" alt="${caption}"></a>`;
+  const player=video?`<video controls playsinline preload="metadata" src="${url}#t=0.05"></video>`:audio?`<audio controls preload="none" src="${url}"></audio>`:['ref_mods','ref_latents'].includes(x.category)?'':`<a href="${url}" target="_blank" rel="noopener"><img loading="lazy" src="${url}" alt="${caption}"></a>`;
   return `<figure>${player}<figcaption><a href="${results?'#batch/'+x.batch:url}" ${results?'data-focus="'+x.id+'"':'target="_blank" rel="noopener"'}>${caption}</a></figcaption></figure>`;
  }).join('')}</div></section>`;
 }
@@ -81,7 +173,13 @@ async function renderViewer(){
   const [a,links]=await Promise.all([assetById(id)||api('assets.get',{id}),api('assets.usage',{id})]);
   if(pending!==viewerLoad||!viewer)return;
   const url='/media/asset/'+id;
-  const media=a.category==='ref_voice'?`<audio controls src="${url}"></audio>`:a.category==='ref_mods'?`<a download href="${url}">RefMod</a>`:isVideo(a)?`<video class="viewer-media" controls playsinline src="${url}"></video>`:`<img class="viewer-media" src="${url}" alt="${esc(a.name)}">`;
+  if(a.info?.pack){
+   showViewer(a.name,packMembers(a)+`<div class="toolbar"><a class="button" download="${esc(a.name)}.zip" href="/media/pack/${id}">${tr('下載整包','Download ZIP')}</a>
+    ${btn('asset-edit',tr('編輯描述','Edit description'),id)}</div><p class="proposal-text">${esc(a.description)}</p>`
+    +linkedMedia(tr('相關生成結果','Related results'),links,true));
+   return;
+  }
+  const media=a.category==='ref_voice'?`<audio controls src="${url}"></audio>`:['ref_mods','ref_latents'].includes(a.category)?`<a download href="${url}">${a.category==='ref_mods'?'RefMod':'Latent'}</a>`:isVideo(a)?`<video class="viewer-media" controls playsinline src="${url}"></video>`:`<img class="viewer-media" src="${url}" alt="${esc(a.name)}">`;
   showViewer(a.name,media+`<div class="toolbar"><a class="button" download href="${url}">${tr('下載','Download')}</a>${['ref_pics','ref_char'].includes(a.category)?btn('asset-edit',tr('編輯描述','Edit description'),id):''}</div><p class="proposal-text">${esc(a.description)}</p><p class="proposal-text">${esc(a.scene)}</p>`+linkedMedia(tr('相關生成結果','Related results'),links,true));
  }else{
   const job=await api('jobs.get',{id});
@@ -89,7 +187,7 @@ async function renderViewer(){
   const c=job.config,x=(vm.gallery||[]).find(x=>x.id===id)||{id,ext:c.output_ext||'mp4',name:id,status:job.status},url=mediaURL(x);
   const media=x.ext==='png'?`<img class="viewer-media" src="${url}" alt="${esc(x.name)}">`:x.ext==='mp4'?`<video class="viewer-media" controls playsinline src="${url}"></video>`:`<audio controls src="${url}"></audio>`;
   const inputs=[...new Map([...(c.images||[]),c.source,...Object.values(c.asset_map||{})].filter(a=>a?.id).map(a=>[a.id,a])).values()];
-  showViewer(x.name,media+`<div class="toolbar"><a class="button" download href="${url}">${tr('下載','Download')}</a>${job.status==='succeeded'?btn('result-import',tr('加入素材庫','Add to library'),id)+(c.kind==='upscale'?'':btn('regenerate',tr('重新生成草稿','Regenerate draft'),id)):''}${btn('gallery-compose',tr('建立任務','Create task'),id)}</div><details open><summary>Prompt</summary><p class="proposal-text">${esc(c.prompt)}</p></details><details><summary>${tr('參數','Settings')}</summary><pre class="proposal-text">${esc(JSON.stringify({seed:c.seed,size:c.final_size,frames:c.frames,options:c.options,inputs:(c.images||[]).map(a=>a.name),source:c.source?.name},null,2))}</pre></details>`+linkedMedia(tr('來源素材','Source assets'),inputs,false));
+  showViewer(x.name,media+`<div class="toolbar"><a class="button" download href="${url}">${tr('下載','Download')}</a>${btn('result-import',tr('加入素材庫','Add to library'),id)}${resultTaskButtons(id,job.status)}</div><details open><summary>Prompt</summary><p class="proposal-text">${esc(c.prompt)}</p></details><details><summary>${tr('參數','Settings')}</summary><pre class="proposal-text">${esc(JSON.stringify({seed:c.seed,size:c.final_size,frames:c.frames,options:c.options,inputs:(c.images||[]).map(a=>a.name),source:c.source?.name},null,2))}</pre></details>`+linkedMedia(tr('來源素材','Source assets'),inputs,false));
  }
 }
 async function moveViewer(delta){
@@ -109,6 +207,12 @@ async function deleteViewerItem(){
    const a=await api('assets.get',{id});await api('assets.delete',{id,revision:a.revision});
    for(const key of ['assetSet','imageSet','secondarySet','sourceSet','voiceSet','firstSet','lastSet','canvasSet','maskSet'])vm[key].delete(id);
    vm.assets=vm.assets.filter(a=>a.id!==id);
+   if(vm.page==='compose'){
+    vm.carried=vm.carried?.filter(item=>item.id!==id);
+    for(const files of taskFiles.values())files.delete(id);
+    for(const input of $$('[data-pick]'))if(input.value===id)input.closest('.pick').remove();
+    updateCanvasControls();updateVoiceControls();updatePairCount();
+   }
    if(vm.page==='assets'){const q=$('#asset-search').value;renderAssets();$('#asset-search').value=q;filterAssets();}
   }else{
    const result=await api('gallery.recycle',{ids:[id]});

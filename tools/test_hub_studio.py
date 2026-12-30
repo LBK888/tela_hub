@@ -25,10 +25,12 @@ class StudioTests(unittest.TestCase):
         self.a,self.z=self.b['jobs']
         self.args=dict(id=self.b['id'],revisions={j['id']:j['revision'] for j in self.b['jobs']})
 
-    def test_worker_root_only_update(self):
+    @patch('tela_hub.service.check_machine')
+    def test_worker_root_only_update(self,check):
         before=self.h.machine('local')
         args=dict(id='local',comfy_root=str(self.h.data/'ComfyUI'),expected=before['comfy_root'])
         self.assertEqual(self.call('machines.set_comfy_root',args)['comfy_root'],args['comfy_root'])
+        check.assert_called_once_with(self.h,'local',automatic=True)
         after=self.h.machine('local')
         self.assertEqual(after['env'],before['env'])
         self.assertEqual(after['preset'],before['preset'])
@@ -169,7 +171,7 @@ class StudioTests(unittest.TestCase):
         with self.assertRaises(ValueError):self.call('stories.save',x)
 
     def sequence(self):
-        a=dict(machine='local',images=[self.f.image],name='pair',auto=True)
+        a=dict(machine='local',images=[self.f.image],name='pair',auto=True,continuous=False)
         selected=[]
         for name in ['a','b']:
             selected.append(dict(name=name,positive=name,id=stories.save(self.h,dict(name=name,positive=name))['id'],seconds=5))
@@ -213,6 +215,48 @@ class StudioTests(unittest.TestCase):
             s=bridge.storyboard(dict(project='demo'),[],None)[0]
         self.assertEqual(8,s['seconds'])
         self.assertIn('<d>[Chinese] 你好</d>',s['positive'])
+
+    def test_continuous_vap_cuts_and_window_variants(self):
+        project=dict(id='demo',blueprint=dict(continuity_bible=dict(global_visual_rules=['blue coat']),
+                     sound_bible=dict(ambience='wind')),segments=[
+            dict(id=str(i),prompt=prompt,duration_seconds=5,continuity_from_previous=link)
+            for i,(prompt,link) in enumerate([('Set down the key.',False),('Look at the key.',True),('A train.',False)])])
+        with patch.object(bridge,'api',return_value=project),patch.object(story_flow.threading.Thread,'start',lambda t:t.run()):
+            self.call('stories.start',dict(machine='local',project='demo',continuous=True,latent_chain=False,auto=True))
+        run=story_flow.runs(self.h)[0]
+        self.assertEqual('enhancing',run['phase'],run)
+        batch=self.h.batch(run['batch'])
+        self.assertEqual('native_long_video',batch['kind'])
+        first,cut=[j['config'] for j in batch['jobs']]
+        self.assertEqual('Set down the key.\n||\nLook at the key.',first['prompt'])
+        self.assertEqual('pin',first['options']['window_blend'])
+        self.assertEqual(2*first['options']['window_frames']-39,first['frames'])
+        self.assertEqual('',first['story_ref']['following'])
+        self.assertEqual('',cut['story_ref']['previous'])
+        self.assertIn('blue coat',cut['story_ref']['canon']['global_visual_rules'])
+        self.assertEqual(3,len(run['stories']))
+        with self.assertRaisesRegex(ValueError,'Keep all'):
+            self.h.job_edit(run['targets'][0],1,'Dropped a prompt')
+        worker=self.h.claim('local')
+        self.assertEqual(2,len(worker['config']['items'][0]['windows']))
+        self.h.update_job(worker['id'],'succeeded',dict(suggestions=[
+            dict(id=run['targets'][0],prompts=['first improved\n||\nsecond improved']),
+            dict(id=run['targets'][1],prompts=['train improved'])]))
+        self.h.claim('local')
+        story_flow.step(self.h)
+        self.assertEqual('queued',self.h.batch(run['batch'])['status'])
+        self.assertEqual(6,stories.search(self.h,{})['total'])
+
+    def test_vap_cut_isolates_independent_prompts(self):
+        parts=[dict(id=str(i),prompt=prompt,duration_seconds=5,continuity_from_previous=False)
+               for i,prompt in enumerate(['At sea','At home'])]
+        with patch.object(bridge,'api',return_value=dict(id='demo',segments=parts)),patch.object(story_flow.threading.Thread,'start',lambda t:t.run()):
+            self.call('stories.start',dict(machine='local',project='demo'))
+        run=story_flow.runs(self.h)[0]
+        self.assertEqual('review',run['phase'],run)
+        for j in self.h.batch(run['batch'])['jobs']:
+            self.assertEqual('',j['config']['story_ref']['previous'])
+            self.assertEqual('',j['config']['story_ref']['following'])
 
     def test_cross_platform_workflow_preserves_models(self):
         graph={'1':dict(class_type='LoRA',inputs={'lora_name':r'minimax\light.safetensors'})}

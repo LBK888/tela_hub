@@ -23,6 +23,23 @@ import uuid
 TERMINAL = {'succeeded', 'failed', 'cancelled'}
 
 
+def gpu_capacity():
+    """Stable capacity of the render device, independent of other jobs at check time."""
+    try:
+        row=subprocess.check_output(['nvidia-smi','--id=0','--query-gpu=name,memory.total',
+                                     '--format=csv,noheader,nounits'],timeout=5,text=True).strip()
+        name,mb=row.rsplit(',',1)
+        if mb.strip().isdigit() and int(mb)>0:
+            return dict(gpu_total_mib=int(mb))
+        # GB10 uses unified memory and NVML reports N/A for framebuffer capacity.
+        if 'GB10' in name:
+            total=re.search(r'(?m)^MemTotal:\s+(\d+) kB',Path('/proc/meminfo').read_text())
+            if total:return dict(unified_total_mib=int(total[1])//1024)
+    except (OSError,ValueError,subprocess.SubprocessError):
+        pass
+    return {}
+
+
 def retry_share(operation, *args):
     # A status poll or antivirus can briefly open the destination without FILE_SHARE_DELETE.
     for delay in (.02, .04, .08, .16, .32, .5, .75, 1, None):
@@ -240,6 +257,7 @@ class ProcessTree:
 
 
 def progress(folder):
+    if (folder/'latent-progress.json').exists():return read(folder/'latent-progress.json',{})
     if (folder / 'face-progress.json').exists():
         return read(folder / 'face-progress.json', {})
     if (folder / 'enhance-progress.json').exists():
@@ -360,9 +378,13 @@ def segment_command(config, base, folder, scripts):
                '--chunk-seconds', str(config['chunk_seconds']),
                '--context-seconds', str(config['context_seconds']), '--seed', str(config['seed']),
                '--prompt', str(prompt)]
+    if config.get('motion_tail'):
+        command+=['--motion-tail']
     checkpoint=(machine.get('model_policy') or {}).get('checkpoint')
     if checkpoint:
         command+=['--checkpoint',checkpoint]
+    if machine.get('model_policy') or machine.get('fixed_video_vae'):
+        command+=['--video-vae','minimax_h3_video_vae_int8_convrot.safetensors']
     if config.get('final_size') and config['final_size'] != config['size']:
         command += ['--final-size', config['final_size']]
     if (folder / 'output.work/state.json').exists():
@@ -371,6 +393,13 @@ def segment_command(config, base, folder, scripts):
     if config.get('spectral'):command+=['--spectral',config['spectral']]
     if 'vram_budget' in config:command += ['--vram-budget',config['vram_budget']]
     return command
+
+
+def gb10_load_abort(config, folder, code):
+    if config['kind']!='enhance_prompt' or code!=-6 or (folder/'suggestions.json').exists():
+        return False
+    report=read(folder/'enhance-progress.json',{})
+    return report.get('stage')=='gb10_loading' and report.get('done')==0
 
 
 def worker(base, job):
@@ -421,6 +450,10 @@ def worker(base, job):
             (folder/'prompt.txt').write_text(config.get('prompt',''),encoding='utf-8')
             output=folder/('output.'+config['output_ext'])
             committed=read(folder/'native-state.json',{})
+            retained=folder/'output.safetensors'
+            if config.get('options',{}).get('keep_latent') and committed.get('sha256') and (
+                    not retained.is_file() or digest(retained)!=committed.get('latent_sha256')):
+                raise ValueError('Committed latent is missing or changed. Recover the original before retrying.')
             if committed.get('sha256') and output.exists() and digest(output)==committed['sha256']:
                 command=[machine['python'],'-c','print("Reusing committed native artifact")']
                 native_pending=None
@@ -454,7 +487,7 @@ def worker(base, job):
             if not config.get('cpu') and machine.get('wait_for_gpu', True):
                 wait_gpu_idle(folder, state)
             command = [machine['vlm_python'], str(scripts / 'vlm_prompts.py'), mode,
-                       '--root', str(stage), '--comfy-root', machine['comfy_root']]
+                       '--root', str(stage), '--job-config', str(folder/'config.json')]
             if config.get('cpu'):
                 command += ['--cpu']
         else:
@@ -472,20 +505,33 @@ def worker(base, job):
         # race while mirroring the native log into the durable aggregate.
         with open(folder / 'runner.log', 'ab', buffering=0) as stream:
             run_start=time.monotonic();state['execution_started']=time.time()
-            child = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=stream, stderr=stream,
-                                     env=env, start_new_session=os.name != 'nt')
-            tree.attach(child)
-            state.update(status='running', child_pid=child.pid, child_pid_stamp=process_stamp(child.pid))
-            while child.poll() is None:
-                if (folder / 'cancel').exists() and not config.get('comfy'):
-                    tree.stop(child)
-                    child.wait()
-                    raise InterruptedError('Cancelled by user')
-                mirror_native(folder, log, state.setdefault('native_cursors', {}))
-                state.update(updated=time.time(), progress=progress(folder))
-                state['elapsed_seconds']=elapsed_before+time.monotonic()-run_start
-                atomic(folder / 'status.json', state)
-                time.sleep(2)
+            for attempt in range(2):
+                if attempt:
+                    stream.write(b'GB10 aborted during CUDA/model load (SIGABRT). Retrying once with a smaller context.\n')
+                    for _ in range(15):
+                        if (folder/'cancel').exists():
+                            raise InterruptedError('Cancelled before GB10 retry')
+                        time.sleep(1)
+                    env['TELA_HUB_GB10_RETRY']='1'
+                    wait_gpu_idle(folder,state)
+                child = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=stream, stderr=stream,
+                                         env=env, start_new_session=os.name != 'nt')
+                tree.attach(child)
+                state.update(status='running', child_pid=child.pid, child_pid_stamp=process_stamp(child.pid))
+                while child.poll() is None:
+                    if (folder / 'cancel').exists() and not config.get('comfy'):
+                        tree.stop(child)
+                        child.wait()
+                        raise InterruptedError('Cancelled by user')
+                    mirror_native(folder, log, state.setdefault('native_cursors', {}))
+                    state.update(updated=time.time(), progress=progress(folder))
+                    state['elapsed_seconds']=elapsed_before+time.monotonic()-run_start
+                    atomic(folder / 'status.json', state)
+                    time.sleep(2)
+                if not gb10_load_abort(config,folder,child.returncode):
+                    break
+                if attempt:
+                    raise RuntimeError('GB10 CUDA/model loading aborted twice. Check unified memory and runner.log')
             if config.get('comfy') and (folder/'cancel').exists():
                 raise InterruptedError('Cancelled without interrupting other ComfyUI users')
             if child.returncode:
@@ -524,7 +570,7 @@ def worker(base, job):
             if len(results) != len(config['images']):
                 raise RuntimeError('Incomplete VLM prompt receipt')
             atomic(folder / 'prompts.json', results)
-        elif config['kind'] in ('motion', 'swap') or (config.get('adapter')=='native' and config.get('source') and config['output_ext']=='mp4'):
+        elif config['kind'] in ('motion', 'swap') or (config.get('adapter')=='native' and config.get('source') and not config['source']['blob'].lower().endswith('.safetensors') and config['output_ext']=='mp4'):
             state.update(status='comparing', updated=time.time())
             atomic(folder / 'status.json', state)
             comparison(base / 'blobs' / config['source']['blob'], folder / 'output.mp4',
@@ -563,6 +609,9 @@ def committed_files(folder, status):
         path=folder/name
         if name not in files and receipt.get('sha256') and path.is_file() and digest(path)==receipt['sha256']:
             files[name]={'bytes':path.stat().st_size,'sha256':receipt['sha256']}
+        latent=folder/'output.safetensors'
+        if 'latent_sha256' in receipt and 'output.safetensors' not in files and latent.is_file() and digest(latent)==receipt['latent_sha256']:
+            files['output.safetensors']={'bytes':latent.stat().st_size,'sha256':receipt['latent_sha256']}
     elif config.get('kind') in ('motion','swap','lip'):
         rendered=read(folder/'output.work/state.json',{})
         path=folder/'output.mp4'
@@ -597,6 +646,10 @@ def legacy_elapsed(status):
 
 def rpc(base, request):
     action = request['action']
+    if action=='profile_models':
+        if __package__:from .model_store import profile_models
+        else:from model_store import profile_models
+        return profile_models(request['machine'])
     if action=='lora_models':
         if __package__:from .model_store import lora_models
         else:from model_store import lora_models
@@ -630,26 +683,18 @@ def rpc(base, request):
         commands = {'tela': [machine['tela'], '--version'], 'ffmpeg': ['ffmpeg', '-version'],
                     'ffprobe': ['ffprobe', '-version'], 'python': [machine['python'], '--version']}
         enabled=machine.get('vlm_enabled',True)
+        muse_files = {}
         if enabled:
-            from vlm_prompts import MODEL_NAME,MMPROJ_NAME
-            root=machine.get('comfy_root')
-            for name,size,key in [(MODEL_NAME,22802423936,'vlm_model'),(MMPROJ_NAME,931145888,'vlm_mmproj')]:
-                path=Path(root or '')/'models/LLM/Qwen3.8'/name
-                try:
-                    ok=bool(root and path.is_file() and path.stat().st_size==size)
-                    if ok:
-                        with path.open('rb') as stream:ok=stream.read(4)==b'GGUF'
-                except OSError:
-                    ok=False
-                checks[key]={'ok':ok,'detail':str(path) if root else 'Set the ComfyUI root'}
+            if __package__:from .motion_muse import profile
+            else:from motion_muse import profile
+            try:
+                muse_files = profile(machine)
+                for key, entry in muse_files.items():
+                    checks['vlm_' + ('mmproj' if key=='projector' else key)] = dict(ok=True,detail=entry['path'])
+            except (ValueError,OSError) as exc:
+                checks['vlm_model']=dict(ok=False,detail=str(exc))
             commands['vlm_python']=[machine.get('vlm_python') or machine['python'],'-c',
-                'import inspect,llama_cpp,psutil; from PIL import Image,ImageOps; '
-                'from llama_cpp.llama_chat_format import Qwen35ChatHandler; '
-                'assert {"reasoning_budget","reasoning_start_in_prompt"} <= set(inspect.signature(llama_cpp.Llama.create_chat_completion).parameters), "Qwen thinking budget support required"; '
-                'from pathlib import Path; llama_cpp.llama_backend_init(); '
-                'from llama_cpp import llama; loader=getattr(llama,"ggml_backend_load_all_from_path",None); '
-                'loader and loader(str(Path(llama_cpp.__file__).parent/"lib").encode()); '
-                'assert llama_cpp.llama_supports_gpu_offload(), "CUDA offload support required"; print(llama_cpp.__version__)']
+                'import psutil; from PIL import Image,ImageOps; print("Muse-Glimmer-1.5")']
         for name, command in commands.items():
             try:
                 result = subprocess.run(command, capture_output=True, timeout=25, text=True,
@@ -665,10 +710,11 @@ def rpc(base, request):
                                           '--format=csv,noheader'], timeout=10, text=True).strip()
         except (OSError, subprocess.SubprocessError):
             gpu = 'unavailable'
+        ready = bool(muse_files and machine.get('vlm_python')) and all(checks[k]['ok'] for k in ('vlm_python','ffmpeg','ffprobe'))
         return {'ok': all(checks[k]['ok'] for k in ('tela','python','ffmpeg','ffprobe','preset')),
-                'vlm_ready': enabled and all(checks[k]['ok'] for k in ('vlm_python','vlm_model','vlm_mmproj','ffmpeg','ffprobe')),
+                'muse_ready':ready, 'vlm_ready':ready, 'magic_ready':ready, 'muse_files':muse_files,
                 'checks': checks,
-                'host': socket.gethostname(), 'gpu': gpu, 'agent': 1}
+                'host': socket.gethostname(), 'gpu': gpu, 'agent': 1, **gpu_capacity()}
     if action == 'have':
         result = {}
         for name in request['blobs']:

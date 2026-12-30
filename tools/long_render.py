@@ -13,6 +13,7 @@ import hashlib
 import json
 import math
 import os
+import re
 from pathlib import Path
 import shutil
 import signal
@@ -72,13 +73,22 @@ def native_frames(frames: int) -> int:
     return 5 + 17 * max(0, (frames - 5 + 16) // 17)
 
 
-def plan(total: int, core: int, context: int) -> list[Segment]:
+def plan(total: int, core: int, context: int, *, motion_tail=False) -> list[Segment]:
     if total < 1 or core < 1 or context < 0:
         raise ValueError('Frame counts must be positive; context must be nonnegative.')
     result = []
     for index, start in enumerate(range(0, total, core)):
         count = min(core, total - start)
         read_start = max(0, start - context)
+        if motion_tail and index and context:
+            # Locked video-only anchors must be 5+17k frames. Only change
+            # the discarded lead-in, never a kept frame or the audio clock.
+            limit = min(context, core)
+            if limit >= 5:
+                lead = min(5+17*((limit-5+8)//17), 5+17*((core-5)//17))
+                read_start = start - lead
+            else:
+                read_start = start - limit
         required_end = min(total, start + count + context)
         frames = native_frames(required_end - read_start)
         result.append(Segment(index, start, count, read_start, frames,
@@ -86,6 +96,60 @@ def plan(total: int, core: int, context: int) -> list[Segment]:
     assert sum(s.core_count for s in result) == total
     assert all(s.keep_start + s.core_count <= s.render_frames for s in result)
     return result
+
+
+def motion_samples(total, chunk):
+    """Core boundaries in the same 24 fps clock as plan(). Share the seam."""
+    points = [0]
+    for s in plan(total, max(1, round(Fraction(str(chunk)) * FPS)), 0):
+        points.extend((s.core_start + s.core_count // 2, min(total - 1, s.core_start + s.core_count)))
+    return points
+
+
+MOTION_LINE = re.compile(r'^\[Motion (\d+) @(\d+)-(\d+)\] (.+)$', re.M)
+
+
+def motion_text(prompt, schedule, segment, tail=None):
+    cues = MOTION_LINE.findall(prompt)
+    if cues:
+        ranges = [(int(i), int(a), int(b)) for i, a, b, _ in cues]
+        if ranges != [(s.index+1, s.core_start, s.core_start+s.core_count) for s in schedule]:
+            raise ValueError('Motion guide or chunk duration changed. Clear the [Motion ...] lines or enhance again.')
+        cue = cues[segment.index][3]
+        local = (f'Within this continuous take, from {segment.keep_start/FPS:.3f}s to '
+                 f'{(segment.keep_start+segment.core_count)/FPS:.3f}s of this guide: {cue} '
+                 'Follow the guide in the margins. Do not repeat the action.')
+        prompt = MOTION_LINE.sub(lambda m: local if int(m[1]) == segment.index+1 else '', prompt)
+        prompt = re.sub(r'\n{2,}', '\n', prompt)
+    if tail is not None:
+        rule = ('<Picture 2>: same performer, continuity reference for the opening only. '
+                f'Carry the pose, position and framing through the join at {segment.keep_start/FPS:.3f}s. '
+                'Continue the movement in <Video 1> without returning to the still pose. '
+                'Only <Picture 1> defines identity, outfit, style and environment.')
+        prompt = prompt.replace('\nsummary:', '\n'+rule+'\nsummary:', 1) if '\nsummary:' in prompt else prompt+'\n'+rule
+    return prompt
+
+
+def sharpness(pixels, size=160):
+    # Laplacian energy in the inner frame, excluding borders and letterboxing.
+    lo = size // 6
+    return sum((4*pixels[k]-pixels[k-1]-pixels[k+1]-pixels[k-size]-pixels[k+size])**2
+               for y in range(lo,size-lo) for k in range(y*size+lo, y*size+size-lo))
+
+
+def pick_tail(core, count, folder, ffmpeg):
+    start = max(0, count-5)
+    common = [ffmpeg,'-nostdin','-v','error','-i',str(core),'-an']
+    raw = subprocess.run(common+['-vf',f'trim=start_frame={start},scale=160:160,format=gray',
+                                 '-f','rawvideo','-'], capture_output=True, check=True).stdout
+    n = 160*160
+    if len(raw) != (count-start)*n:
+        raise RuntimeError('Incomplete motion tail in '+str(core))
+    scores = [sharpness(raw[i:i+n]) for i in range(0,len(raw),n)]
+    best = max(range(len(scores)), key=lambda i: (scores[i],i))
+    path = folder/'motion-tail.png'
+    run(common+['-vf', f'trim=start_frame={start+best}', '-frames:v','1',str(path)],folder/'tail.log')
+    return path, dict(frame=start+best, scores=scores, source=str(core))
 
 
 def probe(path: Path, ffprobe: str) -> dict:
@@ -102,7 +166,7 @@ def fingerprint(path: Path) -> dict:
     return {'path': str(path), 'size': path.stat().st_size, 'sha256': digest.hexdigest()}
 
 
-def model_stamps(preset: Path, override: str | None) -> list[dict]:
+def model_stamps(preset: Path, override: str | None, video_vae: str | None = None) -> list[dict]:
     """Record resolved weight metadata without hashing tens of GB per restart."""
     primary = Path(os.environ.get('TELA_MODELS', Path.home() / '.tela/models'))
     fallback = os.environ.get('COMFYUI_MODELS', str(Path.home() / 'ComfyUI/models'))
@@ -127,6 +191,9 @@ def model_stamps(preset: Path, override: str | None) -> list[dict]:
             entries.append((key.strip(), value.strip()))
     if override:
         entries = [(key, value) for key, value in entries if key != 'checkpoint'] + [('checkpoint', override)]
+    if video_vae:
+        entries = [(k,v) for k,v in entries if k not in ('video-vae','video-vae-decode')]
+        entries.extend((k,video_vae) for k in ('video-vae','video-vae-decode'))
     stamps = []
     for key, value in entries:
         if '.safetensors' not in value:
@@ -324,10 +391,12 @@ def main() -> None:
     parser.add_argument('--seed', type=int, default=42, help='Same seed for every segment, recorded in the manifest.')
     parser.add_argument('--prompt', type=Path, help='Reference-preserving instructions; avoid repeating a whole dialogue script per chunk.')
     parser.add_argument('--checkpoint', help='Optional explicit checkpoint override, e.g. a derived INT4 model.')
+    parser.add_argument('--video-vae', help='Override both video codecs with the Tela INT8 VAE.')
     parser.add_argument('--lora',action='append',default=[])
     parser.add_argument('--spectral',choices=['on','speed'])
     parser.add_argument('--vram-budget', help='Optional native budget, e.g. 8gb or 24gb.')
     parser.add_argument('--guide-size', default='0.28mp')
+    parser.add_argument('--motion-tail', action='store_true', help='Use a sharp previous core frame as a second motion reference.')
     parser.add_argument('--work-dir', type=Path)
     parser.add_argument('--resume', action='store_true')
     parser.add_argument('--dry-run', action='store_true', help='Print the exact frame plan without rendering or writing a job.')
@@ -352,6 +421,8 @@ def main() -> None:
         final_size = (fw, fh)
     if args.mode == 'motion' and not args.prompt:
         parser.error('Motion mode requires an explicit --prompt.')
+    if args.motion_tail and args.mode != 'motion':
+        parser.error('--motion-tail requires motion mode')
     if args.chunk_seconds <= 0 or args.context_seconds < 0 or (args.stop_after is not None and args.stop_after < 1):
         parser.error('Invalid chunk/context/stop-after value.')
     if args.seed < 0:
@@ -370,7 +441,8 @@ def main() -> None:
         parser.error(f'Input has no {stream_type} stream.')
     duration = Fraction(str(selected.get('duration', info['format'].get('duration', '0'))))
     total = math.ceil(duration * FPS)
-    schedule = plan(total, max(1, round(args.chunk_seconds * FPS)), round(args.context_seconds * FPS))
+    schedule = plan(total, max(1, round(args.chunk_seconds * FPS)), round(args.context_seconds * FPS),
+                    motion_tail=args.motion_tail)
     for segment in schedule:
         print(json.dumps(dict(asdict(segment), render_seconds=segment.render_frames / FPS)), flush=True)
     if args.dry_run:
@@ -389,6 +461,7 @@ def main() -> None:
                 'checkpoint': args.checkpoint, 'vram_budget': args.vram_budget, 'guide_size': args.guide_size}
     if args.lora:identity['lora']=args.lora
     if args.spectral:identity['spectral']=args.spectral
+    if args.motion_tail:identity['motion_tail']=True
     # Preserve identities of existing schema 2 jobs when optional features are unused.
     if final_size:
         identity['final_size'] = list(final_size)
@@ -396,7 +469,7 @@ def main() -> None:
         identity['ref_size'] = args.ref_size
     # Model contents are not hashed; never imply that a matching preset detects
     # an in-place checkpoint replacement. Record this limitation in the job.
-    identity['models'] = model_stamps(preset, args.checkpoint)
+    identity['models'] = model_stamps(preset, args.checkpoint, args.video_vae)
     identity['model_identity_policy'] = 'Weight path/size/mtime recorded; keep checkpoint contents unchanged when resuming.'
     identity['ffmpeg_version'] = subprocess.run([ffmpeg, '-version'], capture_output=True, text=True, check=True).stdout.splitlines()[0]
     state_path = work / 'state.json'
@@ -472,9 +545,28 @@ def main() -> None:
             attempt.mkdir()
             guide, voice = extract(segment, attempt, video, audio, ffmpeg)
             render = attempt / 'render.mp4'
+            tail = None
+            if args.motion_tail and segment.index:
+                tail, selection = pick_tail(cores[-1],schedule[segment.index-1].core_count,attempt,ffmpeg)
+            if args.mode == 'motion':
+                prompt_path = attempt/'prompt.txt'
+                prompt_path.write_text(motion_text(prompt,schedule,segment,tail), encoding='utf-8')
             command = [tela, 'render', '--preset', str(preset), '--ref', str(reference) + ':' + args.ref_size,
                        '--size', args.size, '--frames', str(segment.render_frames), '--seed', str(args.seed),
                        '--window-frames', '0', '--prompt', '@' + str(prompt_path), '-o', str(render)]
+            if tail:
+                command += ['--ref', str(tail) + ':match']
+                if segment.keep_start >= 5:
+                    # Supply exactly the pixels at the current guide's timestamps.
+                    # Keep the original recording separate even if the source has audio.
+                    lead = segment.keep_start
+                    anchor = attempt/'motion-anchor.mp4'
+                    offset = schedule[segment.index-1].core_count - lead
+                    run([ffmpeg,'-nostdin','-v','error','-i',str(cores[-1]),'-an','-vf',
+                         f'trim=start_frame={offset},setpts=PTS-STARTPTS',
+                         '-c:v','libx264','-crf','12',str(anchor)],attempt/'anchor.log')
+                    command += ['--extend', str(anchor)+f':{lead}:no-audio']
+                    selection['anchor_frames'] = lead
             if guide:
                 command += ['--ref', str(guide) + ':' + args.guide_size]
             if voice and args.mode == 'lip':
@@ -482,6 +574,9 @@ def main() -> None:
             command += ['--audio', str(voice) if voice else 'none']
             if args.checkpoint:
                 command += ['--checkpoint', args.checkpoint]
+            if args.video_vae:
+                command += ['--video-vae', args.video_vae, '--video-vae-decode', args.video_vae,
+                            '--quant', 'vae-video-enc=int8', '--quant', 'vae-video-dec=int8']
             for lora in args.lora:command+=['--lora',lora]
             if args.spectral:command+=['--spectral',args.spectral]
             if args.vram_budget:
@@ -502,6 +597,8 @@ def main() -> None:
             state['segments'][key] = {'range': asdict(segment), 'command': command,
                                       'wall_seconds': time.monotonic() - start, 'log': str(log),
                                       'core': str(core), 'fingerprint': fingerprint(core)}
+            if tail:
+                state['segments'][key]['motion_tail'] = selection
             state['status'] = 'partial'
             atomic_json(state_path, state)
             cores.append(core)

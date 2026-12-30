@@ -9,7 +9,7 @@ import threading
 import time
 
 from .core import Hub, END
-from .transport import Transport
+from .transport import Transport, check_machine
 from .artifacts import NAMES, result_path, verified
 
 
@@ -148,6 +148,10 @@ class Dispatcher:
                 if cleanup:
                     try:snapshot['pruned_releases']=transport.rpc(cleanup)
                     except Exception:logging.exception('Engine updated, but could not prune old installations')
+            if config['kind'] in ('install_tela','update_tela','install_models'):
+                # Probe the newly activated config, not the maintenance job's frozen one.
+                health=check_machine(self.hub,config['machine']['id'],automatic=True)
+                snapshot['machine_check']={k:(health or {}).get(k,False) for k in ('ok','vlm_ready')}
         if status in END and snapshot.get('prompts'):
             # A committed receipt prevents reapplying a successful VLM result
             # after a crash between applying descriptions and job completion.

@@ -87,6 +87,7 @@ ROUTES = {
     'facefix': ('repair','identity','speech'),
     'inpaint': ('repair','identity','contact'),
     'image': ('moment','layout','still'),
+    'character_designer': ('identity','still','repair'),
     'image_edit': ('identity','repair','still'),
 }
 
@@ -94,8 +95,10 @@ ROUTES = {
 def choices(kind):
     if kind not in ROUTES:
         return []
-    return [dict(id=key, label='故事-'+SKILLS[key][0], label_en='Story · '+SKILLS[key][1])
-            for key in ('auto', *ROUTES[kind])]
+    magic = [dict(id='magic',label='Ideogram 4.6 · Magic Prompt（Muse JSON）',label_en='Ideogram 4.6 · Magic Prompt (Muse JSON)')] if kind in ('ideogram','ideogram_edit') else []
+    muse = [dict(id='muse',label='故事-分段動作（相容選項）',label_en='Motion cues (legacy alias)')] if kind=='motion' else []
+    return magic + [dict(id=key, label='故事-'+SKILLS[key][0], label_en='Story · '+SKILLS[key][1])
+            for key in ('auto', *ROUTES[kind])] + muse
 
 
 def resolve(kind, key, prompt, seconds, locked):

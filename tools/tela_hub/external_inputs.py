@@ -8,6 +8,7 @@ from .catalog import TASKS
 from batch_render import IMAGES, VIDEOS, AUDIOS
 
 FILE_FIELDS = {
+    'latents':'Ordered H3 .safetensors paths for latent_decode or one for extend',
     'images':'Image path or ordered list; ref_char for swap/character_prompt, otherwise ref_pics',
     'secondary_images':'Ordered extra references for image_edit, character_designer or ideogram_edit',
     'control_image':'One ControlNet guide image, mutually exclusive with a source video',
@@ -69,7 +70,10 @@ def import_files(hub, request):
     for name,value in files.items():
         paths=path_list(value,name)
         if not paths:continue
-        if name=='secondary_images':
+        if name=='latents':
+            if kind not in ('extend','latent_decode'):raise ValueError('Latents require Extend or Latent Decode')
+            destination=('sources',None);category='ref_latents'
+        elif name=='secondary_images':
             if 'secondary' not in roles:raise ValueError('Use image_edit, character_designer or ideogram_edit for secondary references')
             destination=('secondary_images',None);category='ref_pics'
         elif name=='control_image':
@@ -114,7 +118,7 @@ def import_files(hub, request):
             path=path.resolve(strict=True)
             if not path.is_file():raise ValueError('Not a regular input file: '+str(path))
             selected=category or ('ref_vids' if path.suffix.lower() in VIDEOS else 'ref_pics')
-            extensions={'ref_pics':IMAGES,'ref_char':IMAGES,'ref_vids':VIDEOS,'ref_voice':AUDIOS,'ref_masks':IMAGES|VIDEOS}[selected]
+            extensions={'ref_latents':{'.safetensors'},'ref_pics':IMAGES,'ref_char':IMAGES,'ref_vids':VIDEOS,'ref_voice':AUDIOS,'ref_masks':IMAGES|VIDEOS}[selected]
             if path.suffix.lower() not in extensions:raise ValueError('Unsupported file type for '+name+': '+str(path))
             with path.open('rb') as stream:stream.read(1)
             planned.append((destination,selected,path))

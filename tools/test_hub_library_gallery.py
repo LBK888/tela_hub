@@ -9,7 +9,7 @@ from tela_hub.service import Service
 class LibraryGalleryTests(unittest.TestCase):
  def setUp(self):
   self.f=fixtures.HubTests();self.f.setUp();self.addCleanup(self.f.doCleanups);self.h=self.f.h
- def test_usage_counts_only_available_results_and_deduplicates_inputs(self):
+ def test_usage_survives_cleanup_but_links_require_available_outputs(self):
   from tela_hub.artifacts import result_path
   service=Service(self.h)
   a=self.f.image
@@ -22,17 +22,19 @@ class LibraryGalleryTests(unittest.TestCase):
   self.assertEqual(0,count(a))
   remote={'files':{'output.mp4':{'bytes':3}}}
   self.h.update_job(j,'succeeded',remote)
-  self.assertEqual(0,count(a))
+  self.assertEqual(1,count(a))
+  self.assertEqual([],service.call('assets.usage',dict(id=a)))
   path.write_bytes(b'abc')
   self.assertEqual([1,1,1],[count(k) for k in (a,self.f.voice,self.f.source)])
   self.assertEqual([j],[r['id'] for r in service.call('assets.usage',dict(id=a))])
   self.h.update_job(j,'succeeded',dict(remote,recycled=remote['files']))
   path.unlink()
-  self.assertEqual(0,count(a))
+  self.assertEqual(1,count(a))
+  self.assertEqual([],service.call('assets.usage',dict(id=a)))
   path.write_bytes(b'abc')
   self.assertEqual(1,count(a))
   with self.h.db(True) as db:db.execute("UPDATE batches SET deleted=1 WHERE id=?",(b['id'],))
-  self.assertEqual(0,count(a))
+  self.assertEqual(1,count(a))
   self.assertEqual([],service.call('assets.usage',dict(id=a)))
  def test_comfy_shutdown_is_scoped_to_our_prompt(self):
   from tela_hub import comfy_job

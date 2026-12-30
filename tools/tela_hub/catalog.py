@@ -8,8 +8,11 @@ TASKS = {
  'motion':task('Motion control（用影片動作驅動圖片中的主角）',1,adapter='segments'),
  'swap':task('Character Swap（替換影片人物，保留原背景與動作）',1,adapter='segments'),
  'lip':task('Lip Sync（人物圖配長音訊，分段生成說話影片）',5,adapter='segments'),
- 'multi_reference':task('Multi-Reference（融合多部影片、角色圖與聲音）',2,help='圖片、影片、聲音至少選一種；所選素材共同生成同一部影片，各類依勾選順序編號。',defaults={'audio':'generate'}),
- 'native_long_video':task('Long Video（原生重疊視窗生成長影片）',3,defaults={'window_frames':141,'window_overlap':39,'window_blend':'average','window_rope':'local'}),
+ 'multi_reference':task('Multi-Reference（多素材合成單段影片）',2,help='至少選一份圖片、影片或聲音。每則提示詞獨立生成一部單段影片，共用所有參考素材。若要逐段續接，請選 Long Video。',defaults={'audio':'generate'}),
+ 'latent_decode':task('Latent Decode（合併與解碼）',3,minimum='0.6.1',defaults={'decode_format':'mp4','decode_overlap':'auto'},
+    help='按選取順序合併 H3 Latent。自動比對失敗時請指定重疊幀數。'),
+ 'native_long_video':task('Long Video（多段續接成一部影片）',3,defaults={'latent_chain':True,'window_blend':'auto','window_rope':'local'},
+    help='可共用多份參考素材，逐段延續動作與場景。可用 [Chunk 1]、[Chunk 2] 分行指定各段，或建立草稿後用「提示詞強化」分配劇情。未分段時各段共用提示詞。'),
  'image':task('H3 Image（文字或參考圖生成高解析度靜圖）',4,'png',defaults={'image_vae':'auto'},profile='image',batch='per_image'),
  'character_designer':task('H3 Image · Character Designer（角色設定表）',4,'png',defaults={'image_vae':'auto'},profile='image'),
  'image_edit':task('H3 Image（多圖參考）',4,'png',defaults={'image_vae':'auto'},profile='image',help='主要圖片為 Picture 1，次要參考依勾選順序編號。所有圖片共同編輯，不做素材配對批次；可用不同 seed 生成多張候選圖。'),
@@ -19,8 +22,8 @@ TASKS = {
     help='第一張為主圖，其餘依勾選順序編號。局部修改可開啟背景鎖定，全圖轉換或融合建議關閉。'),
  'controlnet':task('ControlNet（H3 結構控制影片）',0,minimum='0.5.25',defaults={'audio':'none'},
     help='提供已處理的深度圖、骨架或 Canny 邊緣圖／影片。可另選外觀參考圖。起訖比例代表控制生效的採樣區間。'),
- 'dub':task('Dub（保留影片重新配音）',0,minimum='0.5.25',defaults={'audio':'generate'},
-    help='沿用原片畫面、解析度和片長。描述要生成的音效或對白。'),
+ 'dub':task('Dub（保留影片重新配音）',0,minimum='0.5.25',defaults={'audio':'generate'},batch='per_video',
+    help='每部影片各自配音，沿用原片畫面、解析度和片長。描述要生成的音效或對白。'),
  'extend':task('Extend（影片續接）',0,minimum='0.5.25',defaults={'audio':'generate'},
     help='指定開頭沿用的來源影格數。輸出長度包含開頭片段。硬鎖定時，含聲音用 39、90、141…幀，僅畫面用 5、22、39…幀。'),
  'reference_video':task('I2V + Audio（把參考圖變成有聲影片）',4,defaults={'audio':'generate'},batch='image_voice'),
@@ -55,17 +58,18 @@ TASKS = {
 def role(categories, label, minimum=0, maximum=16):
     return dict(categories=categories.split(','), label=label, min=minimum, max=maximum)
 
-PICTURES = role('ref_pics,ref_char', '圖片參考（可選）')
+PICTURES = role('ref_pics,ref_char,ref_objects', '圖片參考（可選）')
 VIDEOS = role('ref_vids', '動作影片（可選）')
 VOICES = role('ref_voice', '聲音參考／指定音軌（可選）')
 FORMS = {
- 'motion':dict(fields=['resolution','seed','segments','performer','pose'],roles={'image':role('ref_pics','場景／人物圖（必選）',1),'source':role('ref_vids','動作影片（必選）',1)}),
- 'swap':dict(fields=['resolution','seed','segments','performer'],roles={'image':role('ref_char','角色圖（必選）',1),'source':role('ref_vids','動作影片（必選）',1)}),
+ 'motion':dict(fields=['resolution','seed','segments','pose'],roles={'image':role('ref_pics','場景／人物圖（必選）',1),'source':role('ref_vids','動作影片（必選）',1)}),
+ 'swap':dict(fields=['resolution','seed','segments','performer'],roles={'image':role('ref_char','角色包（必選）',1),'source':role('ref_vids','動作影片（必選）',1)}),
  'lip':dict(fields=['resolution','seed','segments'],roles={'image':role('ref_pics','人物圖（必選）',1),'source':role('ref_voice','說話音訊（必選）',1)}),
- 'character_prompt':dict(fields=['cpu'],roles={'image':role('ref_char','角色圖（必選）',1)}),
+ 'character_prompt':dict(fields=['cpu'],roles={'image':role('ref_char','角色包（必選）',1)}),
  'motion_prompt':dict(fields=['cpu'],roles={'image':role('ref_pics','場景／人物圖（必選）',1)}),
  'multi_reference':dict(roles={'image':PICTURES,'source':VIDEOS,'voice':VOICES}),
- 'native_long_video':dict(seconds=20,roles={'image':PICTURES,'source':VIDEOS,'voice':VOICES}),
+ 'latent_decode':dict(fields=['advanced','decode'],roles={'source':role('ref_latents','Latent 片段（按選取順序）',1,500)}),
+ 'native_long_video':dict(seconds=20,fields=['resolution','seed','duration','target_segments','audio','prompt','advanced'],roles={'image':PICTURES,'source':VIDEOS,'voice':VOICES}),
  'image':dict(fields=['resolution','seed','prompt','advanced'],roles={'image':role('ref_pics,ref_char','圖片參考（每張各自生成，可不選）',0,10000)}),
  'character_designer':dict(fields=['seed','designer','image_count','advanced'],roles={
      'image':role('ref_pics,ref_char','圖片參考（主要）',1,1),'secondary':role('ref_pics,ref_char','部位參考（最多 3 張）',0,3)}),
@@ -73,8 +77,8 @@ FORMS = {
  'ideogram':dict(fields=['resolution','seed','prompt','advanced','image_count'],roles={}),
  'ideogram_edit':dict(fields=['resolution','seed','prompt','advanced','image_count','snapback'],roles={'image':role('ref_pics,ref_char','圖片參考（主要）',1,1),'secondary':role('ref_pics,ref_char','次要參考（可多選）',0,15)}),
  'controlnet':dict(fields=['resolution','seed','duration','audio','prompt','advanced','controlnet'],roles={'source':role('ref_pics,ref_char,ref_vids','結構控制圖／影片（必選）',1,1),'image':PICTURES}),
- 'dub':dict(fields=['seed','prompt','advanced'],roles={'source':role('ref_vids','配音影片（必選）',1,1)}),
- 'extend':dict(fields=['resolution','seed','duration','prompt','advanced','extend'],roles={'source':role('ref_vids','續接影片（必選）',1,1)}),
+ 'dub':dict(fields=['seed','prompt','advanced'],roles={'source':role('ref_vids','配音影片（必選，可多選）',1,10000)}),
+ 'extend':dict(fields=['resolution','seed','duration','prompt','advanced','extend'],roles={'source':role('ref_vids,ref_latents','續接影片或 Latent（必選）',1,1)}),
  'reference_video':dict(roles={'image':role('ref_pics,ref_char','參考圖片（必選）',1),'voice':VOICES}),
  'talking_video':dict(roles={'image':PICTURES,'voice':VOICES}),
  'pi_video':dict(fields=['resolution','seed','duration','audio','prompt','advanced','keyframes'],roles={'voice':VOICES}),
@@ -97,6 +101,10 @@ FORMS = {
 for kind,mode in (('facefix','face_video'),('upscale','per_file'),('inpaint','per_canvas')):
     TASKS[kind]['batch']=mode
 for kind, form in FORMS.items():
+    for slot in ('image','secondary'):
+        categories=form.get('roles',{}).get(slot,{}).get('categories',[])
+        if categories and kind in ('image','image_edit','ideogram_edit','reference_video','refmod_build','upscale','viggle_edit') and 'ref_objects' not in categories:
+            categories.append('ref_objects')
     TASKS[kind]['form'] = dict(fields=['resolution','seed','duration','audio','prompt','advanced'],seconds=5)
     TASKS[kind]['form'].update(form)
 TASKS['refmod_build']['help']='圖片、影片或聲音至少選一項，烘焙為可重用的 RefMod；合計最多256個素材。'
@@ -117,7 +125,7 @@ for kind in ('reference_video','talking_video'):TASKS[kind]['audio_required']=Tr
 BASE='{{character}}\n{{scene}}\n'
 TEMPLATES={
  'multi_reference':BASE+'Combine the selected references into one coherent scene. Preserve subject identities and make movement natural. Use only the intended reference actions and sounds; do not invent dialogue.',
- 'native_long_video':BASE+'A continuous shot with natural, gradual movement. Maintain the same identity, clothing, setting and lighting throughout. Avoid cuts, sudden pose changes and repeated motion loops. Natural ambience; no invented dialogue.',
+ 'native_long_video':BASE+'One continuous take. Preserve facial features, clothing, landmarks, light direction and camera axis. Carry each movement forward from its current position and velocity. Keep objects where they were placed. Each action and contact sound happens once. Maintain continuous ambience without invented dialogue.',
  'image':BASE+'Create one detailed still image with consistent anatomy, deliberate composition and natural lighting. Preserve the reference identity and visual style.',
  'reference_video':BASE+'Animate the reference with subtle, coherent subject and camera movement. Preserve identity, clothing and setting. Generate natural ambience and synchronized action sounds. No invented dialogue or music.',
  'talking_video':BASE+'A medium close-up of one person facing the camera. Natural expressions and small gestures. Speak only the supplied lines, once each, with synchronized lips during each phrase. Relax between phrases. Quiet room tone.',
@@ -177,6 +185,13 @@ def supports_vram(kind):
 
 LORA_TASKS=frozenset(['motion','swap','lip','image','image_edit','character_designer','ideogram','ideogram_edit','multi_reference','reference_video','talking_video','controlnet','dub','extend','flow_sampler','keyframe_video','native_long_video','reference_cache','storyboard','inpaint','facefix','facefix_pro','refmod_render'])
 
+LATENT_FIELDS={
+ 'native_long_video':('latent_chain','prefix_noise_aug','keep_latent','initial_latent_id','latent_lengths'),
+ 'extend':('anchor_side','prefix_noise_aug','keep_latent'),
+ 'latent_decode':('decode_format','decode_overlap','decode_overlaps'),
+ **{k:('latent_upscaler','spark_warmup','keep_latent') for k in ('image','image_edit','multi_reference','reference_video','talking_video')},
+}
+
 def catalog():
     # Labels are bilingual for API/agent discovery; prompts and IDs remain opaque.
     from copy import deepcopy
@@ -184,11 +199,16 @@ def catalog():
     from pathlib import Path
     english=json.loads(Path(__file__).with_name('static').joinpath('i18n-en.json').read_text(encoding='utf-8'))
     from .story_skills import choices
+    from .model_catalog import latent_choices
     tasks=deepcopy(TASKS)
     from .designer import choices as designer_choices
     tasks['character_designer']['designer']=designer_choices()
     for kind,task in tasks.items():
         task['lora_modes']=(['fold'] if kind.startswith('ideogram') else ['fold','branch']) if kind in LORA_TASKS else []
+        if kind in ('native_long_video','extend','latent_decode','image','image_edit','multi_reference','reference_video','talking_video'):
+            task['latent_options']={'minimum':'0.6.1','fields':list(LATENT_FIELDS[kind])}
+            if 'latent_upscaler' in LATENT_FIELDS[kind]:
+                task['latent_options']['upscalers']=latent_choices(kind)
         if kind=='motion':task['pose_methods']=['ideogram','outline','controlnet','h3']
         if kind=='upscale':task['upscalers']=['relayvsr','seedvr2','seedvr2-7b']
         if 'spectral' in task.get('form',{}).get('fields',[]):task['spectral_modes']=['off','on','speed']

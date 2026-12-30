@@ -13,6 +13,44 @@ from long_render import assemble, extract, model_stamps, native_frames, plan, pr
 
 
 class TimelineTests(unittest.TestCase):
+    def test_motion_clock_and_prompt_scope(self):
+        from long_render import motion_samples, motion_text
+        self.assertEqual(motion_samples(144,3),[0,36,72,108,143])
+        self.assertEqual(motion_samples(148,3),[0,36,72,108,144,146,147])
+        a,b=schedule=plan(144,72,18,motion_tail=True)
+        self.assertEqual(b.keep_start,22)
+        self.assertEqual(b.render_start,50)
+        prompt='subject_definitions:\n<Picture 1>\nsummary:\nx\n[Motion 1 @0-72] raise\n[Motion 2 @72-144] turn\n'
+        first=motion_text(prompt,schedule,a)
+        second=motion_text(prompt,schedule,b,Path('tail.png'))
+        self.assertIn('raise',first)
+        self.assertNotIn('turn',first)
+        self.assertNotIn('<Picture 2>',first)
+        self.assertIn('<Picture 2>',second)
+        self.assertIn('turn',second)
+        self.assertNotIn('raise',second)
+        self.assertNotIn('[Motion',second)
+        with self.assertRaisesRegex(ValueError,'chunk duration'):
+            motion_text(prompt,plan(144,60,18),a)
+
+    def test_motion_anchor_never_changes_kept_timeline(self):
+        for core in (1,4,5,18,22,37,72,312):
+            for context in (0,1,4,5,13,18,36,60,120):
+                segments=plan(643,core,context,motion_tail=True)
+                self.assertEqual(sum(s.core_count for s in segments),643)
+                for s in segments[1:]:
+                    self.assertEqual(s.render_start+s.keep_start,s.core_start)
+                    self.assertLessEqual(s.keep_start,core)
+                    if s.keep_start>=5:
+                        self.assertEqual(s.keep_start%17,5)
+                    self.assertLessEqual(s.keep_start+s.core_count,s.render_frames)
+
+    def test_tail_sharpness(self):
+        from long_render import sharpness
+        sharp=bytes((255 if i%160>80 else 0) for i in range(160*160))
+        blur=bytes(min(255,max(0,(i%160-70)*12)) for i in range(160*160))
+        self.assertGreater(sharpness(sharp),sharpness(blur))
+
     def test_publication_never_replaces_an_existing_file(self):
         with tempfile.TemporaryDirectory() as directory:
             pending, output = Path(directory) / 'pending', Path(directory) / 'output'

@@ -2,6 +2,28 @@
 
 # CLI 與 AI agent 操作指南
 
+## Tela 0.6.1
+
+新建 Long Video 預設使用 Latent 逐段續接。故事庫匯入改用 `batches.plan` 的 `prompts` 與選填的 `prompt_seconds`，舊版 `stories.start` 保留相容性。Long Video 可用 `--no-latent-chain` 或 `options.latent_chain=false` 切回原生視窗。`stories.start` 使用 `continuous=true` 搭配 `latent_chain=false` 選原生視窗，使用 `continuous=false` 選每段獨立生成。已知低於 0.6.1 的工作機保留原預設。
+
+以下範例建立草稿，請沿用既有的全域 `--data` 和 `--port`。最後的 JSON 供 `tela-hub call stories.start --file story.json` 使用。請代換機器、素材及故事 ID。
+
+```powershell
+tela-hub batches plan --kind native_long_video --machine local --seconds 20 --target-segments 4 --latent-chain --keep-latent --prefix-noise-aug 0.1 --prompt-file story.txt
+tela-hub batches plan --kind extend --machine local --video clip.mp4 --anchor-side tail --anchor-frames 39 --keep-latent
+tela-hub batches plan --kind extend --machine local --latent prev.safetensors --anchor-audio --anchor-frames 39 --keep-latent
+tela-hub batches plan --kind latent_decode --machine local --latent a.safetensors --latent b.safetensors --decode-overlap 39 --decode-format mp4
+tela-hub batches plan --kind image --machine local --prompt-file image.txt --megapixels 1.2 --latent-upscaler "model.safetensors:6+2:x2" --spark-warmup 0.15
+```
+
+兩階段放大的 `--megapixels` 限制最終成品像素。`:x2` 會把第一階段的寬、高約減半，再放大到目標尺寸。自訂 `:size=寬x高` 也受此上限限制。
+
+```json
+{"machine":"local","ids":["STORY_A","STORY_B"],"continuous":true,"latent_chain":true,"keep_latent":true,"prefix_noise_aug":0.1,"auto":false}
+```
+
+API 路徑使用 `files.latents`，已有素材使用 `sources` 和 `ref_latents`。若需指定每個接點，請重複 `--join-overlap` 或傳入 `options.decode_overlaps`，長度須為片段數減一。以 `--decode-format safetensors` 只合併。長影片用 `--initial-latent-id`，Story 用 `initial_latent_id`。自行選取故事時，可透過 `cut_before` 列出需另起新場景的故事 ID。結果另存時，使用 `jobs.import_result` 指定 `artifact: "output.safetensors"` 與 `category: "ref_latents"`。詳見[操作指南](USER_GUIDE.zh-TW.md)。
+
 AI agent 的操作指引請見 [SKILL.md（英文）](SKILL.md)。另可參考
 [功能對照](FEATURES.zh-TW.md)與[維護說明](MAINTENANCE.zh-TW.md)。
 
@@ -62,7 +84,25 @@ Hub 會自動傳送已選素材。
 | 模型檢查／安裝 | `models check --machine ID [--model MODEL_ID ...]`，再執行 `maintenance enqueue PREVIEW_ID` |
 | Windows 登入啟動 | `autostart enable`、`disable`、`status` |
 
-素材分類為 `ref_char`、`ref_pics`、`ref_vids`、`ref_voice`、`ref_masks`、`ref_mods`。
+### 角色包、物件包與單張圖片
+
+`ref_char` 是角色包，`ref_objects` 是物件包。場景與單張人物照仍歸在 `ref_pics`。其他分類有 `ref_vids`、`ref_voice`、`ref_masks` 和 `ref_mods`。
+
+每包至少要有一張圖片。可一次指定多個檔案，也能指定一個只放該包材料的資料夾。匯入不會走訪子資料夾。照片、聲音及文件可同時匯入，原檔名需互不重複。建議使用 `headshot.png`、`turnaround.png`、`voice.wav`、`profile.txt`、`line.txt`。簡介會作為初始描述，台詞只供查閱。
+
+~~~powershell
+tela-hub assets import "D:\cast\小林" --category ref_char --name 小林
+tela-hub assets pack car.jpg side.jpg note.txt --category ref_objects --name 紅車
+tela-hub assets read PACK_ID --output 小林.zip
+tela-hub assets copy PACK_ID --revision 1 --name 小林副本
+tela-hub batches plan --machine local --kind reference_video --image-id PACK_ID
+~~~
+
+`assets.pack` 接受 `category`、`name` 和絕對路徑陣列 `paths`。用 `assets.read` 取得 `info.pack.members` 清單與整包下載網址 `media_path`。複製、改名、刪除與批次移除均用包 ID 和最新 revision。複製後新包有獨立 ID，底層共用不可變檔案。刪除整包只會移出素材庫，已建立的工作和副本仍可使用。
+
+FaceFix / Pro 優先用大頭照。I2V + Audio、Multi-Reference 和 Long Video 優先用七視圖，Talking Head 優先用大頭照。若未提供指定視圖，會用包的主圖。生成音訊且沒有另選音檔時，這四種有聲任務會帶入包內第一個聲音作為音色參考。可用 `--no-pack-voice` 或 JSON 的 `pack_voice: false` 關閉。多角色批次會逐一配對，不會交叉套用其他角色的聲音。
+
+
 列表維持 JSON 陣列格式，可加入以下篩選條件：
 
 ```powershell
@@ -112,6 +152,8 @@ tela-hub jobs results JOB_ID
 工作只在派送前可編輯；已派送工作重試時，會保留固定設定、引擎與 helper bundle。
 `jobs get` 提供 `remote.progress` 與 `elapsed_seconds`，執行耗時不含排程等待。
 舊紀錄的估計值以 `elapsed_estimated` 標示。
+
+Motion Control 的新任務預設啟用分段續接。可用 `--no-motion-tail` 關閉，JSON 欄位為 `motion_tail`。搭配 `--enhance --chunk-seconds 13 --overlap-seconds 1.5` 逐段分析，總重疊由接縫兩側平分。所有強化和素材庫描述均使用 Muse-Glimmer-1.5。以 `--enhance-machine local` 或 `--enhance-machine gb10` 指定強化機器。舊的 Motion 參數 `--route muse` 仍可用。模型只在需要新分析時載入。更換來源或分段長度後請重新強化。
 
 ## 其他批次配方
 
@@ -378,6 +420,41 @@ CLI 旗標路徑以目前目錄解析。JSON 檔的 `files` 相對路徑以該 J
 但不會建立批次或派送工作。匯入不覆寫既有人工描述，固定工作使用受管理副本，SSH 派送也上傳這些副本。
 AI agent 可讀取 `capabilities.external_files` 取得這份契約。
 
+## 一次規劃、起始姿勢一致與提示詞強化
+
+```powershell
+tela-hub batches plan --kind motion --machine local --image person.png --video guide.mp4 --align-pose --pose-method ideogram --enhance --enqueue
+tela-hub batches plan --kind image --machine local --prompt "霧中的港口" --enhance --brief-file style.txt
+tela-hub batches plan --file plan.json --enhance --enhance-machine local --route auto
+```
+
+- `--align-pose` 只適用於 Motion Control。先生成一張對齊影片起始姿勢的圖片，方法可選 `ideogram`（預設）、`outline`、`controlnet`、`h3`，可加 `--pose-hint`。預設的 `--pose-priority` 僅加入文字指示，`--no-pose-priority` 可關閉。用 `--performer` 指定內建提示詞中的表演者。
+- 所有 `catalog.tasks[KIND].story_routes` 非空的任務支援 `--enhance`，可搭配 `--route`、`--brief` 或 `--brief-file`。強化需要已設定的 VLM。Character Designer 只強化外觀補充，保留版面。放大、烘焙、素材辨識及維護沒有可強化的生成提示詞。
+- 前置工作會立即排隊。兩者併用時，對齊成功後才強化。加上 `--enqueue` 才會在全部成功套用且版本未變更時自動排入渲染。回傳的 `id` 是原草稿，`preparation.batch_id` 是第一組前置工作。用 `batches get 原草稿ID` 追蹤。失敗若有 `batch_id`，先查原草稿，避免重送。
+- `batches plan --file` 也接受頂層布林值 `align_pose`、`enhance`，以及 `pose_method`、`pose_hint`、`enhance_machine`、`route`、`brief`。自動渲染仍需命令列的 `--enqueue`。直接使用 HTTP 或 `call` 時，依序呼叫 `batches.plan` 和 `batches.align_pose`（可帶 `enhance: true`）或 `batches.enhance`。
+
+## Long Video 逐窗提示詞
+
+原生 `native_long_video` 可用 `tela-hub batches plan --kind native_long_video --machine local --seconds 20 --prompt-file story.txt --enhance`。把完整故事放進 `story.txt`，強化時會按各窗新增的時間分配動作與對白，再逐窗寫提示詞。可用 `<d>[Chinese]逐字台詞</d>` 鎖定原文。先查看草稿各項的 `window_plan`，其中 `frames` 是扣除重疊後的各段幀數，`shared: true` 表示仍在共用提示詞。加上 `--enqueue` 會在全批強化套用成功後排程。
+
+若只給一段且未強化就送出，所有視窗將重播同一份指示，適合固定場景。想精確安排劇情，也可直接編寫下列 10 秒的 `timeline.txt`。
+
+```text
+固定中景，穿藍外套的女子在木桌左側，窗光從右邊照進來。
+[Chunk 1]
+她用右手把鑰匙放在桌上，鬆開手指，鑰匙輕響一聲。
+[Chunk 2]
+鑰匙已在桌上。她收回右手，抬頭望向門口。
+```
+
+每窗都會帶入標題前的共用文字。從 1 連續編號，台詞與一次性聲音只寫在所屬段落。草稿會轉為 Tela 的 `||` 格式。手寫多段時依照劇本段數分配，若無法容納則保留原文並回報錯誤。
+
+在支援提示詞的工作流，`batches.plan` 可用 `prompts` 字串陣列取代 `prompt`，每則依序共用素材並展開為同一批草稿。原生 Long Video 可再傳 `prompt_seconds`，每則一個秒數，依序續接成一部影片。此時省略總秒數、幀數、目標段數與手動視窗大小。
+
+單篇故事可加 `--target-segments 5`（JSON 用 `target_segments`）要求約五段。留空時以每段約五秒為起點，按片長、解析度、參考素材與目標機器的顯存預算，選擇較平均的視窗與重疊。檢查 `jobs[].window_plan` 的 `count`、`frames`、`window_frames`、`window_overlap` 與 `adjusted`。強化採用實際時間與段數。顯存是估值，未取得機器容量時使用指定預算或 12 GiB。可用 `machines check ID` 重新偵測。
+
+手動設定 `options.window_frames` 或 `options.window_overlap` 會停用自動規劃，不可同時指定目標段數。原生 Long Video 預設使用 `window_blend: auto`。舊版 API `stories.start` 可用 `continuous: true` 讓同一幕使用固定重疊的 `pin` 模式。
+
 ## 草稿提示詞強化
 
 ```powershell
@@ -425,6 +502,9 @@ tela-hub batches plan --kind image_edit --machine local --image-id PRIMARY_ID --
 ~~~text
 tela-hub machines loras local
 tela-hub machines h3-models local
+tela-hub machines profile-models local
+tela-hub batches plan --machine local --kind ideogram --prompt "A red cup on a glass table" --enhance --route magic
+tela-hub batches plan --machine local --kind ideogram_edit --image base.png --secondary-image style.png --prompt "Restyle the first image using the second image" --enhance --route magic
 tela-hub models check --machine local
 tela-hub batches plan --machine local --kind ideogram_edit --image base.png --secondary-image style.png --image-count 2 --prompt-file edit.txt
 tela-hub batches plan --machine local --kind controlnet --control-image guide.png --image person.png --control-strength 0.8 --prompt-file motion.txt
@@ -459,4 +539,8 @@ tela-hub call batches.kyoto '{"machine":"local"}'
 
 ### 選配 VLM 派單
 
-新安裝預設停用。依[設定說明](MAINTENANCE.zh-TW.md#vlm)配置並啟用 `vlm_enabled`，每次變更設定後執行 `tela-hub machines check ID`。一般派單看 `ok`，強化與圖片描述另看 `vlm_ready`。若未就緒請使用手寫或組合提示詞，停用姿勢校正後自動強化及故事自動優化。可選擇其他已就緒機器執行強化。
+新安裝預設停用。依[設定說明](MAINTENANCE.zh-TW.md#vlm)配置並啟用 `vlm_enabled`，儲存設定、安裝或更新 Tela、安裝模型後會自動檢查。需要手動重試時執行 `tela-hub machines check ID`。一般派單看 `ok`，強化與圖片描述另看 `vlm_ready`。若未就緒請使用手寫或組合提示詞，停用姿勢校正後自動強化及故事自動優化。可選擇其他已就緒機器執行強化。
+
+### Ideogram 4.6 Magic Prompt
+
+使用 `--enhance --route magic` 產生結構化 JSON，僅支援 `ideogram`、`ideogram_edit`。執行 `machines check ID` 確認強化機器的 `magic_ready`。可用 `--enhance-machine ID` 指定其他機器。詳見[安裝與操作](STUDIO.zh-TW.md#ideogram-46-magic-prompt)。

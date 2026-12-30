@@ -64,6 +64,9 @@ def thumbnail(key):
 
 def cast(h,ids,voice):
     if not ids:return [],[]
+    from .agent import digest
+    from .packs import member
+    packs=[a for a in h.assets('ref_char') if member(a,'turnaround')]
     catalog={x['id']:x for x in api('characters')}
     images=[]
     voices=[]
@@ -76,7 +79,17 @@ def cast(h,ids,voice):
                 path=Path(tmp)/file
                 api('characters/'+key+'/files/'+file,file=path)
                 label=re.sub(r'[\\/:*?"<>|]','_',item['name'])[:100]
-                asset=h.asset_import(path,category,label+'_'+key[:6]+path.suffix,original='vap:'+key)
+                if category=='ref_char':
+                    blob=digest(path)+path.suffix
+                    match=next((a for a in packs if a['blob']==blob and
+                                label in (a['name'],a['name'].split('_',1)[-1])),None)
+                    if match:
+                        output.append(match['id'])
+                        continue
+                elif match and (member(match,'voice') or {}).get('blob')==digest(path)+path.suffix:
+                    output.append(match['id']+'~voice')
+                    continue
+                asset=h.asset_import(path,category,label+'_'+key[:6]+path.suffix,original='vap:'+key,task_only=True)
                 output.append(asset['id'])
     return images,voices
 
@@ -100,6 +113,15 @@ def storyboard(a,stories,checkpoint):
         raise ValueError('Review timing or stale segments in Vid Auto Prompt before importing')
     segments=project.get('segments',[])
     if not segments:raise ValueError('The project has no segments')
+    blueprint=project.get('blueprint') or {}
+    # Only send creative continuity fields to the VLM, never the project or file paths.
+    canon={}
+    for section,keys in [('continuity_bible',('global_visual_rules','characters','locations')),
+                         ('sound_bible',('ambience','music','continuity'))]:
+        values=blueprint.get(section) or {}
+        for k in keys:
+            if values.get(k):
+                canon[k]=json.dumps(values[k],ensure_ascii=False)[:800]
     parts=[]
     for s in segments:
         prompt=(s.get('prompt') or '').strip()
@@ -110,5 +132,6 @@ def storyboard(a,stories,checkpoint):
                 if words:lines.append('('+line['speaker_id'].strip('()')+') <d>['+line['language']+'] '+words+'</d>')
             prompt='\n'.join([s.get('title',''),s.get('summary',''),json.dumps(s.get('shots',[]),ensure_ascii=False),*lines])
         parts.append(dict(name=s.get('title') or s['id'],positive=prompt,source='VAP '+project['id'],
-                          seconds=s['duration_seconds'],negative=''))
+                          seconds=s['duration_seconds'],negative='',canon=canon,
+                          continuous=s.get('continuity_from_previous',True) is True))
     return parts

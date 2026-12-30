@@ -43,4 +43,22 @@
 .task-drop span{border:1px solid #555;border-radius:24px;font-size:13px;padding:7px 12px}
 .task-drop small{grid-column:1/-1;overflow-wrap:anywhere;margin:0}
 .task-drop small:empty{display:none}
+.task-previews:not(:empty){display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:10px;padding:10px;background:#202123;border:1px solid #56595c;border-radius:10px;max-height:380px;overflow:auto}
+.task-previews .pick img,.task-previews .pick video,.pack-members img{display:block;width:100%;height:130px;object-fit:contain;background:#101010;border-radius:7px}
+.pack-members{display:grid;grid-template-columns:repeat(auto-fit,minmax(155px,1fr));gap:12px;margin:16px 0}
+.pack-members a,.pack-members audio{display:block;max-width:100%;overflow-wrap:anywhere}
+.pack-members img{height:170px}
 .task-drop.dragging,.task-drop:hover{border-color:#eee;background:#212121}
+.copy-box{display:block;position:relative;min-width:0;width:100%}
+.copy-box>:is(textarea,input,pre,.proposal-text){padding-inline-end:54px}
+.copy-box>.proposal-text{min-height:42px}
+.copy-buffer{position:fixed;top:0;left:0;opacity:0;pointer-events:none}
+.copy-box>.copy-icon{position:absolute;right:16px;top:5px;display:grid;place-items:center;width:30px;height:30px;min-height:0;padding:0;border-radius:6px;background:#242424;border:1px solid #494949;color:#ddd}
+.copy-box>.copy-icon:hover{background:#383838;color:white}
+.copy-icon:not(.copied) svg>path,.copy-icon.copied g{display:none}
+.copy-icon.copied{color:#95e9bc}
+.window-plan details{margin-block:6px}
+.window-plan summary{font-variant-numeric:tabular-nums}
+.window-plan .proposal-text{max-height:260px;overflow:auto}
+
+.h3-choice,#m-profiles .field{min-width:0}.h3-choice select,#m-profiles select{width:100%;min-width:0;text-overflow:ellipsis}#m-profiles .form-grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,270px),1fr))}

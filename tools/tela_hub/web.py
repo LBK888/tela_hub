@@ -12,6 +12,7 @@ import re
 import socket
 import quiet_process as subprocess
 import threading
+import tempfile
 from urllib.parse import parse_qs, urlparse, unquote
 import uuid
 
@@ -27,11 +28,38 @@ STATIC_NAMES = {'/designer.js':'designer.js','/media.js':'media.js','/studio.js'
 THUMB_LOCK = threading.Semaphore(1)
 
 
+def open_media(path):
+    """Allow the Shell to move a result while a browser is buffering it."""
+    if os.name != 'nt':
+        return path.open('rb')
+    import ctypes as ct
+    from ctypes import wintypes as wt
+    import msvcrt
+
+    kernel = ct.WinDLL('kernel32', use_last_error=True)
+    create = kernel.CreateFileW
+    create.argtypes = (wt.LPCWSTR, wt.DWORD, wt.DWORD, wt.LPVOID, wt.DWORD, wt.DWORD, wt.HANDLE)
+    create.restype = wt.HANDLE
+    # GENERIC_READ, FILE_SHARE_READ | WRITE | DELETE, OPEN_EXISTING
+    handle = create(str(path), 0x80000000, 1 | 2 | 4, None, 3, 0, None)
+    if handle == wt.HANDLE(-1).value:
+        raise ct.WinError(ct.get_last_error())
+    try:
+        fd = msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY)
+    except OSError:
+        kernel.CloseHandle(wt.HANDLE(handle))
+        raise
+    return os.fdopen(fd, 'rb')
+
+
 class Server(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = os.name != 'nt'
 
     def __init__(self, *args, **kwargs):
+        # Load native planning and the frozen worker sources at the same
+        # revision, before an in-place update can add new imports.
+        from . import native_job, transport
         # Backend modules live until restart. Keep their HTML/JS/CSS together,
         # rather than serving newer frontend code against old API operations.
         self.static_files={name:(STATIC/name).read_bytes() for name in set(STATIC_NAMES.values())
@@ -98,7 +126,7 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         if self.command == 'HEAD':
             return
-        with (io.BytesIO(content) if content is not None else path.open('rb')) as stream:
+        with (io.BytesIO(content) if content is not None else open_media(path)) as stream:
             stream.seek(start)
             remain = end - start + 1
             while remain > 0:
@@ -125,6 +153,20 @@ class Handler(BaseHTTPRequestHandler):
                     with self.hub.db() as db:
                         status['pending']=db.execute("SELECT COUNT(*) FROM jobs WHERE status='cancelling'").fetchone()[0]
                 return self.json(200,status)
+            if len(parts)==3 and parts[:2]==['media','pack']:
+                from .packs import archive
+                item=self.hub.asset_read(parts[2])
+                if 'pack' not in item['info']:raise ValueError('Expected a pack')
+                with tempfile.TemporaryDirectory(dir=self.hub.data) as tmp:
+                    path=Path(tmp)/'pack.zip'
+                    archive(self.hub.data,item,path)
+                    return self.file(path)
+            if len(parts)==4 and parts[:2]==['media','member']:
+                from .agent import blob_name
+                members=self.hub.asset(parts[2])['info']['pack']['members']
+                index=int(parts[3])
+                if not 0<=index<len(members):raise ValueError('Invalid member')
+                return self.file(self.hub.data/'blobs'/blob_name(members[index]['blob']),cache=True)
             if len(parts) == 3 and parts[:2] == ['media', 'asset']:
                 asset = self.hub.asset(parts[2])
                 return self.file(self.hub.data / 'blobs' / asset['blob'], cache=True)
@@ -167,7 +209,7 @@ class Handler(BaseHTTPRequestHandler):
             self.json(404, {'error': 'Not found'})
         except (ValueError, FileNotFoundError) as exc:
             self.json(404, {'error': str(exc)})
-        except (BrokenPipeError, ConnectionResetError):
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
             pass
         except Exception as exc:
             logging.exception('GET failed')
@@ -184,13 +226,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self.json(403, {'error': 'Hub token required'})
             length = int(self.headers.get('Content-Length', '0'))
             url = urlparse(self.path)
-            if url.path == '/api/upload':
+            if url.path in ('/api/upload','/api/pack'):
                 if not 0 < length <= 10 << 30:
                     raise ValueError('Upload must be between 1 byte and 10 GiB')
                 query = parse_qs(url.query)
                 name = query['name'][0]
                 category = query['category'][0]
-                temp = self.hub.data / ('upload-' + uuid.uuid4().hex + Path(name).suffix)
+                temp = self.hub.data / ('upload-' + uuid.uuid4().hex + (Path(name).suffix if url.path=='/api/upload' else '.pack'))
                 with temp.open('wb') as stream:
                     remaining = length
                     while remaining:
@@ -199,8 +241,14 @@ class Handler(BaseHTTPRequestHandler):
                             raise ValueError('Upload was interrupted')
                         stream.write(raw)
                         remaining -= len(raw)
-                result = self.hub.asset_import(temp, category, name=name, original='browser upload: ' + name,
-                    task_only=query.get('scope')==['task'])
+                if url.path=='/api/pack':
+                    from .packs import unpack_upload
+                    with tempfile.TemporaryDirectory(dir=self.hub.data) as tmp, temp.open('rb') as stream:
+                        paths=unpack_upload(stream,Path(tmp))
+                        result=self.server.service.call('assets.pack',dict(paths=paths,name=name,category=category))
+                else:
+                    result = self.hub.asset_import(temp, category, name=name, original='browser upload: ' + name,
+                        task_only=query.get('scope')==['task'])
             elif url.path == '/api/call':
                 if not 0 < length <= 8 << 20:
                     raise ValueError('Invalid JSON request size')

@@ -26,6 +26,7 @@ def _windows(name):
     unknown=guid('00000000-0000-0000-c000-000000000046')
     refs=1
     recycled=False
+    delete_result=None
 
     def query(this,iid,out):
         if ct.string_at(iid,16) not in (unknown,sink_id):
@@ -51,7 +52,8 @@ def _windows(name):
         return 0 if flags & 0x80 else -2147467260  # E_ABORT
 
     def after(this,flags,item,result,dest):
-        nonlocal recycled
+        nonlocal recycled,delete_result
+        delete_result=result
         recycled=result>=0 and bool(dest)
         return 0
 
@@ -98,7 +100,12 @@ def _windows(name):
         # FOFX_RECYCLEONDELETE, ALLOWUNDO, SILENT, NOCONFIRMATION, NOERRORUI
         check(invoke(op,5,U)(op,0x80000|0x40|4|0x10|0x400))
         check(invoke(op,18,P,P)(op,item,sink))
-        check(invoke(op,21)(op))
+        performed=invoke(op,21)(op)
+        if delete_result is not None:
+            if delete_result & 0xffffffff in (0x80270027,0x80070020):
+                raise OSError('檔案使用中，請關閉其他播放器後重試。 File in use. Close other players and retry.')
+            check(delete_result)
+        check(performed)
         aborted=ct.c_int()
         check(invoke(op,22,P)(op,ct.byref(aborted)))
         if aborted.value or not recycled:

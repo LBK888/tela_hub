@@ -86,7 +86,7 @@ def bind(c,option,seconds):
     slots=set(w['slots'])
     o=c['options']
     labels={}
-    groups={'ref_char':'IMG','ref_pics':'IMG','ref_vids':'VID','ref_voice':'AUD'}
+    groups={'ref_char':'IMG','ref_objects':'IMG','ref_pics':'IMG','ref_vids':'VID','ref_voice':'AUD'}
     for ref in c['refs']:
         key=ref['id']
         tag='REF_'+groups[c['asset_map'][key]['category']]

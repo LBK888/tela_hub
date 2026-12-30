@@ -5,9 +5,11 @@ from pathlib import Path
 from fractions import Fraction
 import quiet_process as subprocess
 try:
-    from .catalog import TASKS,SAMPLERS
+    from .catalog import TASKS,SAMPLERS,LATENT_FIELDS
+    from . import latent
 except ImportError:
-    from catalog import TASKS,SAMPLERS
+    from catalog import TASKS,SAMPLERS,LATENT_FIELDS
+    import latent
 
 MODEL_NAMES={
  'image':('minimax_h3_image_pruned_int8_convrot.safetensors',),
@@ -52,6 +54,11 @@ MODE_OPTIONS={
  'upscale':{'upscaler','vram_budget','quant','cuda_graph'},
 }
 
+MODE_OPTIONS['latent_decode']={'vram_budget'}
+for _kind,_fields in LATENT_FIELDS.items():
+    SPECIAL.update(_fields)
+    MODE_OPTIONS[_kind]=MODE_OPTIONS.get(_kind,VIDEO)|set(_fields)
+
 SULPHUR='Sulphur3_10ErosMax_SingularityV2_TriPRISM_TurboFusion_realism_int8_convrot.safetensors'
 VIDEO_INT8='minimax_h3_video_vae_int8_convrot.safetensors'
 
@@ -65,9 +72,10 @@ def task_profile(machine,profile):
 
 def apply_model_policy(kind,machine,options):
     policy=machine.get('model_policy') or {}
-    if not policy or kind in IDEO or kind in ('upscale','refmod_build') or TASKS[kind].get('adapter')=='maintenance':return options
+    if not (policy or machine.get('fixed_video_vae')) or kind in IDEO or kind in ('upscale','refmod_build','latent_decode') or TASKS[kind].get('adapter')=='maintenance':return options
     options=dict(options)
     if kind in ('image','image_edit','character_designer'):
+        if not policy:return options
         if options.get('checkpoint')==policy.get('checkpoint',SULPHUR):
             for key in ('checkpoint','steps','cfg','sampler','shift','video_vae','video_vae_decode','lora'):
                 options.pop(key,None)
@@ -77,10 +85,12 @@ def apply_model_policy(kind,machine,options):
         options.setdefault('image_vae','auto')
         options.setdefault('lora',['none'])
         return options
-    if kind not in ('viggle_swap','viggle_edit'):
-        options['checkpoint']=policy.get('checkpoint',SULPHUR)
+    if policy and kind not in ('viggle_swap','viggle_edit'):
+        profile=TASKS[kind].get('profile')
+        selected=task_profile(machine,profile).get('checkpoint') if profile in policy.get('profile_overrides',[]) else None
+        options['checkpoint']=selected or policy.get('checkpoint',SULPHUR)
         options['lora']=[x for x in options.get('lora',[]) if not any(bad in x.lower() for bad in ('lightx2v','turbo_fusion','turbo_8step'))] or ([] if kind=='anyflow_video' else ['none'])
-    options['video_vae']=policy.get('video_vae',VIDEO_INT8)
+    options['video_vae']=VIDEO_INT8
     options['video_vae_decode']=options['video_vae']
     quant={k:v for k,v in options.get('quant',{}).items() if k not in ('vae-video-enc','vae-video-dec')}
     quant.update({'vae-video-enc':'int8','vae-video-dec':'int8'});options['quant']=quant
@@ -93,9 +103,21 @@ def validate_loras(value):
     return value
 
 
+def default_latent_chain(machine):
+    # Leave older workers usable. An explicit True still goes through requirements().
+    detail=((machine.get('health') or {}).get('checks',{}).get('tela') or {}).get('detail')
+    installed=version(machine.get('engine_version') or machine.get('tela'))
+    if installed==(0,0,0):
+        installed=version(detail)
+    return TASKS['native_long_video']['defaults']['latent_chain'] and (
+        installed==(0,0,0) or installed>=(0,6,1))
+
+
 def merged_options(kind,machine,explicit):
     if 'lora' in explicit:validate_loras(explicit['lora'])
     result=dict(TASKS[kind]['defaults'])
+    if kind=='native_long_video':
+        result['latent_chain']=default_latent_chain(machine)
     result.update(task_profile(machine,TASKS[kind].get('profile')))
     result.update(explicit)
     if kind=='inpaint' and 'mask_prompt' in explicit:
@@ -107,7 +129,19 @@ def merged_options(kind,machine,explicit):
 
 def expand_requests(request):
     """Expand independent pairs before prompts and seeds freeze; keep inputs intact."""
+    if 'prompts' in request:
+        shared=dict(request)
+        prompts=shared.pop('prompts')
+        for prompt in prompts:
+            yield from expand_requests(dict(shared,prompt=prompt))
+        return
     mode=TASKS[request['kind']].get('batch')
+    if mode=='per_video':
+        videos=list(dict.fromkeys(request.get('sources',[])))
+        if not 1<=len(videos)<=10000:raise ValueError('Select 1 to 10,000 videos to dub')
+        for video in videos:
+            yield dict(request,sources=[video])
+        return
     if mode=='per_image':
         images=list(dict.fromkeys(request.get('images',[])))
         if len(images)>10000:raise ValueError('At most 10,000 images')
@@ -199,8 +233,9 @@ def expand_requests(request):
             yield item
 
 def validate_roles(kind,images,sources,voices):
+    if kind=='dub' and len(sources)!=1:raise ValueError('Each Dub job requires one video')
     if kind in ('image_edit','ideogram_edit','character_designer'):
-        if not 1<=len(images)<=16 or any(a['category'] not in ('ref_char','ref_pics') for a in images) or sources or voices:
+        if not 1<=len(images)<=16 or any(a['category'] not in ('ref_char','ref_pics','ref_objects') for a in images) or sources or voices:
             raise ValueError('Multi-image editing requires 1..16 image references only')
         return
     roles=TASKS[kind]['form']['roles']
@@ -232,6 +267,7 @@ def version(text):
 
 def validate(kind,options,images,sources,voices,extras,frames):
     validate_roles(kind,images,sources,voices)
+    latent.validate(kind,options,sources)
     if kind in IDEO:
         if any(options.get('quant',{}).get(part,'int8') not in ('int8','bf16') for part in ('dit','text')):
             raise ValueError('Ideogram supports INT8 or BF16 weights only')
@@ -264,7 +300,7 @@ def validate(kind,options,images,sources,voices,extras,frames):
     if options.get('sampler','euler') not in SAMPLERS:raise ValueError('Unsupported sampler')
     if options.get('samplers') and any(x not in SAMPLERS for x in options['samplers']):raise ValueError('Unsupported sampler in comparison')
     for group in (images,sources,voices):
-        if len(group)>(256 if kind=='refmod_build' else 16):raise ValueError('Too many references for '+kind)
+        if len(group)>(500 if kind=='latent_decode' else 256 if kind=='refmod_build' else 16):raise ValueError('Too many references for '+kind)
     if kind=='refmod_build' and len(images+sources+voices)>256:raise ValueError('At most 256 RefMod inputs')
     if frames<1 or frames>14400:raise ValueError('frames must be 1..14400')
     if kind=='image' and sources:raise ValueError('Still-image generation does not accept guide videos')
@@ -335,6 +371,10 @@ def requirements(kind,options,machine):
     known=machine.get('health',{}).get('checks',{}).get('tela',{}).get('detail','') if machine.get('health') else machine.get('engine_version','')
     v=version(known or machine.get('engine_version') or machine.get('tela'));minimum=TASKS[kind].get('minimum')
     if options.get('spectral','off')!='off' or str(options.get('upscaler','')).startswith('seedvr2-7b'):minimum='0.5.25'
+    if any(options.get(key) is not None and options[key] is not False for key in LATENT_FIELDS.get(kind,())):
+        minimum='0.6.1'
+        installed=version(machine.get('engine_version') or machine.get('tela'))
+        if installed!=(0,0,0):v=installed
     if minimum and v!=(0,0,0) and v<version(minimum):raise ValueError(f'{kind} requires Tela >= {minimum}; update this machine first')
     if (options.get('sampler')=='res_2s' or 'res_2s' in options.get('samplers',[])) and v!=(0,0,0) and v<(0,5,19):raise ValueError('res_2s requires Tela >= 0.5.19')
 
@@ -368,18 +408,46 @@ def resolve_profile(config):
     if kind=="facefix_pro":return options
     return apply_model_policy(kind,m,options)
 
+def latent_arguments(options,machine,resolve_models,target_size=None):
+    """Resolve catalog weights on the worker. Keep custom paths and modifiers intact."""
+    if __package__:from .model_store import MODELS,installed_path
+    else:from model_store import MODELS,installed_path
+    spec=latent.target_spec(options['latent_upscaler'],target_size)
+    name,_,suffix=spec.partition(':')
+    entry=next((m for m in MODELS.values() if m.get('category')=='latent_upscale_models'
+                and name in (m['name'],*m.get('aliases',[]))),None)
+    def weight(model):
+        if not resolve_models:return model['name']
+        path=installed_path(machine,model)
+        if not path:raise ValueError('Missing '+model['name']+'. Run Check and install models on this machine.')
+        return str(path)
+    if entry:
+        spec=weight(entry)+(':'+suffix if suffix else '')
+        for key in entry.get('requires',[]):
+            adapter=MODELS[key]
+            loras=[v for v in options.get('lora',[]) if v!='none']
+            if not any(adapter['name'] in v for v in loras):
+                loras.append(weight(adapter)+':1.0')
+            options['lora']=loras
+    if 'spark_warmup' in options:spec+=':spark-warmup='+str(options['spark_warmup'])
+    return ['--latent-upscaler',spec]
+
+
 def command(config,base,folder,resolve_models=True):
     kind=config['kind'];m=config['machine'];o=resolve_profile(config) if resolve_models else dict(config['options'])
     def asset(key):
         if key==config.get('pose_map_id'):return str(folder/'pose-map.png')
         return str(base/'blobs'/config['asset_map'][key]['blob'])
     ext=config['output_ext'];output=folder/('native.pending.'+ext)
+    if kind=='latent_decode':
+        paths=[asset(x['id']) for x in config['refs']]
+        return latent.decode_command(config,paths,latent.overlaps(o,len(paths)),output),output
     if kind=='refmod_build':
         from_model=m.get('env',{}).get('TELA_MODELS','').split(os.pathsep)[0]
         args=[m['tela'],'refmod']
         if from_model and not m.get('comfy_root'):args+=['--models',from_model]
-        if m.get('model_policy'):
-            vae=m['model_policy'].get('video_vae',VIDEO_INT8)
+        if m.get('model_policy') or m.get('fixed_video_vae'):
+            vae=VIDEO_INT8
             if resolve_models:vae=model(vae,m)
             args+=['--video-vae',vae,'--video-vae-decode',vae,'--quant','vae-video-enc=int8']
         for item in config['refs']:args += ['--ref',asset(item['id'])+((':'+item['size']) if item.get('size') else '')]
@@ -420,10 +488,13 @@ def command(config,base,folder,resolve_models=True):
             spec=':'.join(str(float(o.get(k,v))) for k,v in [('control_strength',1),('control_start',0),('control_end',1)])
             args+=['--controlnet',patch+':'+spec,'--control',source,'--window-frames','0']
         elif kind=='extend':
-            suffix=('' if o.get('anchor_audio') else ':no-audio')+(':soft' if o.get('soft_anchor') else '')
+            suffix=(':'+o['anchor_side'] if o.get('anchor_side') else '')+('' if o.get('anchor_audio') else ':no-audio')+(':soft' if o.get('soft_anchor') else '')
             args+=['--extend',source+':'+str(o.get('anchor_frames',39))+suffix]
         else:args+=['--dub',source]
     if o.get('spectral','off')!='off' and 'window_frames' not in o:args+=['--window-frames','0']
+    if o.get('prefix_noise_aug'):args+=['--prefix-noise-aug',str(o['prefix_noise_aug'])]
+    if o.get('latent_upscaler'):
+        args+=latent_arguments(o,m,resolve_models,config.get('latent_target_size'))
     if not o.get('shots'):args += ['--prompt','@'+str(folder/'prompt.txt')]
     skip=set()
     if kind=='keyframe_video':skip={o.get('first_frame_id'),o.get('last_frame_id')}
@@ -473,8 +544,12 @@ def verify(path,ext):
 def finish(config,folder,pending):
     ext=config['output_ext'];output=folder/('output.'+ext)
     verify(pending,ext)
-    if config.get('final_size')!=config.get('size') and ext in ('png','mp4') and config['kind'] not in ('upscale','dub') and config['options'].get('snapback')!='on':
-        w,h=map(int,config['final_size'].split('x'));native=tuple(map(int,config['size'].split('x')))
+    # Older frozen latent jobs emitted their final size directly without a crop.
+    canvas=config.get('size')
+    if config['options'].get('latent_upscaler'):
+        canvas=config.get('latent_target_size',config.get('final_size'))
+    if config.get('final_size')!=canvas and ext in ('png','mp4') and config['kind'] not in ('upscale','dub') and config['options'].get('snapback')!='on':
+        w,h=map(int,config['final_size'].split('x'));native=tuple(map(int,canvas.split('x')))
         x=(native[0]-w)//2;y=(native[1]-h)//2
         args=['ffmpeg','-nostdin','-v','error','-y','-threads','1','-i',str(pending),'-filter_threads','1','-vf',f'crop={w}:{h}:{x}:{y}']
         if ext=='mp4':args+=['-c:v','libx264','-threads','1','-preset','veryfast','-crf','18','-c:a','copy','-movflags','+faststart']
@@ -484,11 +559,11 @@ def finish(config,folder,pending):
     return output
 
 
-def tracked_process(args,folder):
+def tracked_process(args,folder,cwd=None):
     from long_render import atomic_json
     try:from .agent import process_stamp
     except ImportError:from agent import process_stamp
-    with subprocess.Popen(args,stdout=sys.stdout,stderr=sys.stderr) as child:
+    with subprocess.Popen(args,stdout=sys.stdout,stderr=sys.stderr,cwd=cwd) as child:
         atomic_json(folder/'native-child.json',{'pid':child.pid,'pid_stamp':process_stamp(child.pid)})
         code=child.wait()
         if code:raise subprocess.CalledProcessError(code,args)
@@ -713,6 +788,8 @@ def main():
         from comfy_job import run
         pending=run(config,args.base,args.folder)
         config['final_size']=config['size']  # Workflow already scaled the video.
+    elif config['kind']=='latent_decode' or config['options'].get('latent_chain') or config['options'].get('keep_latent'):
+        pending=latent.run(config,args.base,args.folder,command,tracked_process)
     elif config['kind']=='facefix_pro':
         pending=run_face_pro(config,args.base,args.folder)
         config['size']=config['final_size']  # Merged directly at the requested size.
@@ -735,7 +812,10 @@ def main():
             tracked_process(command_line,args.folder)
     output=finish(config,args.folder,pending)
     with output.open('rb') as stream:checksum=hashlib.file_digest(stream,'sha256').hexdigest()
-    atomic_json(args.folder/'native-state.json',{'sha256':checksum,'bytes':output.stat().st_size})
+    receipt={'sha256':checksum,'bytes':output.stat().st_size}
+    if config['options'].get('keep_latent'):
+        receipt['latent_sha256']=latent.digest(args.folder/'output.safetensors')
+    atomic_json(args.folder/'native-state.json',receipt)
 
 
 if __name__=='__main__':main()

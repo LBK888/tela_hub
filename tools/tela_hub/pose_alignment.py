@@ -17,7 +17,7 @@ Create one still image of that same person, preserving their face, hairstyle,
 body proportions, clothing, accessories and rendering style from <Picture 1>.
 Use <Picture 2> ONLY as the body pose and camera reference. Match the visible
 performer body orientation, head angle, gaze, arm and hand positions, leg and foot
-positions, weight distribution and silhouette exactly. Match its camera azimuth,
+positions and weight distribution on the proportions of <Picture 1>. Match its camera azimuth,
 elevation, viewing angle, shot scale and framing. Preserve the environment and
 visual style of <Picture 1>, adapting perspective and lighting naturally.
 Do not copy the identity, face, clothes or background from <Picture 2>.
@@ -101,7 +101,8 @@ def schedule_batch(h,args):
         return parent,rows
 
     with h.db() as db:parent,rows=check(db)
-    if options['enhance']:h.vlm_machine(options['machine'] or parent['machine'])
+    if options['enhance']:
+        h.vlm_machine(options['machine'] or parent['machine'])
     machine=h.machine(parent['machine'])
     for k in ('health','checked','paused'):machine.pop(k,None)
     from .model_store import locate
@@ -139,7 +140,13 @@ def schedule_batch(h,args):
             request.update(sources=[reference['id']],frames=5,options=dict(audio='none',control_strength=1.4),
                            prompt='One still shot of the person in <Picture 1>. Keep the exact same face, clothes, hairstyle and background. The person is posed exactly as the supplied skeleton with matching limb placement and camera angle. No camera motion.')
         else:
-            prompt={'h3':PROMPT,'outline':"Show the person from the first image, in the original setting and clothes, in a completely different pose. Use the second image as a monochrome outline pose map only. Precisely match its shoulder, elbow, wrist, hip, knee and ankle positions. Preserve identity, face, hair, outfit and background from the first image. Full photographic realism. No visible lines, colored joints, diagram, second person or text.",'ideogram':"Show the person from the first image, in the original setting and clothes, in a completely different pose. Use the second image as a stick-figure pose map only. Precisely match its shoulder, elbow, wrist, hip, knee and ankle positions. Preserve identity, face, hair, outfit and background from the first image. Full photographic realism. No visible lines, colored joints, diagram, second person or text."}[method]
+            guide='monochrome outline' if method=='outline' else 'stick-figure'
+            prompt=PROMPT if method=='h3' else (
+                'Pose the primary subject of the first image in its original setting. '
+                f'Use the second image as a {guide} pose map only. Match shoulder, elbow, wrist, hip, '
+                'knee and ankle positions while keeping the proportions of the pictured subject. '
+                'Preserve identity, face, hair, clothing, background, lighting and rendering style from the first image. '
+                'No visible lines, colored joints, diagram, extra person or text.')
             request.update(secondary_images=[reference['id']],image_count=1,prompt=prompt)
         if hint.strip():request['prompt']=hint.strip()+' '+request['prompt']
         item,=native_job.expand_requests(request)

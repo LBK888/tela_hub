@@ -51,6 +51,14 @@ class HubTests(unittest.TestCase):
     def plan(self, **kwargs):
         return self.h.plan(dict({'kind': 'motion', 'machine': 'local', 'images': [self.image], 'sources': [self.source]}, **kwargs))
 
+    def test_preview_allows_move_while_streaming(self):
+        from tela_hub.web import open_media
+        path = Path(self.temp.name) / 'preview.mp4'
+        path.write_bytes(b'preview')
+        with open_media(path) as stream:
+            path.rename(path.with_name('moved.mp4'))
+            self.assertEqual(b'preview', stream.read())
+
     def test_cartesian_seeds_and_pose_snapshot(self):
         images = [self.image, self.add_asset('ref_pics', 'new.png', 'e'*64+'.png')]
         sources = [self.source] + [self.add_asset('ref_vids', f'v{i}.mp4', str(i)*64+'.mp4') for i in range(4)]

@@ -195,6 +195,21 @@ class Native525(unittest.TestCase):
         self.assertIn('--dub',cmd)
         for key in ('--size','--frames','--ref'):self.assertNotIn(key,cmd)
 
+    def test_dub_batch_keeps_each_video_and_duration(self):
+        second=self.f.add_asset('ref_vids','second.mp4','f'*64+'.mp4')
+        with self.h.db(True) as db:
+            db.execute("UPDATE assets SET info=json_set(info,'$.format.duration','8.5','$.streams[0].width',1280) WHERE id=?",(second,))
+        ids=[second,self.f.source]
+        jobs=self.plan('dub',sources=ids+[second],prompt='Rain')['jobs']
+        configs=[j['config'] for j in jobs]
+        self.assertEqual(ids,[c['source']['id'] for c in configs])
+        self.assertEqual([8.5,21],[c['seconds'] for c in configs])
+        self.assertEqual([204,504],[c['frames'] for c in configs])
+        self.assertEqual(['1280x1920','1080x1920'],[c['size'] for c in configs])
+        self.assertTrue(all(c['prompt']=='Rain' and len(c['asset_map'])==1 for c in configs))
+        with self.assertRaises(ValueError):self.plan('dub',sources=[])
+        with self.assertRaises(ValueError):self.plan('dub',sources=[second,self.f.image])
+
     def test_extend_and_spectral_constraints(self):
         cmd=self.command(self.plan('extend',sources=[self.f.source],options=dict(anchor_frames=22)))
         self.assertTrue(cmd[cmd.index('--extend')+1].endswith(':22:no-audio'))

@@ -13,6 +13,16 @@ from tela_hub.service import Service
 
 
 class RuntimeUITests(unittest.TestCase):
+    def test_worker_snapshot_does_not_mix_live_checkout_with_old_manifest(self):
+        from tela_hub.transport import freeze_bundle
+        first=freeze_bundle(self.root/'before')
+        with patch.object(Path,'read_bytes',side_effect=AssertionError('read newer checkout')):
+            second=freeze_bundle(self.root/'after')
+        self.assertEqual(first,second)
+        folder=self.root/'after'/'bundles'/second
+        for name in ('native_job.py','latent.py','continuity.py'):
+            self.assertTrue((folder/name).is_file())
+
     def start(self, static):
         with patch.object(web,'STATIC',static):
             server=web.Server(('127.0.0.1',0),web.Handler)

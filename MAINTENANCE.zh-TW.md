@@ -118,22 +118,17 @@ python tools/resume_legacy.py path/to/job.work
 
 ## VLM
 
-手寫與素材組合可跳過整節。VLM 用於圖片描述與提示詞強化，和 Tela 的影片生成文字編碼器分開安裝。它在選定機器的 Python 子程序執行，不會啟動常駐伺服器。
+素材庫描述和所有強化方式共用 Muse-Glimmer-1.5 30B。每台機器的工作目錄分別設定。手寫提示詞可跳過本節。
 
-1. 在執行機器選用獨立 Python 環境或沿用 ComfyUI Python。使用該環境的 `python -m pip install Pillow psutil` 安裝相依套件。依 [JamePeng 版 llama-cpp-python 發行頁](https://github.com/JamePeng/llama-cpp-python/releases) 安裝支援該機器 CUDA 的版本。此機測試版本為 0.3.46，須提供 Qwen35ChatHandler、reasoning_budget、reasoning_start_in_prompt 和 GPU offload。請勿覆蓋已可用的套件。
-2. 從[固定版本模型頁面](https://huggingface.co/llmfan46/Qwen3.8-27B-Uncensored-Heretic-Native-MTP-Preserved-GGUF/tree/e27227bf3855c461e939f1bfa4a5ff422048152e)下載下列兩個檔案，合計約 23.7 GB，放入執行機器的 `<ComfyUI 位置>/models/LLM/Qwen3.8/`。沒有安裝 ComfyUI 也可自行建立同樣的資料夾結構。
+1. VLM Python 安裝 `Pillow`、`psutil`，並讓工作環境能找到 FFmpeg 與 FFprobe。
+2. 在工作目錄的 `.hub/muse/` 放置支援 Muse 的 llama.cpp（本機使用 b10355）及其相依函式庫，主程式為 `llama-server.exe` 或 `llama-server`。放入對應的聊天模板 `muse.jinja`，在 `model-dir.txt` 寫入模型目錄絕對路徑。Hub 在需要推論時啟動本機私有程序，工作結束時關閉。
+3. 依下表準備主模型與視覺投影檔。請勿選用 dflash 草稿模型。
 
-   - `Qwen3.8-27B-Ultra-Uncensored-Heretic-Native-MTP-Preserved-Q6_K.gguf`
-   - `Qwen3.8-27B-Ultra-Uncensored-Heretic-Native-MTP-Preserved-mmproj-BF16.gguf`
+| Host | GGUF | mmproj |
+| --- | --- | --- |
+| Windows | `Muse-Glimmer-1.5-30B-Uncensored-HauhauCS-Aggressive-Q5_K_P.gguf` | `Muse-Glimmer-1.5-30B-heretic-v2.mmproj-Q8_0.gguf` |
+| GB10 | `Muse-Glimmer-1.5-30B-Uncensored-HauhauCS-Aggressive-Q6_K_P.gguf` | `mmproj-Muse-Glimmer-1.5-30B-Uncensored-HauhauCS-Aggressive-f16.gguf` |
 
-3. 在「機器設定 → 編輯設定」勾選啟用 VLM，填入 VLM Python 執行檔與 ComfyUI 根目錄（不含 models），儲存後按「檢查 Tela／VLM」。變更路徑或升級後請重新檢查。兩檔大小、GGUF 標頭、Python 匯入與 FFmpeg 檢查通過後才開放強化。執行時另需 GPU 0 可用 26 GiB 顯存，GB10 需可用 28 GiB 共用記憶體。
-4. 若不使用，取消勾選並儲存。缺少 VLM 不會讓 Tela 的檢查失敗。CLI 用 `machines check ID` 確認 `vlm_ready`。遠端機器必須自行備妥上述檔案與環境。
+4. 在「機器設定」啟用 VLM、指定 Python 並儲存。儲存設定、安裝或更新 Tela 與安裝模型後會自動檢查。可按「檢查 Tela／VLM」手動重試，或以 `machines check ID` 查看 `vlm_ready`。模型或執行檔更換後請重新檢查。Windows 須保留至少 26 GiB 顯存，GB10 須保留至少 36 GiB 可用共用記憶體。
 
 3D 分鏡影片作為運鏡或動作參考時，請在 Multi-Reference 原稿或強化指引註明「3D 預演」或「灰模」，分別指定人物圖、動作影片、音色與目標場景。每句對白使用獨立 `<d>…</d>`。一般多圖參考不需要加此標記。
-
-Windows 請在發行頁選符合 Python、Windows x64 與 CUDA 的 wheel，Linux ARM64 需選相符架構或依專案說明編譯。以下命令使用你選定環境的 Python，最後一行請替換為下載檔的實際路徑。不要用 pip 預設的同名套件覆蓋此版本。
-
-```sh
-python -m pip install Pillow psutil
-python -m pip install "/path/to/downloaded/llama_cpp_python.whl"
-```

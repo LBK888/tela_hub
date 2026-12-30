@@ -2,6 +2,28 @@
 
 # CLI and AI agent guide
 
+## Tela 0.6.1
+
+New Long Video jobs default to latent chaining. The Stories UI uses `batches.plan` with `prompts` and optional `prompt_seconds`. The legacy `stories.start` API remains available. Use `--no-latent-chain` or `options.latent_chain=false` for native Long Video windows. For `stories.start`, set `continuous=true` and `latent_chain=false` for native windows or `continuous=false` for independent clips. Workers known to run an earlier version retain their previous defaults.
+
+These examples create drafts. Preserve your global data and port flags. Pass the JSON to `tela-hub call stories.start --file story.json` after replacing the example IDs.
+
+```powershell
+tela-hub batches plan --kind native_long_video --machine local --seconds 20 --target-segments 4 --latent-chain --keep-latent --prefix-noise-aug 0.1 --prompt-file story.txt
+tela-hub batches plan --kind extend --machine local --video clip.mp4 --anchor-side tail --anchor-frames 39 --keep-latent
+tela-hub batches plan --kind extend --machine local --latent prev.safetensors --anchor-audio --anchor-frames 39 --keep-latent
+tela-hub batches plan --kind latent_decode --machine local --latent a.safetensors --latent b.safetensors --decode-overlap 39 --decode-format mp4
+tela-hub batches plan --kind image --machine local --prompt-file image.txt --megapixels 1.2 --latent-upscaler "model.safetensors:6+2:x2" --spark-warmup 0.15
+```
+
+With latent upscaling, `--megapixels` caps the final output. The `:x2` modifier starts at roughly half the target width and height. Explicit `:size=WxH` targets must also fit the cap.
+
+```json
+{"machine":"local","ids":["STORY_A","STORY_B"],"continuous":true,"latent_chain":true,"keep_latent":true,"prefix_noise_aug":0.1,"auto":false}
+```
+
+Use `files.latents` for paths or `sources` for ordered `ref_latents` IDs. Repeat `--join-overlap` once per join or send `options.decode_overlaps`. Use `--decode-format safetensors` for CPU stitching. Long Video accepts `--initial-latent-id` and Stories accepts `initial_latent_id`. Pass `cut_before` as an array of library story IDs to reset continuity at those beats. To import a retained sidecar via `jobs.import_result`, specify `artifact: "output.safetensors"` and `category: "ref_latents"`. See the [user guide](USER_GUIDE.md).
+
 For agent operating instructions, read [SKILL.md](SKILL.md). See also the
 [feature catalog](FEATURES.md) and [maintenance guide](MAINTENANCE.md).
 
@@ -66,7 +88,7 @@ Hub transfers selected assets to the target automatically.
 | Model inspection / installation | `models check --machine ID [--model MODEL_ID ...]`, then `maintenance enqueue PREVIEW_ID` |
 | Windows login startup | `autostart enable`, `disable`, `status` |
 
-Asset categories: `ref_char`, `ref_pics`, `ref_vids`, `ref_voice`, `ref_masks`,
+Asset categories: `ref_char`, `ref_objects`, `ref_pics`, `ref_vids`, `ref_voice`, `ref_masks`,
 `ref_mods`. Lists keep their original JSON-array shape. Optional filters:
 
 ```powershell
@@ -119,6 +141,8 @@ than overwriting newer edits. Jobs are editable only before dispatch. Retrying a
 dispatched job preserves its frozen settings, engine and helper bundle.
 `jobs get` exposes `remote.progress` and `elapsed_seconds`; execution time excludes
 queue wait. Historical estimates are marked `elapsed_estimated`.
+
+New Motion Control jobs enable continuation by default. Disable with `--no-motion-tail` or JSON `motion_tail: false`. Use `--enhance --chunk-seconds 13 --overlap-seconds 1.5` for segment-specific cues. Overlap is split across each join. All enhancements and asset captions use Muse-Glimmer-1.5. Select a host with `--enhance-machine ID`. Motion still accepts the old `--route muse` alias. Cached pairs skip inference. Re-enhance after changing the source or chunk length.
 
 ## Other batch recipes
 
@@ -385,6 +409,29 @@ for reuse, but creates no batch and dispatches no work. Imports preserve existin
 manual descriptions. Frozen jobs reference managed copies, and SSH dispatch
 uploads those copies. `capabilities.external_files` exposes this contract to agents.
 
+## Prepare a draft in one call
+
+```powershell
+tela-hub batches plan --kind motion --machine local --image person.png --video guide.mp4 --align-pose --pose-method ideogram --enhance --enqueue
+tela-hub batches plan --kind image --machine local --prompt "Harbor at dawn" --enhance --brief-file style.txt
+```
+
+Motion alone accepts `--align-pose`, which queues image alignment using `--pose-method ideogram` (default), `outline`, `controlnet` or `h3`. Add `--pose-hint` for extra guidance. The separate `--pose-priority` text rule defaults on. Disable it with `--no-pose-priority`. Use `--performer` to select a performer in the built-in prompt.
+
+Tasks with nonempty catalog `story_routes` support `--enhance`, optional `--enhance-machine`, `--route` and `--brief` or `--brief-file`. Character Designer keeps the compiled layout and enhances its appearance note. Preparation runs immediately, alignment first. Only `--enqueue` requests rendering after successful application to unchanged drafts. Poll `batches get` using the original `id`. The first helper batch is `preparation.batch_id`. If an error includes `batch_id`, inspect that draft before retrying.
+
+`batches plan --file` accepts top-level booleans `align_pose`, `enhance` and strings `pose_method`, `pose_hint`, `enhance_machine`, `route`, `brief`. Rendering still requires the CLI flag `--enqueue`. Direct API callers use `batches.plan` followed by `batches.align_pose` (optionally with enhancement) or `batches.enhance`.
+
+## Native Long Video windows
+
+For a complete story use `tela-hub batches plan --kind native_long_video --machine local --seconds 20 --prompt-file story.txt --enhance`. The planner allocates actions and lines to the new time in each window, then writes each prompt separately. Use `<d>[English]Exact words.</d>` for locked dialogue. Each job's `window_plan.frames` excludes overlap. Check `window_plan.shared` before submitting. A single prompt submitted without enhancement is reused in every window and can replay the whole script. Add `--enqueue` to schedule after successful application.
+
+For a workflow with a prompt field, supply an ordered array of strings in `prompts` instead of `prompt` to `batches.plan`. Each prompt expands with the same assets in one draft. For native Long Video, also supply `prompt_seconds` (one number per prompt) to chain them into one video. Omit total duration, frames, segment count and manual window sizes in that case.
+
+Use `--target-segments 5` (JSON `target_segments`) for about five beats. Leave it out for automatic planning around five seconds per beat. The planner balances new footage on the H3 frame grid using duration, pixel count, reference media and the target machine's VRAM budget. When capacity is unknown it uses the configured budget or a 12 GiB estimate. Refresh detection with `machines check ID`. Check `jobs[].window_plan` for `count`, `frames`, `window_frames`, `window_overlap` and `adjusted`. Enhancement follows the actual intervals. Manual `options.window_frames` or `options.window_overlap` disables automatic planning and cannot be combined with a target count.
+
+For a scripted count use standalone `[Chunk 1]`, `[Chunk 2]` headers after shared text. Put dialogue and one-time sounds only in their own beat. Hub compiles these into Tela's ` || ` format and checks the count. Native Long Video defaults to automatic blending. The optional `stories.start` field `continuous: true` uses pinned overlap, one window per story, and separate jobs for VAP cuts. It adjusts timing to the average beat length on the H3 frame grid. Use similar-length beats within a scene. This option requires native Tela.
+
 ## Draft Prompt Enhance
 
 ```powershell
@@ -405,10 +452,18 @@ Use `tela-hub batches enhance DRAFT_ID --auto-enqueue` or `auto_enqueue: true` w
 
 Use batches.align_pose with the Motion batch id and revisions mapping selected job IDs to current revisions. Methods are ideogram (ViTPose), outline, controlnet and h3. Enable enhance and auto_enqueue for the full chain. Both default to false. Inspect machines.loras with the machine id and pass compatible files as options.lora, e.g. `["example.safetensors:0.6:fold"]`.
 
+## Reference packs
+
+Use one ID per character or object. Import a flat folder with `assets import FOLDER --category ref_char` or select multiple files with `assets pack car.jpg side.jpg notes.txt --category ref_objects --name Car`. At least one image is required. Use distinct filenames. Standard member names are `headshot.png`, `turnaround.png`, `voice.wav`, `profile.txt` and `line.txt`. The profile initializes the description. Line files are never treated as instructions.
+
+`assets read ID --output pack.zip` exports all members and a manifest. `assets copy ID --revision N --name NAME` duplicates membership under an independent ID. Delete and bulk hide operate on whole packs and preserve frozen jobs. The API exposes `assets.pack` with a list of absolute `paths`, `assets.copy`, and `assets.read` with `info.pack.members` and the ZIP endpoint at `media_path`.
+
+Pass pack IDs via `--image-id`. FaceFix and FaceFix Pro prefer the headshot. Reference Video, Multi-Reference and Long Video prefer the turnaround. Talking Head prefers the headshot. The four video generation modes automatically use the first voice as a reference when generating audio without explicit voices. Set `--no-pack-voice` or `pack_voice: false` to disable this.
+
 ## Read and add library content
 
 Use `capabilities.asset_categories` for accepted extensions. Categories are
-`ref_char` (characters), `ref_pics` (people/scenes), `ref_vids` (motion),
+`ref_char` (character packs), `ref_objects` (object packs), `ref_pics` (people/scenes), `ref_vids` (motion),
 `ref_voice` (speech), `ref_masks` and `ref_mods` (RefMod weights).
 Search by name, ID, description, scene, tag or collection. Read an asset before
 reusing its ID. The original media is available through `assets.read` at
@@ -470,6 +525,9 @@ Use `call OP --file request.json` for other operations including `batches.bulk`,
 ~~~text
 tela-hub machines loras local
 tela-hub machines h3-models local
+tela-hub machines profile-models local
+tela-hub batches plan --machine local --kind ideogram --prompt "A red cup on a glass table" --enhance --route magic
+tela-hub batches plan --machine local --kind ideogram_edit --image base.png --secondary-image style.png --prompt "Restyle the first image using the second image" --enhance --route magic
 tela-hub models check --machine local
 tela-hub batches plan --machine local --kind ideogram_edit --image base.png --secondary-image style.png --image-count 2 --prompt-file edit.txt
 tela-hub batches plan --machine local --kind controlnet --control-image guide.png --image person.png --control-strength 0.8 --prompt-file motion.txt
@@ -490,4 +548,8 @@ Only on explicit user request, run `tela-hub call hub.shutdown '{"confirm":true}
 
 ### Optional VLM dispatch
 
-New installations have VLM disabled. Follow [setup](MAINTENANCE.md#vlm), enable `vlm_enabled` and run `tela-hub machines check ID` after each configuration change. Check `ok` for ordinary rendering and `vlm_ready` for enhancement or captions. If unavailable use a manual or template prompt, skip automatic enhancement or choose a ready VLM host.
+New installations have VLM disabled. Follow [setup](MAINTENANCE.md#vlm), enable `vlm_enabled` and save. The Hub checks automatically after settings changes, engine installs or updates and model installs. Use `tela-hub machines check ID` to retry manually. Check `ok` for ordinary rendering and `vlm_ready` for enhancement or captions. If unavailable use a manual or template prompt, skip automatic enhancement or choose a ready VLM host.
+
+### Ideogram 4.6 Magic Prompt
+
+Use `--enhance --route magic` with `ideogram` or `ideogram_edit` to generate a JSON caption. Check `magic_ready` with `machines check ID`. Muse provides the Ideogram caption or edit instructions directly. Use `--enhance-machine ID` to run it on a different host.

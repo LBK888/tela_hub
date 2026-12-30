@@ -53,7 +53,8 @@ def schedule(hub, key, route='auto', ids=None, machine=None, brief='', auto_appl
         raise ValueError('Unsupported story route for this task')
     if not isinstance(brief,str) or len(brief)>12000:
         raise ValueError('Story brief must be text up to 12000 characters')
-    m = hub.vlm_machine(machine or group['machine'])
+    m = hub.vlm_machine(machine or group['machine'],magic=route=='magic')
+    muse_files = (m.get('health') or {}).get('muse_files')
     for field in ('health','checked','paused'):
         m.pop(field,None)
     m['bundle'] = freeze_bundle(hub.data)
@@ -74,6 +75,7 @@ def schedule(hub, key, route='auto', ids=None, machine=None, brief='', auto_appl
             worker = identifier()
             config = dict(kind='enhance_prompt', machine=m, images=[], asset_map={}, items=[],
                           target_batch=key, auto_apply=auto_apply, auto_enqueue=auto_enqueue, route=route, brief=brief.strip())
+            config['muse_files']=muse_files
             for j in jobs[index:index+8]:
                 row = db.execute("""SELECT j.status,j.revision,w.status active FROM jobs j
                     LEFT JOIN enhancements e ON e.target=j.id LEFT JOIN jobs w ON w.id=e.worker
@@ -92,17 +94,38 @@ def schedule(hub, key, route='auto', ids=None, machine=None, brief='', auto_appl
                         assets[a['id']] = dict(a, category='ref_voice' if c['kind']=='lip' else 'ref_vids')
                 # Only vision/audio inputs and the creative brief cross to the VLM host.
                 # Never forward render credentials, checkpoint paths or baked weights.
-                config['asset_map'].update({k:v for k,v in assets.items() if v['category']!='ref_mods'})
+                config['asset_map'].update({k:v for k,v in assets.items() if v['category'] not in ('ref_mods','ref_latents')})
                 options = c.get('options',{})
                 item = dict(id=j['id'], kind=c['kind'], prompt=c.get('prompt',''), size=c.get('final_size'),
                     frames=c.get('frames'), chunk=c.get('chunk_seconds'), audio=options.get('audio','generate'),
                     has_audio=c.get('has_audio'), output=c.get('output_ext','mp4'),
                     shared=[r['id'] for r in c.get('refs',[])],
-                    assets=list(assets), refmods=[v['name'] for v in assets.values() if v['category']=='ref_mods'],
+                    assets=[k for k,v in assets.items() if v['category']!='ref_latents'], refmods=[v['name'] for v in assets.values() if v['category']=='ref_mods'],
                     controls={k:options[k] for k in ('first_frame_id','last_frame_id','canvas_id','mask_id',
                         'auto_mask','mask_prompt','shots','anchor_frames','anchor_audio','soft_anchor','snapback','control_strength','control_start','control_end') if k in options})
                 if c.get('story_ref'):
                     item['story_ref']=c['story_ref']
+                if c['kind']=='character_designer':
+                    item['sheet_prefix']=sheet_prefix(c)
+                    item['prompt']=c.get('sheet_note','')
+                if c['kind']=='motion':
+                    item['controls']['pose_priority']=c.get('pose_priority',True)
+                    item['motion_performer']=c.get('performer') or 'the main performer in <Video 1>'
+                if c['kind']=='native_long_video' and not c.get('comfy'):
+                    from .continuity import parts,window_lengths
+                    beats=parts(c['prompt'])
+                    lengths=window_lengths(c['frames'],options)
+                    if len(beats)==1 and len(lengths)>1:
+                        # A single story is planning input only. Never send it to every window.
+                        item['plan_frames']=lengths
+                    elif len(beats)>1:
+                        if len(lengths)!=len(beats):
+                            raise ValueError('Match one prompt to each native window before enhancing')
+                        if '<d>' in brief:
+                            raise ValueError('Put dialogue inside its own window prompt, not the shared brief')
+                        item['windows']=[dict(prompt=p,frames=n) for p,n in zip(beats,lengths,strict=True)]
+                        for window,story in zip(item['windows'],c.get('story_windows',[])):
+                            window['name']=story['name']
                 config['items'].append(item)
                 db.execute('INSERT OR REPLACE INTO enhancements VALUES(?,?,?,?,0)',
                            (j['id'],worker,j['revision'],route))
@@ -133,6 +156,12 @@ def apply(hub, key, ids=None, workers=None):
     return hub.batch(key)
 
 
+def sheet_prefix(c):
+    """Preserve the compiled reference numbering, layout and any draft edits."""
+    note=c.get('sheet_note','').strip()
+    return c['prompt'].removesuffix('\n'+note) if note else c['prompt']
+
+
 def proposal_config(c, prompts, bundle):
     from .core import encode, batch
     from .native_job import validate_shots
@@ -144,7 +173,17 @@ def proposal_config(c, prompts, bundle):
             shot['prompt']=prompt
         validate_shots(shots,set(c['asset_map']))
     else:
-        c['prompt'], = prompts
+        prompt, = prompts
+        if c['kind']=='character_designer':
+            prefix=sheet_prefix(c)+'\n'
+            if not prompt.startswith(prefix) or not prompt[len(prefix):].strip():
+                raise ValueError('Character sheet layout must be preserved')
+            c['sheet_note']=prompt[len(prefix):]
+        if c['kind']=='native_long_video' and not c.get('comfy'):
+            from .continuity import compile_prompt,window_lengths
+            expected=len(window_lengths(c['frames'],c['options']))
+            prompt=compile_prompt(prompt,c['frames'],c['options'],expected)
+        c['prompt']=prompt
         if c['kind'] in ('motion','swap','lip'):
             batch.validate_prompt(c['prompt'],'Prompt Enhance',c['kind'],c['has_audio'])
     c['machine']['bundle']=bundle

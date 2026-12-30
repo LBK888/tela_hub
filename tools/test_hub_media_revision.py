@@ -25,6 +25,18 @@ class MediaRevisionTests(unittest.TestCase):
    self.assertEqual(a['id'],b['id']);self.assertEqual('新版成品.'+ext,b['name']);self.assertTrue(p.is_file())
    self.assertEqual(12.75,self.h.job(j['id'])['elapsed_seconds'])
    p.unlink();self.assertTrue((self.h.data/'blobs'/a['blob']).is_file())
+ def test_gallery_task_input_does_not_publish_or_rename(self):
+  j,p,r=self.completed('png')
+  args=dict(id=j['id'],name=j['id'],task_only=True)
+  with patch('tela_hub.core.media_info',return_value={'streams':[{'codec_type':'video'}]}):
+   a=Service(self.h).call('jobs.import_result',args)
+   self.assertTrue(a['task_only'])
+   self.assertEqual(r,self.h.job(j['id'])['remote'])
+   b=self.h.import_result(j['id'],'My favorite')
+   again=Service(self.h).call('jobs.import_result',args)
+   self.assertEqual(a['id'],b['id'])
+   self.assertEqual('My favorite.png',again['name'])
+   self.assertFalse(again['task_only'])
  def test_result_import_rejects_missing_changed_uncollected_and_wrong_categories(self):
   j,p,r=self.completed('png')
   for name,category in [('../bad','ref_pics'),('Image','ref_voice')]:

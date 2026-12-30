@@ -89,16 +89,22 @@ class Service:
         transport.deploy()
         return transport.rpc(dict(action='lora_models',machine=m))
 
-    def h3_models(self,key):
+    def h3_models(self,key,profiles=False):
         m=self.hub.machine(key)
+        action='profile_models' if profiles else 'h3_models'
         if m['transport']=='local':
-            from .model_store import h3_models
-            return h3_models(m)
+            from .model_store import h3_models,profile_models
+            return profile_models(m) if profiles else h3_models(m)
         transport=Transport(m,self.hub.data)
         transport.deploy()
-        return transport.rpc(dict(action='h3_models',machine=m))
+        return transport.rpc(dict(action=action,machine=m))
+
+    def checked_settings(self, saved):
+        check_machine(self.hub,saved['id'],automatic=True)
+        return saved
 
     def operations(self, a):
+        from . import packs
         h = self.hub
         return {
             'capabilities': self.capabilities,
@@ -128,15 +134,16 @@ class Service:
             'comfy.templates': comfy_job.available,
             'comfy.check': lambda: comfy_job.check(h,a),
             'designer.preview': lambda: __import__('tela_hub.designer',fromlist=['preview']).preview(a.get('designer',{}),a.get('references',0)),
-            'machines.set_default_vram': lambda: h.machine_vram(a['id'],a['vram_gb']),
+            'machines.set_default_vram': lambda: self.checked_settings(h.machine_vram(a['id'],a['vram_gb'])),
             'catalog': lambda: __import__('tela_hub.catalog',fromlist=['catalog']).catalog(),
             'state': lambda: {'machines': h.machines(), 'batches': h.batches(),
                              'assets': h.asset_counts(), 'kyoto_example':has_example(), **studio.overview(h)},
             'machines.loras': lambda: self.lora_models(a['id']),
             'machines.h3_models': lambda: self.h3_models(a['id']),
+            'machines.profile_models': lambda: self.h3_models(a['id'],True),
             'machines.list': h.machines,
-            'machines.set_comfy_root': lambda: h.set_comfy_root(a['id'],a['comfy_root'],a.get('expected')),
-            'machines.save': lambda: h.machine_save(a['config']),
+            'machines.set_comfy_root': lambda: self.checked_settings(h.set_comfy_root(a['id'],a['comfy_root'],a.get('expected'))),
+            'machines.save': lambda: self.checked_settings(h.machine_save(a['config'])),
             'machines.check': lambda: check_machine(h, a['id']),
             'batches.run_once': lambda: h.run_once(a['id']),
             'machines.pause': lambda: h.pause(a['id'], a['paused']),
@@ -146,6 +153,8 @@ class Service:
             'assets.list': lambda: filter_list(studio.library(h,a.get('category')), a),
             'assets.get': lambda: h.asset(a['id']),
             'assets.read': lambda: h.asset_read(a['id']),
+            'assets.pack': lambda: packs.create(h,a['paths'],a['category'],a['name'],a.get('description'),a.get('scene','')),
+            'assets.copy': lambda: packs.copy_pack(h,a['id'],a['revision'],a['name']),
             'assets.import': lambda: h.asset_import(a['path'], a['category'], a.get('name'),
                                                    description=a.get('description'),scene=a.get('scene')),
             'assets.scan': lambda: h.import_folder(a.get('root') or h.machine('local')['root']),
@@ -172,7 +181,7 @@ class Service:
             'jobs.retry': lambda: h.retry(a['id']),
             'jobs.compare': lambda: recover_comparison(h,a['id']),
             'jobs.import_refmod': lambda: h.import_refmod(a['id'], a.get('name')),
-            'jobs.import_result': lambda: h.import_result(a['id'],a['name'],a.get('category'),a.get('artifact')),
+            'jobs.import_result': lambda: h.import_result(a['id'],a['name'],a.get('category'),a.get('artifact'),task_only=a.get('task_only',False)),
             'jobs.logs': lambda: h.logs(a['id'], a.get('offset', 0)),
             'jobs.results': lambda: {'job': h.job(a['id']), 'files': [
                 str(path) for name in NAMES
@@ -187,6 +196,10 @@ class Service:
         from .core import CATEGORIES
         return {'schema_version':1, 'asset_categories':{key:sorted(ext) for key,ext in CATEGORIES.items()}, 'operations':{name:OPERATIONS[name] for name in self.operations({})},
                 'catalog':catalog(), 'external_files':{'operation':'batches.plan','fields':FILE_FIELDS,'path_base':'absolute paths on the Hub host; CLI JSON paths resolve relative to the request file','imports':'managed, deduplicated copies; existing asset ID arrays can be mixed with files'}, 'transport':{'cli':'tela-hub call OP --file request.json',
+                'plan_cli':{'enhance':'batches plan --enhance [--enhance-machine ID] [--route ROUTE] [--brief TEXT] for tasks with story_routes',
+                            'target_segments':'native_long_video: --target-segments N (optional). Inspect jobs[].window_plan for actual count and timing.',
+                            'align_pose':'motion only: --align-pose [--pose-method METHOD] [--pose-hint TEXT] before enhancement. --[no-]pose-priority controls text only',
+                            'enqueue':'--enqueue schedules rendering after requested preparation succeeds. Poll batches.get on the returned id.'},
                 'stdin':'tela-hub call OP @-', 'http':'POST /api/call',
                 'authentication':'X-Hub-Token from loopback /api/bootstrap'},
                 'errors':{'cli_exit':1,'format':{'error':'message'},'optimistic_lock':'Use the latest revision when editing assets/jobs'}}

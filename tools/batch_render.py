@@ -81,7 +81,7 @@ def segment_roles(mode: str, has_audio: bool) -> dict[str, str]:
         return {}
     roles = {'<Picture 1>': '<Subject 1> takes identity and outfit from <Picture 1>.'}
     if mode == 'motion':
-        roles['<Video 1>'] = '<Video 1>: Guide for performance, timing and camera movement only.'
+        roles['<Video 1>'] = '<Video 1>: Motion data only. Read joint paths, expression changes, timing and camera movement.'
     elif mode == 'swap':
         roles['<Video 1>'] = '<Video 1>: Source of the performance, environment, timing and camera movement.'
     if has_audio:
@@ -101,9 +101,19 @@ def template_prompt(mode: str, detail: str, performer: str, has_audio: bool = Tr
         retention = identity + '\n<Scene 1>: background and setting fully_preserved from <Picture 1>.\n<Audio 1>: exact words, voice, breaths and timing fully_copy.'
         scene = '[Shot 1] A continuous view of the reference subject and scene. <Subject 1> (S1) articulates the actual phonemes in <Audio 1>, relaxing the jaw at pauses with natural blinks and restrained body motion. Keep the face visible with stable framing.'
     elif mode == 'motion':
-        summary = f'[reference generation] Animate <Subject 1> inside the environment from <Picture 1>, transferring only the performance and camera movement of {performer}.'
-        retention = identity + f'\n<Scene 1>: background, architecture, objects, colors and lighting fully_preserved from <Picture 1>.\n<Video 1>: gestures, body motion, head turns, expression, performance timing, lens perspective and camera trajectory attribute_transfer from {performer}; its original person, outfit and background are replaced.' + audio_retention
-        scene = f'[Shot 1] <Subject 1> performs the same actions and visible lip movements as {performer}, at the same time. Keep the subject, clothing and location from <Picture 1> throughout. The picture environment fills the frame edge to edge, revealing plausible views of that same environment as the guide camera angle changes. Match the guide framing and trajectory in one continuous take. Keep other visible subjects in the picture consistent.'
+        summary = ('[reference generation] Bring <Picture 1> to life. Render every frame as a new view of '
+                   '<Subject 1> in <Scene 1>. <Picture 1> is the sole visual source, including the first and last frames.')
+        retention = (identity +
+                     '\n<Scene 1>: layout, props, palette, lighting and background fully_preserved from <Picture 1>.'
+                     f'\n<Video 1>: attribute_transfer of motion only from {performer}. Retarget joint rotations, '
+                     'weight shifts, gaze and lip motion to the pictured anatomy at the original timing. '
+                     'Discard the guide face, body shape, clothing, people and scenery. Never copy or blend guide frames.'
+                     + audio_retention)
+        scene = ('[Shot 1] <Subject 1> is already present in <Scene 1> at the opening. The pictured face, '
+                 'body proportions, hair or fur, clothing and materials remain recognizable through turns and occlusions. '
+                 'Hands and feet make contact with surfaces in the pictured space. Follow the guide camera path '
+                 'in one continuous take, revealing natural extensions of <Scene 1> in the style of <Picture 1>. '
+                 'Keep other pictured subjects consistent.')
     else:
         summary = f'[reference generation] Replace {performer} in <Video 1> with <Subject 1>, including the exact outfit from <Picture 1>.'
         retention = identity + f'\n<Video 1>: body motion, head turns, gestures, expression, lens perspective and camera trajectory attribute_transfer from {performer}. Background, scene, lighting and timing fully_preserved from <Video 1>; replace only the selected performer and their outfit.' + audio_retention

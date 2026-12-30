@@ -140,6 +140,11 @@ def export(h,a):
 def remember(db,config,key):
     ref=config.get('story_ref')
     if not ref:return
+    if config.get('story_windows'):
+        from .continuity import parts
+        for window,prompt in zip(config['story_windows'],parts(config['prompt']),strict=True):
+            remember(db,dict(story_ref=window,prompt=prompt,asset_map=config['asset_map']),key)
+        return
     return insert(db,dict(parent=ref['id'],name=ref['name'][:490]+' · '+key[:6],source='Hub VLM',
                     positive=config['prompt'],negative=ref.get('negative',''),seconds=ref['seconds'],
                     assets=list(config['asset_map'])))

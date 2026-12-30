@@ -1,5 +1,6 @@
 """Batch operations, result metadata and discovery shared by the UI and CLI."""
 import json
+from fractions import Fraction
 import secrets
 import time
 from .core import encode, identifier, set_vram, batch
@@ -69,6 +70,9 @@ def change(config, data):
             if not isinstance(p,str) or not p.strip():raise ValueError('Empty prompt')
             if config.get('adapter')!='native':
                 batch.validate_prompt(p,'Batch edit',config['kind'],config['has_audio'])
+            if config['kind']=='native_long_video' and not config.get('comfy'):
+                from .continuity import compile_prompt
+                p=compile_prompt(p,config['frames'],config['options'],len(config.get('story_windows',[])))
             target['prompt']=p
 
 
@@ -79,6 +83,21 @@ def insert_batch(db, parent, configs, status, label):
                   VALUES(?,?,?,?,?,(SELECT COALESCE(MAX(position),0)+1 FROM batches),?)""",
                (key,parent['name']+' · '+label,parent['machine'],parent['kind'],status,now))
     for i,c in enumerate(configs):
+        # Only migrate new copies. Leave previously dispatched jobs and retries frozen.
+        if c.get('options',{}).get('latent_upscaler') and not c.get('latent_target_size') and c.get('megapixels'):
+            from .latent import plan_upscale
+            cap=int(Fraction(str(c['megapixels']))*1_000_000)
+            aspect=c['aspect_ratio']
+            if aspect=='original':
+                ref=c.get('source') or c['images'][0]
+                row=db.execute('SELECT info FROM assets WHERE id=?',(ref['id'],)).fetchone()
+                ratio=batch.display_ratio(json.loads(row['info']))
+            else:
+                ratio=Fraction(aspect.replace(':','/'))
+            geo=batch.geometry(ratio,cap)
+            c['size']='x'.join(map(str,geo['native']))
+            c['final_size']='x'.join(map(str,geo['final']))
+            plan_upscale(c,cap)
         db.execute('INSERT INTO jobs(id,batch,position,status,config,created,updated) VALUES(?,?,?,?,?,?,?)',
                    (identifier(),key,i,status,encode(c),now,now))
     return key
@@ -133,7 +152,7 @@ def regenerate(h,a):
         if not row or row['status']!='succeeded':raise ValueError('Select a completed render')
         parent=db.execute('SELECT * FROM batches WHERE id=?',(row['batch'],)).fetchone()
         c=json.loads(row['config'])
-        if c.get('output_ext','mp4') not in ('mp4','png','wav') or c['kind']=='upscale':
+        if c.get('output_ext','mp4') not in ('mp4','png','wav') or 'seed' not in c:
             raise ValueError('Choose a seeded render')
         for asset in [*c.get('images',[]),*c.get('asset_map',{}).values(),c.get('source')]:
             if asset and not (h.data/'blobs'/asset['blob']).is_file():
@@ -262,6 +281,15 @@ def overview(h):
             'dismissed_issues':hidden,'history':history}
 
 
+def input_ids(c):
+    """Include older segment jobs, native extras and references only once per job."""
+    ids=set(c.get('asset_map') or {})
+    for field in ('images','original_images','refs','sources','voices'):
+        ids.update(a['id'] for a in c.get(field) or [] if isinstance(a,dict) and a.get('id'))
+    if (c.get('source') or {}).get('id'):ids.add(c['source']['id'])
+    return {key.removesuffix('~voice') for key in ids}
+
+
 def result_links(h, key=None):
     """Index actual media inputs once per listing, independent of library size."""
     with h.db() as db:
@@ -279,8 +307,7 @@ def result_links(h, key=None):
             files=json.loads(row['files'])
             if filename not in files:continue
             c=json.loads(row['config'])
-            ids=set(c.get('asset_map') or {})
-            ids.update(x['id'] for x in [*(c.get('images') or []),c.get('source')] if x and x.get('id'))
+            ids=input_ids(c)
             if key is not None and key not in ids:continue
             if not ids:continue
             try:
@@ -294,7 +321,15 @@ def result_links(h, key=None):
 def library(h,category):
     from collections import Counter
     items=h.assets(category)
-    counts=Counter(key for ids,_ in result_links(h) for key in ids) if items else {}
+    if not items:return []
+    # Gallery links expire when media or history is removed. Frozen jobs survive both.
+    counts=Counter()
+    with h.db() as db:
+        rows=db.execute("""SELECT j.config FROM jobs j JOIN batches b ON b.id=j.batch
+            WHERE j.status='succeeded' AND j.skipped=0
+            AND b.kind NOT IN ('character_prompt','motion_prompt','enhance_prompt')""")
+        for row in rows:
+            counts.update(input_ids(json.loads(row['config'])))
     return [dict(a,usage_count=counts.get(a['id'],0)) for a in items]
 
 

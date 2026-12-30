@@ -88,7 +88,7 @@ def plan_request(args):
     request=read_json('@'+str(args.file)) if args.file else {}
     if not isinstance(request,dict):raise ValueError('Plan JSON must be an object')
     request=normalize_cli_files(request,args.file.resolve().parent if args.file else Path.cwd())
-    for key in ('kind','machine','name','seconds','megapixels','aspect_ratio','seed','image_count','chunk_seconds','overlap_seconds'):
+    for key in ('kind','machine','name','seconds','megapixels','aspect_ratio','seed','image_count','chunk_seconds','overlap_seconds','performer','pose_priority','motion_tail','target_segments'):
         value=getattr(args,key,None)
         if value is not None:request[key]=value
     for key in ('cpu','vram_gb','visual_draft'):
@@ -100,7 +100,8 @@ def plan_request(args):
         if not isinstance(options,dict) or not isinstance(request.get('options',{}),dict):raise ValueError('Native options must be an object')
         request['options']=dict(request.get('options',{}),**options)
     options={key:getattr(args,key) for key in ('lora','spectral','upscaler','snapback','control_strength',
-             'control_start','control_end','anchor_frames','anchor_audio','soft_anchor','preview_only','tracking_id',
+             'control_start','control_end','anchor_side','prefix_noise_aug','latent_chain','keep_latent',
+             'initial_latent_id','latent_upscaler','spark_warmup','decode_format','decode_overlap','decode_overlaps','anchor_frames','anchor_audio','soft_anchor','preview_only','tracking_id',
              'face_target','face_vae','max_face_px','crop_mp','crop_scale','split_scenes','vosr2','blend_px') if getattr(args,key,None) is not None}
     if options:
         if not isinstance(request.get('options',{}),dict):raise ValueError('Native options must be an object')
@@ -111,13 +112,14 @@ def plan_request(args):
             if not isinstance(request.get(field,[]),list):raise ValueError(field+' must be an array')
             request.setdefault(field,[]).extend(ids)
     if args.task_only:request['task_only']=True
+    if args.no_pack_voice:request['pack_voice']=False
     if args.mask_prompt is not None:
         request.setdefault('options',{})['mask_prompt']=args.mask_prompt
         if request.get('kind')!='facefix_pro':request['options']['auto_mask']='sam3'
     if args.audio_mode:
         if not isinstance(request.get('options',{}),dict):raise ValueError('Native options must be an object')
         request.setdefault('options',{})['audio']=args.audio_mode
-    for flag,field in (('image','images'),('secondary_image','secondary_images'),('control_image','control_image'),('video','videos'),('audio','audio'),('first_frame','first_frames'),('last_frame','last_frames'),('canvas','canvas'),('mask','mask')):
+    for flag,field in (('image','images'),('secondary_image','secondary_images'),('control_image','control_image'),('video','videos'),('latent','latents'),('audio','audio'),('first_frame','first_frames'),('last_frame','last_frames'),('canvas','canvas'),('mask','mask')):
         values=getattr(args,flag,None)
         if values:
             if not isinstance(request.get('files',{}),dict):raise ValueError('files must be an object')
@@ -125,6 +127,52 @@ def plan_request(args):
             request['files'][field].extend(str(Path(value).expanduser().resolve()) for value in values)
     if not request.get('kind') or not request.get('machine'):raise ValueError('Specify --kind and --machine, or include kind/machine in --file')
     return request
+
+
+def plan_followup(args,payload):
+    """Validate the entire CLI pipeline before importing files or creating a draft."""
+    from .story_skills import choices
+    kind=payload['kind']
+    for key in ('align_pose','enhance'):
+        flag=payload.pop(key,False)
+        if type(flag)!=bool:raise ValueError(key+' must be a boolean')
+        if flag:setattr(args,key,True)
+    for key in ('pose_method','pose_hint','enhance_machine','route','brief'):
+        if key in payload:
+            value=payload.pop(key)
+            if not isinstance(value,str):raise ValueError(key+' must be text')
+            if getattr(args,key) is None:setattr(args,key,value)
+    if args.pose_method and args.pose_method not in ('ideogram','outline','controlnet','h3'):
+        raise ValueError('Unknown pose method')
+    if 'pose_priority' in payload and type(payload['pose_priority'])!=bool:
+        raise ValueError('pose_priority must be a boolean')
+    if kind!='motion' and (args.align_pose or 'pose_priority' in payload):
+        raise ValueError('--align-pose and --[no-]pose-priority require --kind motion')
+    if not args.align_pose and (args.pose_method or args.pose_hint):
+        raise ValueError('Use --align-pose with --pose-method or --pose-hint')
+    if args.performer and kind not in ('motion','swap'):
+        raise ValueError('--performer requires motion or swap')
+    if not args.enhance and (args.enhance_machine or args.route or args.brief or args.brief_file):
+        raise ValueError('Use --enhance with --enhance-machine, --route or --brief/--brief-file')
+    options={}
+    if args.enhance:
+        routes=choices(kind)
+        if not routes:raise ValueError(f'{kind} has no editable generation prompt to enhance')
+        if args.route and args.route not in {r['id'] for r in routes}:
+            raise ValueError('Unsupported story route for '+kind)
+        brief=args.brief_file.read_text(encoding='utf-8-sig') if args.brief_file else args.brief
+        if brief and len(brief)>12000:raise ValueError('Story brief must be at most 12000 characters')
+        if brief:options['brief']=brief
+        if args.route:options['route']=args.route
+        if args.enhance_machine:options['machine']=args.enhance_machine
+    if args.align_pose:
+        if args.pose_hint:
+            if len(args.pose_hint)>1000:raise ValueError('Pose instruction must be at most 1000 characters')
+            options['hint']=args.pose_hint
+        return 'align_pose',dict(options,method=args.pose_method or 'ideogram',enhance=args.enhance,auto_enqueue=args.enqueue)
+    if args.enhance:
+        return 'enhance',dict(options,auto_apply=True,auto_enqueue=args.enqueue)
+    return ('enqueue' if args.enqueue else None),{}
 
 
 def pose_flags(cmd):
@@ -194,7 +242,7 @@ def parser():
                 else:
                     listing.add_argument('--status'); listing.add_argument('--machine'); listing.add_argument('--newest', action='store_true')
         if family == 'machines':
-            for name in ('loras','h3-models'):sub.add_parser(name).add_argument('id')
+            for name in ('loras','h3-models','profile-models'):sub.add_parser(name).add_argument('id')
             budget=sub.add_parser('set-default-vram',help='Set the VRAM budget for future drafts')
             budget.add_argument('id')
             vram_flags(budget,required=True)
@@ -207,6 +255,13 @@ def parser():
             check = sub.add_parser('check'); check.add_argument('id')
             pause = sub.add_parser('pause'); pause.add_argument('id'); pause.add_argument('--resume', action='store_true')
         if family == 'assets':
+            pack=sub.add_parser('pack',help='Import files together as one reference pack')
+            pack.add_argument('paths',nargs='+',type=Path)
+            pack.add_argument('--category',required=True,choices=['ref_char','ref_objects'])
+            pack.add_argument('--name',required=True)
+            duplicate=sub.add_parser('copy',help='Copy an entire reference pack')
+            duplicate.add_argument('id');duplicate.add_argument('--revision',type=int,required=True)
+            duplicate.add_argument('--name',required=True)
             remove=sub.add_parser('delete');remove.add_argument('id');remove.add_argument('--revision',type=int,required=True)
             rename=sub.add_parser('rename');rename.add_argument('id');rename.add_argument('--revision',type=int,required=True);rename.add_argument('--name',required=True)
             fill = sub.add_parser('fill-prompts', help='Create drafts for all missing character/scene prompts')
@@ -217,7 +272,7 @@ def parser():
                 group=imp.add_mutually_exclusive_group()
                 group.add_argument('--'+field)
                 group.add_argument('--'+field+'-file',type=Path)
-            reader=sub.add_parser('read',help='Read library metadata and optionally copy original bytes to a new file')
+            reader=sub.add_parser('read',help='Read metadata and optionally export to a new file (.zip for packs)')
             reader.add_argument('id');reader.add_argument('--output',type=Path)
             sub.add_parser('usage').add_argument('id')
             scan = sub.add_parser('scan'); scan.add_argument('--root')
@@ -248,11 +303,13 @@ def parser():
             plan = sub.add_parser('plan',help='Plan from JSON and/or external file paths; imports are automatic')
             plan.add_argument('--file',type=Path)
             plan.add_argument('--task-only',action='store_true',help='Keep new inputs out of the library for this task')
+            plan.add_argument('--no-pack-voice',action='store_true',help='Skip automatic pack audio references')
             plan.add_argument('--mask-prompt',help='SAM3.1 keyword for Inpainting or FaceFix')
             for key in ('kind','machine','name'):plan.add_argument('--'+key)
             for key in ('image','video','audio','first-frame','last-frame','canvas','mask'):
                 plan.add_argument('--'+key,action='append',help='One external file path' if key=='mask' else 'External file path; repeat for multiple references')
             for key in ('seconds','megapixels','chunk-seconds','overlap-seconds'):plan.add_argument('--'+key,type=float)
+            plan.add_argument('--target-segments',type=int,help='Approximate segment count for native_long_video. Omit for automatic planning.')
             for key in ('image-id','secondary-id','source-id','voice-id'):
                 plan.add_argument('--'+key,action='append',help='Existing library ID. Repeat for ordered inputs')
             plan.add_argument('--secondary-image',action='append',help='Ordered additional reference path for image_edit, character_designer or ideogram_edit')
@@ -272,6 +329,18 @@ def parser():
             plan.add_argument('--upscaler',help='For example seedvr2-7b:x2')
             for key in ('control-strength','control-start','control-end'):plan.add_argument('--'+key,type=float)
             plan.add_argument('--anchor-frames',type=int)
+            plan.add_argument('--anchor-side',choices=('head','tail'))
+            plan.add_argument('--prefix-noise-aug',type=float)
+            plan.add_argument('--initial-latent-id',help='Continue from the last 39 frames of this saved H3 latent')
+            plan.add_argument('--latent-chain',action=argparse.BooleanOptionalAction)
+            plan.add_argument('--keep-latent',action=argparse.BooleanOptionalAction)
+            plan.add_argument('--latent',action='append',help='Completed H3 .safetensors file, in playback order')
+            plan.add_argument('--latent-upscaler',help='Model or path with optional modifiers. --megapixels caps the final output, :x2 halves the initial width and height.')
+            plan.add_argument('--spark-warmup',type=float,help='Stage 2 warmup fraction (0..1)')
+            plan.add_argument('--decode-format',choices=('mp4','png','safetensors'))
+            def overlap(value):return 'auto' if value=='auto' else int(value)
+            plan.add_argument('--decode-overlap',type=overlap)
+            plan.add_argument('--join-overlap',dest='decode_overlaps',type=overlap,action='append')
             for key in ('anchor-audio','soft-anchor'):plan.add_argument('--'+key,action=argparse.BooleanOptionalAction)
             plan.add_argument('--aspect-ratio');plan.add_argument('--seed',type=int)
             prompt=plan.add_mutually_exclusive_group();prompt.add_argument('--prompt');prompt.add_argument('--prompt-file',type=Path)
@@ -279,7 +348,19 @@ def parser():
             plan.add_argument('--audio-mode',choices=('selected','generate','none','forced'))
             plan.add_argument('--visual-draft',action='store_true',default=argparse.SUPPRESS,help='Allow motion, swap and lip drafts with uncaptioned images')
             plan.add_argument('--cpu',action='store_true',default=argparse.SUPPRESS)
-            plan.add_argument('--enqueue',action='store_true',help='Submit the created draft after planning')
+            plan.add_argument('--performer',help='Select the motion or swap performer in the built-in prompt')
+            plan.add_argument('--pose-priority',action=argparse.BooleanOptionalAction,help='Motion text instruction only (default on)')
+            plan.add_argument('--motion-tail',action=argparse.BooleanOptionalAction,help='Continue Motion Control segments from the previous generated tail (default on)')
+            plan.add_argument('--align-pose',action='store_true',help='Motion only: queue starting image alignment before enhancement or rendering')
+            plan.add_argument('--pose-method',choices=('ideogram','outline','controlnet','h3'),help='Alignment method (default ideogram)')
+            plan.add_argument('--pose-hint',help='Optional starting pose instruction')
+            plan.add_argument('--enhance',action='store_true',help='Queue VLM enhancement and apply to unchanged drafts for tasks with catalog story_routes')
+            plan.add_argument('--enhance-machine',help='VLM machine, defaults to --machine')
+            plan.add_argument('--route',help='Enhancement route from catalog story_routes (default auto)')
+            notes=plan.add_mutually_exclusive_group()
+            notes.add_argument('--brief')
+            notes.add_argument('--brief-file',type=Path)
+            plan.add_argument('--enqueue',action='store_true',help='Queue renders only after requested preparation succeeds')
             vram_flags(plan)
             for name in ('get', 'enqueue', 'cancel', 'delete'):
                 sub.add_parser(name).add_argument('id')
@@ -360,6 +441,7 @@ def main():
                 elif args.action=='regenerate':
                     payload.update(same_seed=args.same_seed,enqueue=args.enqueue)
                 elif args.action=='h3-models':op='machines.h3_models'
+                elif args.action=='profile-models':op='machines.profile_models'
                 elif args.action=='set-default-vram':
                     op='machines.set_default_vram'
                     payload['vram_gb']=args.vram_gb
@@ -377,7 +459,9 @@ def main():
                         if args.machine:payload['machine']=args.machine
                         if args.brief or args.brief_file:
                             payload['brief']=args.brief_file.read_text(encoding='utf-8-sig') if args.brief_file else args.brief
-                elif args.action=='plan':payload=plan_request(args)
+                elif args.action=='plan':
+                    payload=plan_request(args)
+                    phase,options=plan_followup(args,payload)
                 elif args.action=='save':payload={'config':read_json('@'+str(args.file))}
                 elif args.action in ('resources','skip','cancel') and (args.command=='jobs' or args.action=='resources'):
                     if args.action=='resources':payload['vram_gb']=args.vram_gb
@@ -394,7 +478,9 @@ def main():
                     if args.name is not None:payload['name']=args.name
                 elif args.action == 'import-result':
                     op='jobs.import_result';payload.update(name=args.name,category=args.category,artifact=args.artifact)
-                elif args.action == 'rename':
+                elif args.action=='pack':
+                    payload.update(name=args.name,category=args.category,paths=[str(p.expanduser().resolve()) for p in args.paths])
+                elif args.action in ('rename','copy'):
                     payload.update(name=args.name,revision=args.revision)
                 elif args.action == 'delete' and args.command=='assets':payload['revision']=args.revision
                 elif args.action == 'clear-completed':
@@ -434,7 +520,19 @@ def main():
                         return 1 if state['status'] == 'failed' else 0
                     time.sleep(2)
             result = call(data, args.port, op, payload)
-            if args.command=='assets' and args.action=='read' and args.output:
+            if args.command=='assets' and args.action=='read' and args.output and 'pack' in result['info']:
+                from .packs import archive
+                target=args.output.expanduser().absolute()
+                if target.suffix.lower()!='.zip':raise ValueError('Use a new .zip file for the entire pack')
+                with target.open('xb') as dest:
+                    try:
+                        archive(data,result,dest)
+                    except BaseException:
+                        dest.close()
+                        target.unlink(missing_ok=True)
+                        raise
+                result['output']=str(target)
+            elif args.command=='assets' and args.action=='read' and args.output:
                 from .agent import blob_name
                 import hashlib
                 source=data/'blobs'/blob_name(result['blob'])
@@ -452,10 +550,17 @@ def main():
                         target.unlink(missing_ok=True)
                         raise
                 result['output']=str(target)
-            if args.command=='batches' and args.action=='plan' and args.enqueue:
-                try:result=call(data,args.port,'batches.enqueue',{'id':result['id']})
+            if args.command=='batches' and args.action=='plan' and phase:
+                try:
+                    if phase=='align_pose':
+                        options['revisions']={j['id']:j['revision'] for j in result['jobs']}
+                    worker=call(data,args.port,'batches.'+phase,dict(options,id=result['id']))
+                    if phase=='enqueue':
+                        result=worker
+                    else:
+                        result['preparation']=dict(phase=phase,batch_id=worker['id'],auto_enqueue=args.enqueue)
                 except Exception as exc:
-                    print(json.dumps({'error':str(exc),'batch_id':result['id'],'phase':'enqueue','hint':'Inspect this batch before retrying; do not create a duplicate plan.'},ensure_ascii=False),file=sys.stderr)
+                    print(json.dumps({'error':str(exc),'batch_id':result['id'],'phase':phase,'hint':'Inspect this batch before retrying; do not create a duplicate plan.'},ensure_ascii=False),file=sys.stderr)
                     return 1
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0

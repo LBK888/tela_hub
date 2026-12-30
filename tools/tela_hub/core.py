@@ -26,9 +26,9 @@ import batch_render as batch
 from .catalog import TASKS, supports_vram
 
 KINDS = tuple(TASKS)
-CATEGORIES = {'ref_char': batch.IMAGES, 'ref_pics': batch.IMAGES,
+CATEGORIES = {'ref_char': batch.IMAGES, 'ref_objects': batch.IMAGES, 'ref_pics': batch.IMAGES,
               'ref_vids': batch.VIDEOS, 'ref_voice': batch.AUDIOS,
-              'ref_masks': batch.IMAGES | batch.VIDEOS, 'ref_mods': {'.safetensors'}}
+              'ref_masks': batch.IMAGES | batch.VIDEOS, 'ref_mods': {'.safetensors'}, 'ref_latents': {'.safetensors'}}
 ACTIVE = ('starting', 'running', 'waiting', 'comparing', 'collecting', 'cancelling', 'orphaned')
 END = ('succeeded', 'failed', 'cancelled')
 UNSET = object()
@@ -49,15 +49,21 @@ def set_vram(config, value):
     if config.get('comfy') and value is not None:raise ValueError('ComfyUI manages VRAM in its own workflow')
     if not supports_vram(config['kind']):raise ValueError('VRAM budget does not apply to this task')
     validate_vram(value)
+    previous=config.get('options',{}).get('vram_budget','auto')
     config['vram_gb']=float(value) if value is not None else None
     config['vram_budget']=format(value,'.12g')+'gb' if value is not None else 'auto'
     if config.get('adapter')=='native':config['options']=dict(config['options'],vram_budget=config['vram_budget'])
+    if config.get('window_planning') and previous!=config['vram_budget']:
+        from .continuity import configure_windows,parts
+        old=config['options']['window_frames'],config['options']['window_overlap']
+        configure_windows(config,config['window_planning'])
+        if len(parts(config['prompt']))>1 and old!=(config['options']['window_frames'],config['options']['window_overlap']):
+            raise ValueError('The new VRAM budget changes the scripted timeline. Create a new draft and replan the prompts.')
 
-POSE_RULE = ('Performance and starting-pose priority: at the very first frame and throughout the clip, '
-             'match the selected performer in <Video 1>: body pose, limb configuration, head direction, '
-             'gaze, facial performance, movement timing and camera viewpoint. Adapt the character from '
-             '<Picture 1> to that video pose; do not retain or animate the still image\'s pose. '
-             '<Picture 1> supplies identity, outfit, species, visual style and environment only. ')
+POSE_RULE = ('Performance and starting-pose priority: pose the character from <Picture 1> in its own setting '
+             'from frame one. Use the selected performer in <Video 1> only for the starting joint angles, '
+             'head direction, gaze and subsequent motion timing. Adapt the pose to the pictured proportions. '
+             'In any visual conflict preserve the identity, outfit, style and environment of <Picture 1>.')
 
 
 def identifier():
@@ -118,6 +124,8 @@ class Hub:
                 db.execute('ALTER TABLE assets ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0')
             if 'task_only' not in {r['name'] for r in db.execute('PRAGMA table_info(assets)')}:
                 db.execute('ALTER TABLE assets ADD COLUMN task_only INTEGER NOT NULL DEFAULT 0')
+            from .packs import migrate
+            migrate(db)
             if 'completed_at' not in {r['name'] for r in db.execute('PRAGMA table_info(batches)')}:
                 db.execute('ALTER TABLE batches ADD COLUMN completed_at REAL')
                 db.execute('''UPDATE batches SET completed_at=COALESCE(
@@ -172,10 +180,11 @@ class Hub:
     def _missing(what):
         raise ValueError(f'Unknown {what}')
 
-    def vlm_machine(self,key):
+    def vlm_machine(self,key,magic=False):
         machine=self.machine(key)
-        if not machine.get('vlm_enabled',True) or not (machine.get('health') or {}).get('vlm_ready'):
-            raise ValueError('Optional VLM unavailable. Enable and check VLM in Machine settings or use a manual prompt.')
+        health=machine.get('health') or {}
+        if not machine.get('vlm_enabled',True) or not health.get('vlm_ready'):
+            raise ValueError('Optional VLM unavailable. Enable and check Muse Glimmer in Machine settings or use a manual prompt.')
         return machine
 
     def set_comfy_root(self, key, path, expected=None):
@@ -253,43 +262,61 @@ class Hub:
                        (config['id'], encode(config)))
         return config
 
+    def store_blob(self, path, suffix):
+        from .agent import digest
+        sha = digest(path)
+        target = self.data / 'blobs' / (sha + suffix)
+        if not target.exists():
+            temporary = target.with_name(target.name + '.' + identifier() + '.tmp')
+            try:
+                shutil.copy2(path, temporary)
+                if digest(temporary) != sha:
+                    raise ValueError('Asset changed during import; retry after writing it')
+                os.replace(temporary, target)
+            finally:
+                temporary.unlink(missing_ok=True)
+        return target
+
     def asset_import(self, path, category, name=None, original=None, *, task_only=False, description=None, scene=None):
         if any(text is not None and not isinstance(text,str) for text in (description,scene)):
             raise ValueError('Asset description and scene must be strings')
         if category not in CATEGORIES:
             raise ValueError('Unknown asset category')
         path = Path(path).resolve(strict=True)
+        if path.is_dir():
+            from .packs import create
+            return create(self,sorted(p for p in path.iterdir() if p.is_file() and p.name!='tela-pack.json'),
+                          category,name or path.name,description,scene or '')
         name = Path(name or path.name).name
         suffix = Path(name).suffix.lower()
         if suffix not in CATEGORIES[category]:
             raise ValueError(f'Unsupported file type for {category}: {suffix}')
-        from .agent import digest
-        sha = digest(path)
-        blob = sha + suffix
-        target = self.data / 'blobs' / blob
-        if not target.exists():
-            temporary = target.with_name(blob + '.' + identifier() + '.tmp')
-            shutil.copy2(path, temporary)
-            if digest(temporary) != sha:
-                temporary.unlink()
-                raise ValueError('Asset changed during import; retry after writing it')
-            os.replace(temporary, target)
-        info = media_info(target) if category != 'ref_mods' else {'streams':[], 'format':{}}
+        target = self.store_blob(path, suffix)
+        blob = target.name
+        if category=='ref_latents':
+            from .latent import inspect_latent
+            info=inspect_latent(target)
+        else:
+            info = media_info(target) if category != 'ref_mods' else {'streams':[], 'format':{}}
         streams = info['streams']
         required = 'audio' if category == 'ref_voice' else 'video'
         if category != 'ref_mods' and not any(s['codec_type'] == required for s in streams):
             raise ValueError('Asset does not contain the required media stream')
+        if category in ('ref_char','ref_objects') and not task_only:
+            from .packs import checked_name
+            info=dict(info,pack=dict(cover=blob,members=[dict(role='image',name=checked_name(name),
+                                                             blob=blob,bytes=target.stat().st_size)]))
         def sidecar(kind):
             side = path.with_name(path.name + '.' + kind + '.txt')
             return side.read_text(encoding='utf-8-sig').strip() if side.is_file() else ''
         key = identifier()
         with self.db(True) as db:
-            old = db.execute('SELECT id,deleted,task_only FROM assets WHERE category=? AND blob=?', (category, blob)).fetchone()
+            old = db.execute("SELECT id,deleted,task_only FROM assets WHERE category=? AND blob=? AND pack_key=''", (category, blob)).fetchone()
             if old:
                 # Reusing a library file for one job must never hide it.
                 if old['deleted'] or old['task_only'] and not task_only:
-                    db.execute('UPDATE assets SET deleted=0,task_only=?,name=?,revision=revision+1 WHERE id=?',
-                               (int(task_only),name,old['id']))
+                    db.execute('UPDATE assets SET deleted=0,task_only=?,name=?,info=?,revision=revision+1 WHERE id=?',
+                               (int(task_only),name,encode(info),old['id']))
                 key=old['id']
             else:
                 db.execute('INSERT INTO assets(id,category,name,blob,original,info,description,scene,created,task_only) VALUES(?,?,?,?,?,?,?,?,?,?)',
@@ -303,7 +330,7 @@ class Hub:
         name=str(name).strip()
         if not name or len(name)>180 or any(c in name for c in '<>:"/\\|?*') or any(ord(c)<32 for c in name):
             raise ValueError('Use a nonempty filename without path or special characters')
-        suffix=Path(asset['blob']).suffix
+        suffix='' if 'pack' in asset['info'] else Path(asset['blob']).suffix
         if not name.lower().endswith(suffix):name+=suffix
         with self.db(True) as db:
             if not db.execute('UPDATE assets SET name=?,revision=revision+1 WHERE id=? AND revision=? AND deleted=0',(name,key,int(revision))).rowcount:
@@ -340,11 +367,14 @@ class Hub:
         if snapshot is None:self.update_job(key,job['status'],remote,job.get('error'))
         return asset
 
-    def import_result(self,key,name,category=None,artifact=None):
+    def import_result(self,key,name,category=None,artifact=None,*,task_only=False):
         from .artifacts import result_path,verified
         job=self.job(key);remote=job.get('remote') or {}
         artifact=artifact or 'output.'+job['config'].get('output_ext','mp4')
-        choices={'.png':('ref_pics','ref_char','ref_masks'),'.mp4':('ref_vids','ref_masks'),'.wav':('ref_voice',),'.safetensors':('ref_mods',)}
+        config=job['config']
+        # Legacy jobs could publish RefMods without a dedicated task kind.
+        is_latent=config['kind']=='latent_decode' or config.get('options',{}).get('keep_latent')
+        choices={'.png':('ref_pics','ref_char','ref_objects','ref_masks'),'.mp4':('ref_vids','ref_masks'),'.wav':('ref_voice',),'.safetensors':('ref_latents',) if is_latent else ('ref_mods',)}
         categories=choices.get(Path(artifact).suffix,())
         category=category or next(iter(categories),None)
         if category not in categories:raise ValueError('Invalid asset category for this output')
@@ -356,7 +386,8 @@ class Hub:
         if not label or len(label)>180 or any(c in label for c in '<>:"/\\|?*') or any(ord(c)<32 for c in label):raise ValueError('Invalid asset name')
         suffix=Path(artifact).suffix
         if not label.lower().endswith(suffix):label+=suffix
-        asset=self.asset_import(path,category,label)
+        asset=self.asset_import(path,category,label,task_only=task_only)
+        if task_only:return asset
         if asset['name']!=label:asset=self.asset_rename(asset['id'],asset['revision'],label)
         remote=dict(remote,result_assets=dict(remote.get('result_assets',{}),**{artifact:asset['id']}))
         if category=='ref_mods':remote['refmod_asset_id']=asset['id']
@@ -365,11 +396,17 @@ class Hub:
 
     def import_folder(self, root):
         result = []
+        from .agent import digest
+        with self.db() as db:
+            row=db.execute("SELECT value FROM settings WHERE key='archived_character_blobs'").fetchone()
+            archived=set(json.loads(row[0])) if row else set()
         for category, extensions in CATEGORIES.items():
             folder = Path(root) / category
             if folder.is_dir():
                 for path in sorted(folder.iterdir()):
                     if path.is_file() and path.suffix.lower() in extensions and not path.name.startswith('.'):
+                        if category=='ref_char' and archived and digest(path)+path.suffix.lower() in archived:
+                            continue
                         result.append(self.asset_import(path, category)['id'])
         return {'imported': len(result), 'ids': result}
 
@@ -377,6 +414,7 @@ class Hub:
     def asset_row(row):
         item = dict(row)
         item['info'] = json.loads(item['info'])
+        item.pop('pack_key',None)
         return item
 
     def assets(self, category=None):
@@ -389,6 +427,9 @@ class Hub:
             return dict.fromkeys(CATEGORIES, 0) | {r['category']: r['n'] for r in db.execute('SELECT category,COUNT(*) n FROM assets WHERE deleted=0 AND task_only=0 GROUP BY category')}
 
     def asset(self, key):
+        if isinstance(key,str) and key.endswith('~voice'):
+            from .packs import voice_reference
+            return voice_reference(self.asset(key[:-6])) or self._missing('pack voice')
         with self.db() as db:
             row = db.execute('SELECT * FROM assets WHERE id=?', (key,)).fetchone()
             return self.asset_row(row) if row else self._missing('asset')
@@ -402,9 +443,17 @@ class Hub:
             notes=db.execute("SELECT data FROM media_notes WHERE scope='asset' AND item=?",(key,)).fetchone()
         path=self.data/'blobs'/blob_name(asset['blob'])
         if not path.is_file():raise ValueError('Managed asset file is unavailable')
+        if 'pack' in asset['info']:
+            members=asset['info']['pack']['members']
+            for m in members:
+                source=self.data/'blobs'/blob_name(m['blob'])
+                if not source.is_file() or source.stat().st_size!=m['bytes']:
+                    raise ValueError('Missing or incomplete pack file: '+m['name'])
+            return dict(asset,notes=json.loads(notes[0]) if notes else {},bytes=sum(m['bytes'] for m in members),
+                        media_path='/media/pack/'+key,thumbnail_path='/media/thumb/'+key)
         return dict(asset,notes=json.loads(notes[0]) if notes else {},bytes=path.stat().st_size,
                     sha256=asset['blob'].split('.')[0],media_path='/media/asset/'+key,
-                    thumbnail_path=None if asset['category'] in ('ref_mods','ref_voice') else '/media/thumb/'+key)
+                    thumbnail_path=None if asset['category'] in ('ref_mods','ref_latents','ref_voice') else '/media/thumb/'+key)
 
     def asset_edit(self, key, revision, description, scene):
         with self.db(True) as db:
@@ -415,6 +464,36 @@ class Hub:
         return self.asset(key)
 
     def plan(self, request):
+        if 'prompts' in request:
+            prompts=request['prompts']
+            fields=TASKS.get(request.get('kind'),{}).get('form',{}).get('fields',[])
+            if 'prompt' not in fields or 'prompt' in request:
+                raise ValueError('Use prompts instead of prompt on a workflow with a prompt field')
+            if not isinstance(prompts,list) or not prompts or any(not isinstance(p,str) or not p.strip() for p in prompts):
+                raise ValueError('Supply a nonempty list of nonempty prompts')
+        if 'prompt_seconds' in request:
+            from . import continuity, native_job
+            if request.get('kind')!='native_long_video' or request.get('comfy') or not request.get('prompts'):
+                raise ValueError('Use prompt_seconds with native Long Video prompts')
+            durations=request['prompt_seconds']
+            if (not isinstance(durations,list) or len(durations)!=len(prompts)
+                or any(type(d) not in (int,float) or not 0.2<=d<=600 for d in durations)):
+                raise ValueError('Supply one duration (0.2 to 600 seconds) per prompt')
+            if any(len(continuity.parts(p))!=1 or continuity.HEADER.search(p) for p in prompts):
+                raise ValueError('Use one prompt per segment without nested window delimiters')
+            options=dict(request.get('options',{}))
+            if any(k in request for k in ('frames','seconds','target_segments')) or set(options)&{'window_frames','window_overlap','latent_lengths'}:
+                raise ValueError('Segment durations replace total duration and manual window settings')
+            chain=options.get('latent_chain',native_job.default_latent_chain(self.machine(request['machine'])))
+            geometry=continuity.latent_scene_geometry if chain else continuity.scene_geometry
+            frames,windows=geometry([dict(seconds=d) for d in durations])
+            request=dict(request,frames=frames,prompt=continuity.SEPARATOR.join(prompts),
+                         options={**options,**windows,'latent_chain':chain})
+            del request['prompts'],request['prompt_seconds']
+        if 'motion_tail' in request and (request.get('kind')!='motion' or type(request['motion_tail']) is not bool):
+            raise ValueError('motion_tail is a boolean for Motion Control only')
+        if request.get('target_segments') is not None and (request.get('kind')!='native_long_video' or request.get('comfy')):
+            raise ValueError('target_segments is only for native Long Video')
         if 'image_count' in request and request.get('kind') not in ('image_edit','character_designer','ideogram','ideogram_edit'):
             raise ValueError('image_count applies only to multi-reference editing, Character Designer and Ideogram')
         if request.get('secondary_images') and request.get('kind') not in ('image_edit','ideogram_edit','character_designer'):
@@ -427,6 +506,10 @@ class Hub:
         kind = request['kind']
         if kind not in KINDS:
             raise ValueError('Unsupported job kind')
+        if TASKS[kind].get('adapter') in ('segments','vlm'):
+            from .catalog import LATENT_FIELDS
+            if any(set(request.get('options',{})).intersection(fields) for fields in LATENT_FIELDS.values()):
+                raise ValueError('Use native Long Video, Extend, or another supported H3 task for latent options')
         if TASKS[kind].get('adapter') not in ('segments','vlm'):
             return self.plan_native(request)
         machine = self.machine(request['machine'])
@@ -455,6 +538,7 @@ class Hub:
             snapshots = [dict(self.snapshot(a), missing_fields=self.missing_prompt_fields(a),
                               description=a['description'], scene=a['scene']) for a in images]
             configs = [dict(kind=kind, machine=machine, images=snapshots,
+                            muse_files=(machine.get('health') or {}).get('muse_files'),
                             cpu=bool(request.get('cpu')), missing_only=missing_only)]
         else:
             sources = [self.asset(i) for i in dict.fromkeys(request.get('sources', []))]
@@ -512,12 +596,17 @@ class Hub:
                 detail = image['description'].strip()
                 if not detail and request.get('visual_draft',True) is True:
                     detail='The primary subject in <Picture 1>, preserving their full visual identity, clothing and rendering style.'
-                if not detail and not request.get('prompt'):
+                override = request.get('prompt') or ''
+                if not detail and not override.strip():
                     raise ValueError(f'{image["name"]}: generate or enter its character description first')
-                text = request.get('prompt') or batch.template_prompt(kind, detail, request.get('performer') or 'the main performer in <Video 1>',
-                                                                     has_audio, image['scene'] or None if kind == 'motion' else None)
-                if kind == 'motion' and request.get('pose_priority', True) and POSE_RULE.strip() not in text:
-                    text = text.replace('retention_analysis:\n', 'retention_analysis:\n' + POSE_RULE + '\n', 1) if 'retention_analysis:\n' in text else text+'\n'+POSE_RULE
+                text = override if override.strip() else batch.template_prompt(
+                    kind, detail, request.get('performer') or 'the main performer in <Video 1>',
+                    has_audio, image['scene'] or None if kind == 'motion' else None)
+                if kind == 'motion' and request.get('pose_priority', True) and POSE_RULE not in text:
+                    if not override.strip():
+                        text=text.replace('\ndetailed_description:', '\n'+POSE_RULE+'\ndetailed_description:',1)
+                    else:
+                        text = text.replace('retention_analysis:\n', 'retention_analysis:\n' + POSE_RULE + '\n', 1) if 'retention_analysis:\n' in text else text+'\n'+POSE_RULE
                 batch.validate_prompt(text, 'Hub draft', kind, has_audio)
                 configs.append(dict(kind=kind, machine=machine, images=[self.snapshot(image)], source=self.snapshot(source),
                                     prompt=text, seed=secrets.randbits(32) if seed is None else int(seed),
@@ -527,6 +616,8 @@ class Hub:
                                     performer=request.get('performer'),pose_priority=request.get('pose_priority',True),
                                     ref_size='0.92mp', guide_size='0.28mp',
                                     has_audio=has_audio))
+                if kind=='motion':
+                    configs[-1]['motion_tail']=request.get('motion_tail',True)
                 if loras:configs[-1]['lora']=loras
                 if spectral!='off':configs[-1]['spectral']=spectral
         key = identifier()
@@ -562,20 +653,33 @@ class Hub:
         kind=request['kind'];definition=TASKS[kind]
         maintenance=definition.get('adapter')=='maintenance'
         options=native_job.merged_options(kind,machine,request.get('options',{}))
+        if kind=='native_long_video' and request.get('comfy'):
+            options.pop('latent_chain',None)
         if maintenance:
             if kind=='update_hub' and machine['transport']!='local':raise ValueError('Hub runs on the local machine')
             config=dict(kind=kind,machine=machine,images=[],adapter='maintenance',options=options,
                         hub_home=str(REPO),hub_data=str(self.data))
             return [config]
+        from .packs import bind as bind_pack
         images=[self.asset(x) for x in dict.fromkeys(request.get('images',[]))]
-        sources=[self.asset(x) for x in dict.fromkeys(request.get('sources',[]))]
+        ids=request.get('sources',[])
+        sources=[self.asset(x) for x in (ids if kind=='latent_decode' else dict.fromkeys(ids))]
         voices=[self.asset(x) for x in dict.fromkeys(request.get('voices',[]))]
+        images=bind_pack(kind,images,voices,options,request)
         if definition.get('form',{}).get('canvas_role')=='source' and sources:
             if options.get('canvas_id') and options['canvas_id']!=sources[0]['id']:raise ValueError('Canvas and selected target video must match')
             options['canvas_id']=sources[0]['id']
-        if any(x['category'] not in ('ref_char','ref_pics') for x in images):raise ValueError('Image references must be character/scene images')
-        if (kind!='controlnet' and any(x['category']!='ref_vids' for x in sources)) or any(x['category']!='ref_voice' for x in voices):raise ValueError('Invalid reference category')
+        if any(x['category'] not in ('ref_char','ref_pics','ref_objects') for x in images):raise ValueError('Expected image references')
+        if (kind not in ('controlnet','latent_decode','extend') and any(x['category']!='ref_vids' for x in sources)) or any(x['category']!='ref_voice' for x in voices):raise ValueError('Invalid reference category')
         extra_ids=[]
+        initial=None
+        if 'initial_latent_id' in options:
+            if kind!='native_long_video' or not options.get('latent_chain'):
+                raise ValueError('A saved initial latent requires Long Video latent chaining')
+            initial=self.asset(options['initial_latent_id'])
+            if initial['category']!='ref_latents' or initial['info']['frames']<39:
+                raise ValueError('Choose a completed H3 latent with at least 39 frames')
+            extra_ids.append(initial['id'])
         for field in ('first_frame_id','last_frame_id','canvas_id','mask_id'):
             if options.get(field):extra_ids.append(options[field])
         extra_ids+=options.get('refmods',[])
@@ -611,8 +715,16 @@ class Hub:
             seconds=float(canvas['info'].get('format',{}).get('duration') or canvas['info']['streams'][0].get('duration',5))
         frames=1 if output in ('png','safetensors') else int(request.get('frames') or native_frames(math.ceil(float(seconds)*24-0.05)))
         if kind in ('dub','facefix_pro') and sources:
-            frames=max(1,round(float(seconds if kind=='facefix_pro' else sources[0]['info'].get('format',{}).get('duration') or 5)*24))
-        native_job.validate(kind,options,images,sources,voices,extras,frames)
+            if kind=='dub':
+                info=sources[0]['info']
+                seconds=float(info.get('format',{}).get('duration') or info['streams'][0].get('duration') or 5)
+            frames=max(1,round(float(seconds)*24))
+        long_video=kind=='native_long_video' and not request.get('comfy')
+        if long_video and not request.get('frames') and float(seconds)<=600 and frames>14400:
+            frames=5+17*((14400-5)//17)
+        if kind=='extend' and sources and sources[0]['category']=='ref_latents':
+            options.setdefault('anchor_side','tail')
+        if not long_video:native_job.validate(kind,options,images,sources,voices,extras,frames)
         if kind=='facefix_pro' and not images and (not request.get('prompt') or request.get('prompt')==definition['prompt_template']):
             request=dict(request,prompt='Restore the masked face. Preserve the original identity, expression, gaze, head direction, lighting and lip sync.')
         if kind=='extend':
@@ -626,7 +738,7 @@ class Hub:
         if mp is not None and not Fraction(1,10)<=mp<=32:raise ValueError('MP must be 0.1..32')
         aspect=str(request.get('aspect_ratio',definition.get('aspect_ratio_default','1:1' if kind in native_job.IDEO else '9:16')))
         frame_id=options.get('first_frame_id') or options.get('last_frame_id')
-        sizing_ref=canvas or next(iter(sources+images),None) or next((a for a in extras if a['id']==frame_id),None)
+        sizing_ref=initial or canvas or next(iter(sources+images),None) or next((a for a in extras if a['id']==frame_id),None)
         if aspect=='original' and not sizing_ref:raise ValueError('Original aspect ratio requires an image or video')
         ratio=batch.display_ratio(sizing_ref['info']) if aspect=='original' else Fraction(aspect.replace(':','/'))
         if original_pixels:
@@ -647,6 +759,16 @@ class Hub:
             geo=dict(native=dims,final=dims)
             mp=sheet['pixel_count']/1_000_000
             aspect=':'.join(map(str,dims))
+        if initial or kind=='latent_decode' or (kind=='extend' and sources[0]['category']=='ref_latents'):
+            info=(initial or sources[0])['info']
+            dims=list(map(int,info['size'].split('x')))
+            geo=dict(native=dims,final=dims)
+            aspect='original';original_pixels=True
+            if kind=='latent_decode':
+                if request.get('comfy'):raise ValueError('Latent Decode requires native Tela')
+                frames=native_job.latent.decode_plan(sources,options)
+                seconds=frames/24 if frames else None
+                output=options['decode_format']
         if kind=='dub' or options.get('snapback')=='on':
             stream=next(s for s in sizing_ref['info']['streams'] if s.get('codec_type')=='video')
             dims=[int(stream['width']),int(stream['height'])]
@@ -664,13 +786,15 @@ class Hub:
             if budget>20480:raise ValueError('Ideogram reference token budget exceeded. Reduce image dimensions or reference count.')
         prompt_images=images or [a for a in extras if a['category'] in ('ref_char','ref_pics')]
         subject=prompt_images[0]['description'] if prompt_images else ''
+        if kind in ('facefix','facefix_pro') and images and 'pack' in images[0]['info']:
+            subject=''
         scene=prompt_images[0]['scene'] if prompt_images else ''
         def fill_prompt(value):
             return value.replace('{{character}}',subject or 'The main subject in the supplied reference; preserve their visible identity and appearance.').replace('{{scene}}',scene or 'Preserve the reference setting, lighting and visual style.')
         text=fill_prompt(request.get('prompt','').strip())
         if kind=='character_designer':
             text=sheet['prompt']+('\n'+text if text else '')
-        if not text and kind not in ('upscale','refmod_build','storyboard'):
+        if not text and kind not in ('upscale','refmod_build','storyboard','latent_decode'):
             template='prompt_template_locked' if str(options.get('audio','')).startswith('asset:') or options.get('audio')=='forced' else 'prompt_template'
             text=fill_prompt(definition.get(template) or 'Animate {{character}} with natural, coherent movement. {{scene}} No invented dialogue.')
         seed=int(request['seed']) if request.get('seed') is not None else secrets.randbits(32)
@@ -685,15 +809,44 @@ class Hub:
         refs=[dict(self.snapshot(x),size=None if kind in native_job.IDEO else '0.92mp' if x in images else '0.28mp' if x in sources else None) for x in images+reference_sources+voices]
         base=dict(kind=kind,adapter='native',machine=machine,images=[self.snapshot(x) for x in images],
                   refs=refs,asset_map=asset_map,options=options,prompt=text,seed=seed,frames=frames,
-                  seconds=seconds if not request.get('frames') else frames/24,
+                  seconds=seconds if kind=='latent_decode' or not request.get('frames') else frames/24,
                   output_ext=output,size='x'.join(map(str,geo['native'])),final_size='x'.join(map(str,geo['final'])),
                   megapixels=None if original_pixels else float(mp),aspect_ratio=aspect)
+        if options.get('latent_upscaler'):
+            native_job.latent.plan_upscale(base,math.floor(mp*1_000_000))
+        if kind=='latent_decode':
+            base['refs']=[self.snapshot(x) for x in sources]
+        if long_video:
+            from .continuity import compile_prompt,configure_windows,memory_context
+            if options.get('latent_chain'):
+                options.setdefault('audio','generate')
+            if (options.get('latent_chain') or options.get('prefix_noise_aug')) and options.get('window_blend')=='auto':
+                options['window_blend']='pin'
+            target=request.get('target_segments')
+            if 'window_frames' in options or 'window_overlap' in options:
+                if target is not None:
+                    raise ValueError('Clear window_frames and window_overlap before setting target_segments')
+                # Preserve explicit advanced settings, including pinned prompt-library scenes.
+                options.setdefault('window_frames',141)
+                options.setdefault('window_overlap',39)
+            else:
+                apply_draft_vram(base,request)
+                options=base['options']
+                configure_windows(base,dict(memory_context(machine,images,sources),target_segments=target))
+            native_job.validate(kind,options,images,sources,voices,extras,frames)
+            base['prompt']=compile_prompt(text,frames,options)
+            if options.get('latent_chain'):
+                lengths=native_job.latent.window_lengths(frames,options)
+                if initial:
+                    if lengths[0]<=39:raise ValueError('First latent segment must exceed 39 frames')
+                    base['initial_has_audio']=initial['info']['audio']
         if kind=='dub' or options.get('snapback')=='on':base.update(megapixels=None,aspect_ratio='original')
         if kind=='character_designer':
             base['sheet_note']=request.get('prompt','')
             if sheet['guide_enabled']:base['sheet_guide']=sheet['guide_geometry']
-        if sources:base['source']=self.snapshot(sources[0])
-        elif canvas and canvas['category']=='ref_vids':base['source']=self.snapshot(canvas)
+        if sources and kind!='latent_decode':base['source']=self.snapshot(sources[0])
+        if 'pack_voice' in request:base['pack_voice']=request['pack_voice']
+        if not sources and canvas and canvas['category']=='ref_vids':base['source']=self.snapshot(canvas)
         configs=[]
         for sampler in options.get('samplers') or [options.get('sampler')]:
             config=dict(base,options=dict(options))
@@ -762,7 +915,11 @@ class Hub:
 
     @staticmethod
     def snapshot(asset):
-        return {k: asset[k] for k in ('id', 'name', 'blob', 'revision')}
+        item={k: asset[k] for k in ('id', 'name', 'blob', 'revision')}
+        if 'pack' in asset.get('info',{}) and not item['name'].lower().endswith(Path(item['blob']).suffix):
+            item['name']+=Path(item['blob']).suffix
+        if 'member_path' in asset:item['member_path']=asset['member_path']
+        return item
 
     @staticmethod
     def missing_prompt_fields(asset):
@@ -783,6 +940,9 @@ class Hub:
     def job_row(self,row):
         item = dict(row)
         item['config'] = json.loads(item['config'])
+        if item['config'].get('kind')=='native_long_video':
+            from .continuity import window_plan
+            item['window_plan']=window_plan(item['config'])
         item['remote'] = json.loads(item['remote']) if item['remote'] else None
         if (item['remote'] or {}).get('recycled'):
             from .artifacts import result_path
@@ -840,6 +1000,8 @@ class Hub:
             config = json.loads(row['config'])
             if config['kind'].endswith('_prompt'):
                 raise ValueError('VLM jobs produce asset descriptions; edit those in the asset catalog')
+            if config['kind']=='latent_decode' and (prompt is not None or seed is not None):
+                raise ValueError('Latent Decode has no prompt or seed')
             if config['kind']=='storyboard':
                 if prompt is not None or seed is not None:raise ValueError('Edit the prompts and seeds inside individual storyboard shots')
                 from .native_job import validate_shots
@@ -850,6 +1012,9 @@ class Hub:
             if prompt is not None:
                 if config.get('adapter')=='native':
                     if not isinstance(prompt,str) or not prompt.strip():raise ValueError('Prompt must not be empty')
+                    if config['kind']=='native_long_video' and not config.get('comfy'):
+                        from .continuity import compile_prompt
+                        prompt=compile_prompt(prompt,config['frames'],config['options'],len(config.get('story_windows',[])))
                 else:batch.validate_prompt(prompt, 'Hub final prompt', config['kind'], config['has_audio'])
                 config['prompt'] = prompt
             if seed is not None:
@@ -1094,7 +1259,7 @@ class Hub:
     def _retry(self, key):
         job = self.job(key)
         if job['config']['kind'] in ('character_prompt','motion_prompt','enhance_prompt'):
-            self.vlm_machine(job['config']['machine']['id'])
+            self.vlm_machine(job['config']['machine']['id'],job['config'].get('route')=='magic')
         with self.db() as db:
             if db.execute('SELECT 1 FROM cleanups WHERE batch=?',(job['batch'],)).fetchone():
                 raise ValueError('This group is being cleared or was cleared; create a new task instead')

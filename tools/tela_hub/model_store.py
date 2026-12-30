@@ -58,36 +58,89 @@ def locate(machine, name, categories):
     return None
 
 
-def h3_models(machine):
-    names=set()
+def profile_models(machine, *, video_only=False):
+    """List matching files on this worker. Never resolve an SSH path on the host."""
+    groups={k:set() for k in ('video','image','fl2va','pi','anyflow','viggle_swap','viggle_edit',
+                               'dwd_adapter','anyflow_lora','ideogram','ideogram_text','ideogram_vae',
+                               'image_lora','fl2va_lora','ideogram_lora')}
     for root in model_roots(machine):
-        for folder in ('diffusion_models','checkpoints'):
+        for folder in ('diffusion_models','checkpoints','loras','text_encoders','vae'):
+            if video_only and folder not in ('diffusion_models','checkpoints'):continue
             for path in (root/folder).rglob('*.safetensors'):
-                name=path.name.lower()
-                if (any(token in name for token in ('h3','sulphur','ref2va','fl2va'))
-                        and path.is_file() and not path.is_symlink()):
-                    names.add(path.name)
-    return sorted(names,key=str.casefold)
+                if path.is_symlink() or not path.is_file():continue
+                name=path.name.lower().replace('-','_')
+                def add(group):
+                    groups[group].add(path.name if group=='video' else str(path.resolve()))
+                if folder=='loras':
+                    if 'dwd' in name and ('pi' in name or 'h3' in name):add('dwd_adapter')
+                    if 'anyflow' in name and 'ref2va' in name:add('anyflow_lora')
+                elif folder=='text_encoders':
+                    if 'qwen3vl_8b' in name and 'magic' not in name:add('ideogram_text')
+                elif folder=='vae':
+                    if 'flux2' in name and 'vae' in name:add('ideogram_vae')
+                elif 'viggle' in name:
+                    for role in ('swap','edit'):
+                        if role in name:add('viggle_'+role)
+                elif 'ideogram' in name and ('4.6' in name or '4_6' in name):add('ideogram')
+                elif any(t in name for t in ('h3','sulphur','ref2va','fl2va')):
+                    if any(t in name for t in ('controlnet','adapter','vae','lora','upscale','qwen')):continue
+                    if 'image' in name:
+                        add('image')
+                        continue
+                    add('video')
+                    if 'ref2va' not in name or 'sulphur' in name:
+                        add('fl2va')
+                        if not any(t in name for t in ('nvfp4','int4','w4a8')):add('pi')
+                    if 'fl2va' not in name:add('anyflow')
+    if video_only:return sorted(groups['video'],key=str.casefold)
+    for adapter in lora_models(machine):
+        label=(adapter['family']+' '+adapter['name']).lower()
+        if 'ideogram' in label:groups['ideogram_lora'].add(adapter['path'])
+        elif 'h3' in label or 'minimax' in label:
+            if 'image' in label:groups['image_lora'].add(adapter['path'])
+            elif 'fl2v' in label and not any(t in label for t in ('lightx2v','turbo_fusion','turbo_8step')):
+                groups['fl2va_lora'].add(adapter['path'])
+    return {k:sorted(v,key=str.casefold) for k,v in groups.items()}
+
+
+def h3_models(machine):
+    return profile_models(machine,video_only=True)
+
+
+def _adapter_format(header):
+    """Identify adapter tensors by key, never by file name or metadata alone."""
+    for key in header:
+        name=key.lower()
+        if 'lora_a.' in name or 'lora_down.' in name or name.endswith(('.lora_a','.lora.down.weight','_lora.down.weight')):
+            return 'LoRA'
+        # Direct LyCORIS LoKr factors must belong to the same target layer.
+        if key.endswith('.lokr_w1') and key.removesuffix('.lokr_w1')+'.lokr_w2' in header:
+            return 'LoKr'
+    return None
 
 
 def lora_models(machine):
     """Read only local safetensors headers, without deserializing weights."""
     roots=[p/'loras' for p in model_roots(machine)]
     result={}
-    for root in roots:
+    for index,root in enumerate(roots):
         if not root.is_dir():continue
         for path in root.rglob('*.safetensors'):
+            if 'magic_prompt' in path.name.lower():continue  # text encoder only
             try:
                 if path.is_symlink() or not path.resolve().is_relative_to(root.resolve()):continue
                 with path.open('rb') as stream:
                     length=struct.unpack('<Q',stream.read(8))[0]
                     if not 2<=length<=16<<20:continue
                     data=json.loads(stream.read(length))
-                if not isinstance(data,dict) or not any('lora_a.' in k.lower() or 'lora_down.' in k.lower() for k in data):continue
+                if not isinstance(data,dict):continue
+                adapter=_adapter_format(data)
+                if not adapter:continue
                 meta=data.get('__metadata__') or {}
                 family=str(meta.get('ss_base_model_version') or meta.get('modelspec.architecture') or '')[:90]
                 key=path.relative_to(root).as_posix()
-                result.setdefault(os.path.normcase(key),dict(name=key,path=str(path.resolve()),family=family))
+                result.setdefault(os.path.normcase(key),dict(name=key,path=str(path.resolve()),family=family,
+                                  format=adapter,source='ComfyUI' if index else 'Tela'))
             except (OSError,ValueError,AttributeError,struct.error):continue
     return sorted(result.values(),key=lambda x:x['name'].casefold())
 
@@ -108,7 +161,8 @@ def specifications(machine, ids=None):
         selected=[x for x in selected if x not in ('fl2va','ref2va_base','pi_base','video_vae_decode','starter_ref2va','starter_text','starter_pika')]
     elif not ids:selected=[x for x in selected if x!='sulphur']
     result = []
-    for key in dict.fromkeys(selected):
+    dependencies=[dep for key in selected for dep in MODELS.get(key,{}).get('requires',[])]
+    for key in dict.fromkeys([*selected,*dependencies]):
         if key not in MODELS:
             raise ValueError('Unknown model: ' + key)
         entry = dict(MODELS[key])
@@ -142,7 +196,10 @@ def installed_path(machine, entry):
     categories = [entry['category']]
     if categories[0] in ('checkpoints','diffusion_models'):
         categories.append('checkpoints' if categories[0]=='diffusion_models' else 'diffusion_models')
-    return locate(machine, entry['name'], categories)
+    for name in [entry['name'],*entry.get('aliases',[])]:
+        found=locate(machine,name,categories)
+        if found:return found
+    return None
 
 
 def inspect(machine, ids=None):
@@ -326,9 +383,12 @@ def profiles(machine):
         if Path(path('image')).is_file():
             result.setdefault('image',dict(checkpoint=path('image'),image_vae='auto',lora=['none']))
         for name in ('fl2va','pi','anyflow'):
-            settings=dict(result.get(name,{}));settings['checkpoint']=checkpoint
-            settings['video_vae']=policy.get('video_vae',MODELS['video_vae_decode']['name']);settings['video_vae_decode']=settings['video_vae']
-            if name=='fl2va':settings.update(steps=8,cfg=1,sampler='euler',shift='12/3',lora=['none'])
+            settings=dict(result.get(name,{}))
+            if name not in policy.get('profile_overrides',[]):settings['checkpoint']=checkpoint
+            settings['video_vae']=MODELS['video_vae_decode']['name'];settings['video_vae_decode']=settings['video_vae']
+            if name=='fl2va':
+                for k,v in dict(steps=8,cfg=1,sampler='euler',shift='12/3',lora=['none']).items():
+                    settings.setdefault(k,v)
             result[name]=settings
     return result
 

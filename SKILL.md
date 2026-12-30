@@ -5,6 +5,8 @@ description: Operate Tela Hub through its CLI or loopback API to manage referenc
 
 # Operate Tela Hub
 
+On Tela 0.6.1 workers use `native_long_video` with `options.latent_chain: true` or `stories.start` with top-level `latent_chain: true`. Add `keep_latent: true` at the same level for a reusable output.safetensors. Use `ref_latents` for completed H3 latents and `ref_mods` for RefMod weights. See [CLI.md](CLI.md) for ordered `latent_decode`, tail anchors and stage-two upscaling.
+
 Use Hub's shared queue and Service contract. The HTML UI, CLI and API operate on
 one database; do not launch a separate raw Tela render to bypass an active queue.
 This skill describes operation, not development of Hub or the upstream engine.
@@ -53,10 +55,16 @@ Traditional Chinese versions use `.zh-TW.md`. These files live beside this entry
 in the repository. If only this file was supplied, resolve references under
 `https://github.com/LBK888/tela_hub/blob/main/`.
 
+## Reference packs
+
+Use `assets pack FILE... --category ref_char --name NAME` for one character or `ref_objects` for an object. A flat folder can be imported as a single pack using `assets import FOLDER --category ref_char`. Include an image. Conventional names are headshot.png, turnaround.png, voice.wav, profile.txt and line.txt. Pass the pack ID as an image reference. FaceFix uses the headshot. Reference Video uses the turnaround and, with generated audio and no explicit voice, the pack voice. Use `--no-pack-voice` to opt out.
+
+Check `info.pack.members`. For packs, export with `assets read ID --output pack.zip`, duplicate using `assets copy ID --revision N --name NAME`, and delete via the parent ID. The cover alone is insufficient for a copy.
+
 ## Read and add library content
 
 Use `capabilities.asset_categories` for accepted extensions. Categories are
-`ref_char` (characters), `ref_pics` (people/scenes), `ref_vids` (motion),
+`ref_char` (character packs), `ref_objects` (object packs), `ref_pics` (people/scenes), `ref_vids` (motion),
 `ref_voice` (speech), `ref_masks` and `ref_mods` (RefMod weights).
 Search by name, ID, description, scene, tag or collection. Read an asset before
 reusing its ID. The original media is available through `assets.read` at
@@ -127,6 +135,14 @@ Use `--task-only` for one-off FaceFix, Inpainting or Upscale inputs. This hides 
 inputs from the library while retaining managed copies. FaceFix expands face images
 × videos, Inpainting renders per canvas, and Upscale processes each input separately.
 Default output is a draft; add `--enqueue` only when execution is requested.
+
+For one-call preparation, use `batches plan ... --enhance` for any task with
+catalog story routes. Motion also accepts `--align-pose --pose-method ideogram`.
+These flags queue helper work immediately. Alignment runs before enhancement.
+Add `--enqueue` to render after successful application. Poll the original
+`id` with `batches get`. The text-only `--pose-priority` defaults on.
+For continuous stories use `stories.start` with `continuous: true` only when
+adjusting scene timing to equal native windows is acceptable.
 
 JSON/API uses `files` with images/secondary_images/control_image/videos/audio/first_frames/last_frames/canvas/mask.
 Existing ID arrays can be mixed with these paths. Flag paths resolve from cwd;

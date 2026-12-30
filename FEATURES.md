@@ -2,6 +2,8 @@
 
 # Official generation features
 
+Tela 0.6.1 adds latent chains for Long Video with optional prompts from Stories, Latent Decode, tail selection, prefix noise and stage-two Spark warmup. See the [user guide](USER_GUIDE.md).
+
 For request examples and automation, see [the CLI guide](CLI.md). For installation,
 updates and storage, see [maintenance](MAINTENANCE.md).
 

@@ -84,12 +84,13 @@ assert.equal(errors.length,0);
 // Missing deferred modules produce one explicit startup error instead of
 // rendering a partly functional UI with unregistered thumbnail handlers.
 vm.runInContext(appSource.slice(appSource.indexOf('async function startUI('),appSource.indexOf('// Deferred modules must')),context);
-let initCalls=0;
+let initCalls=0,copyObservers=0;
+context.watchCopyBoxes=()=>copyObservers++;
 context.init=async()=>initCalls++;
 await assert.rejects(context.startUI(),/介面模組載入不完整/);
-assert.equal(initCalls,0);
+assert.equal(initCalls,0);assert.equal(copyObservers,0);
 context.openStories=()=>{};
-await context.startUI();assert.equal(initCalls,1);
+await context.startUI();assert.equal(initCalls,1);assert.equal(copyObservers,1);
 console.log('Shared viewer navigation, keyboard, deletion and async race checks passed.');
 
 // Switching an image must leave the open prompt editor intact.
@@ -164,4 +165,108 @@ console.log('Failed-only selection and outline recommendation passed.');
  assert.deepEqual([...state.sourceSet],['guide']);
  assert.equal(files.get('source').get('guide'),source);
  console.log('Gallery reuse with a missing image and a temporary guide passed.');
+}
+
+// Use the actual compose serializer so imported prompts cannot be shadowed by
+// the editor or lose their shared references when changing the output mode.
+{
+ const state={kind:'multi_reference',imageSet:new Set(['person-a','person-b']),sourceSet:new Set(),voiceSet:new Set(),
+  promptBatch:{index:1,rows:['One','Two','Three'].map((positive,i)=>({positive,seconds:4+i})),chain:false}};
+ const inputs={'#task-machine':{value:'local'},'#task-name':{value:'Test'},'#native-prompt':{value:'Edited two'},
+  '#native-options':{value:'{}'},'#native-seconds':{value:'5'},'#pack-voice':{checked:true}};
+ const ctx=vm.createContext({vm:state,$:key=>inputs[key]||null,taskForm:()=>({roles:{image:{categories:['ref_char'],min:0,max:16}}}),
+  assetById:()=>({category:'ref_char'}),taskField:()=>false,syncExtraSettings:()=>{},loraRows:()=>[],tr:(zh,en)=>en});
+ const run=(start,end)=>vm.runInContext(appSource.slice(appSource.indexOf('function '+start+'('),appSource.indexOf('function '+end+'(')),ctx);
+ run('applyPromptBatch','switchTask');
+ run('composeRequest','sharedModelSettings');
+ const req=ctx.composeRequest();
+ assert.deepEqual([...req.images],['person-a','person-b']);
+ assert.deepEqual([...req.prompts],['One','Edited two','Three']);
+ assert.equal(req.prompt,undefined);
+ assert.equal(req.seconds,5);
+ assert.equal(req.prompt_seconds,undefined);
+ state.kind='native_long_video';state.promptBatch.chain=true;
+ inputs['#latent-chain']={value:'on'};inputs['#initial-latent']={value:''};
+ const chain=ctx.composeRequest();
+ assert.deepEqual([...chain.prompt_seconds],[4,5,6]);
+ assert.deepEqual([...chain.images],[...req.images]);
+ assert.equal(chain.seconds,undefined);
+ assert.equal(chain.options.latent_chain,true);
+ inputs['#native-prompt'].value=' ';
+ assert.throws(()=>ctx.composeRequest(),/Check prompt and duration/);
+ console.log('Shared cast and ordered prompt import passed.');
+}
+
+// Switch tasks using the same role sets that feed composeRequest.
+{
+ const roles=['image','secondary','source','voice','first','last','canvas','mask'];
+ const state={kind:'motion',carried:[]};
+ for(const role of roles)state[role+'Set']=new Set();
+ const source=max=>({categories:['ref_vids'],max});
+ const image={categories:['ref_pics'],max:16};
+ const task=(roles,prompt_template)=>({form:{roles},prompt_template});
+ const catalog={motion:task({image,source:source(16)}),dub:task({source:source(10000)},'Foley'),
+  extend:task({source:source(1)},'Extend'),text:task({},'Text'),upscale:task({image,source:source(10000)})};
+ let editor;
+ const ctx=vm.createContext({vm:state,taskCatalog:catalog,
+  taskForm:()=>catalog[state.kind].form,taskField:()=>false,
+  selectedInputs:()=>roles.map(role=>[role,role,[...state[role+'Set']]]),
+  assetById:id=>({category:id==='photo'?'ref_pics':'ref_vids'}),
+  $:s=>s==='#native-prompt'?editor:null,saveComposePreferences:()=>{},
+  renderCompose:()=>{
+   const value=catalog[state.kind].prompt_template;
+   editor=value?{value:state.customPrompt??value,defaultValue:value}:null;
+  }});
+ const run=(start,end)=>vm.runInContext(appSource.slice(appSource.indexOf(start),appSource.indexOf(end)),ctx);
+ run('function pickSet(','const composePreferences');
+ run('function rememberInputs(','function renderCompose(');
+ state.imageSet.add('photo');state.sourceSet.add('a');state.sourceSet.add('b');
+ ctx.switchTask('dub');
+ assert.deepEqual([...state.sourceSet],['a','b']);
+ assert.equal(state.imageSet.size,0);
+ ctx.switchTask('extend');
+ assert.equal(editor.value,'Extend');
+ assert.deepEqual([...state.sourceSet],['a']);
+ assert.equal(state.carried.filter(x=>!x.role).length,2);
+ editor.value='User text';ctx.switchTask('upscale');
+ assert.deepEqual([...state.imageSet],['photo']);
+ assert.deepEqual([...state.sourceSet],['a','b']);
+ ctx.switchTask('text');
+ assert.equal(editor.value,'User text');
+ assert.equal(state.carried.every(x=>!x.role),true);
+ ctx.switchTask('extend');
+ state.sourceSet.delete('a');ctx.rememberInputs();ctx.assignInputs(true);
+ assert.deepEqual([...state.sourceSet],['b']);
+ ctx.switchTask('dub');
+ assert.equal(editor.value,'User text');
+ assert.deepEqual([...state.sourceSet],['b']);
+ console.log('Task switching, inactive inputs, capacity and edited prompts passed.');
+}
+
+{
+ const rect=(top,bottom)=>({getBoundingClientRect:()=>({top,bottom})});
+ const list={...rect(80,1800),contains:()=>true},panel={...rect(280,930),scrollTop:0,previousElementSibling:list,style:{}};
+ let row=rect(820,940),wide=true;
+ const ctx=vm.createContext({matchMedia:()=>({matches:wide}),
+  $:key=>key==='#job-preview'?panel:key.startsWith('.job-row')?row:rect(400,800)});
+ vm.runInContext(appSource.slice(appSource.indexOf('function alignJobPreview('),appSource.indexOf("window.addEventListener('resize',alignJobPreview)")),ctx);
+ ctx.alignJobPreview();assert.equal(panel.style.marginTop,'340px');
+ row=rect(180,300);ctx.alignJobPreview();assert.equal(panel.style.marginTop,'0px');
+ row=rect(820,940);wide=false;ctx.alignJobPreview();assert.equal(panel.style.marginTop,'0px');
+ console.log('Output bottom alignment, upper clamp and narrow layout passed.');
+}
+
+{
+ const studio=fs.readFileSync(new URL('./tela_hub/static/studio.js',import.meta.url),'utf8');
+ const ctx=vm.createContext({I18N:{locale:()=>'zh-TW'}});
+ vm.runInContext(studio.slice(studio.indexOf('function galleryComparator('),studio.indexOf('function ratingButton(')),ctx);
+ let n=0;
+ for(const expected of [3,4,5,1,2,3]){
+  n=ctx.nextRating(n);assert.equal(n,expected);
+ }
+ const items=[0,4,1,5].map((rating,updated)=>({notes:{rating},updated}));
+ const sorted=mode=>[...items].sort(ctx.galleryComparator(mode)).map(x=>x.notes.rating);
+ assert.deepEqual(sorted('rating-asc'),[1,4,5,0]);
+ assert.deepEqual(sorted('rating-desc'),[5,4,1,0]);
+ console.log('Gallery rating cycle and unrated-last sorting passed.');
 }

@@ -15,10 +15,11 @@ import uuid
 from . import agent
 from .artifacts import result_path
 
-BUNDLE = ('agent.py', 'long_render.py', 'batch_render.py', 'vlm_prompts.py', 'quiet_process.py', 'catalog.py', 'native_job.py', 'maintenance.py', 'model_store.py', 'model_catalog.py', 'sam3_mask.py', 'face_pro.py', 'sheet_guide.py', 'story_skills.py', 'enhance_worker.py', 'comfy_job.py', 'pose_map.py')
+BUNDLE = ('agent.py', 'long_render.py', 'batch_render.py', 'vlm_prompts.py', 'quiet_process.py', 'catalog.py', 'native_job.py', 'maintenance.py', 'model_store.py', 'model_catalog.py', 'sam3_mask.py', 'face_pro.py', 'sheet_guide.py', 'story_skills.py', 'enhance_worker.py', 'magic_prompt.py', 'comfy_job.py', 'pose_map.py', 'motion_muse.py', 'latent.py', 'continuity.py')
 
 
-def freeze_bundle(data):
+def _worker_snapshot():
+    """Capture the manifest and its sources together for this Hub process."""
     tools = Path(__file__).resolve().parents[1]
     files = {name: (Path(__file__).with_name(name) if Path(__file__).with_name(name).is_file() else tools / name).read_bytes() for name in BUNDLE}
     # Preserve the legacy CLI helpers byte-for-byte: batch resume identity hashes
@@ -33,12 +34,29 @@ def freeze_bundle(data):
             source = source.replace('import subprocess\n', 'import quiet_process as subprocess\n', 1)
         files[name] = source.encode('utf-8')
     key = hashlib.sha256(b''.join(name.encode() + b'\0' + files[name] for name in BUNDLE)).hexdigest()
+    return key, files
+
+
+# A checkout can change while a batch is running. Reading new scripts under
+# the old BUNDLE list can silently omit a new import from every queued worker.
+_WORKER_SNAPSHOT = _worker_snapshot()
+
+
+def freeze_bundle(data):
+    key, files = _WORKER_SNAPSHOT
     folder = Path(data) / 'bundles' / key
     folder.mkdir(parents=True, exist_ok=True)
     for name, content in files.items():
         target = folder / name
         if not target.exists():
-            target.write_bytes(content)
+            temp = target.with_name(name + '.' + uuid.uuid4().hex + '.tmp')
+            temp.write_bytes(content)
+            try:
+                # Concurrent planners may publish the same content first.
+                if not target.exists():
+                    os.replace(temp, target)
+            finally:
+                temp.unlink(missing_ok=True)
     return key
 
 
@@ -140,17 +158,32 @@ for name,raw in d['files'].items():
         return str(target)
 
 
-def check_machine(hub, key):
+def check_machine(hub, key, *, automatic=False):
     machine = hub.machine(key)
-    transport = Transport(machine, hub.data)
-    transport.deploy()
-    health = transport.rpc({'action': 'doctor', 'machine': machine})
+    def failed(exc):
+        return dict(ok=False,vlm_ready=False,checks={'connection':dict(ok=False,detail=str(exc))})
+    try:
+        transport = Transport(machine, hub.data)
+        transport.deploy()
+        health = transport.rpc({'action': 'doctor', 'machine': machine})
+    except Exception as exc:
+        if not automatic:raise
+        # A saved configuration or installed release remains valid even if SSH is down.
+        health=failed(exc)
     import time
     with hub.db(True) as db:
+        row=db.execute('SELECT config,checked FROM machines WHERE id=?',(key,)).fetchone()
+        snapshot={k:v for k,v in machine.items() if k not in ('paused','health','checked')}
+        if not row or json.loads(row['config'])!=snapshot or row['checked']!=machine['checked']:
+            if automatic:return None
+            raise ValueError('Machine settings or checks changed. Refresh the machine status.')
         # Prevent two aliases of one physical host from running simultaneously.
         for row in db.execute('SELECT id,health FROM machines WHERE id<>?', (key,)):
             other = json.loads(row['health']) if row['health'] else {}
-            if health.get('host') == other.get('host'):
-                raise ValueError(f'This host is already registered as {row["id"]}; edit the existing machine')
+            if health.get('host') and health['host'] == other.get('host'):
+                conflict=ValueError(f'This host is already registered as {row["id"]}; edit the existing machine')
+                if not automatic:raise conflict
+                health=failed(conflict)
+                break
         db.execute('UPDATE machines SET health=?,checked=? WHERE id=?', (json.dumps(health), time.time(), key))
     return health

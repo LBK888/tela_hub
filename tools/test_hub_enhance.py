@@ -12,7 +12,8 @@ from tela_hub.core import Hub
 from tela_hub.service import Service
 from tela_hub.story_skills import ROUTES
 from tela_hub.transport import BUNDLE
-from vlm_prompts import LocalVLM,settings,bounded_tokens,visible_answer
+from vlm_prompts import LocalVLM, settings
+from tela_hub.motion_muse import Muse, answer
 
 
 class EnhancementTests(unittest.TestCase):
@@ -73,7 +74,7 @@ class EnhancementTests(unittest.TestCase):
             self.assertEqual(4,run.call_count)
             self.assertTrue(report['ok'])
             self.assertFalse(report['vlm_ready'])
-            missing=agent.rpc(self.h.data,dict(action='doctor',machine=dict(m,vlm_enabled=True)))
+            missing=agent.rpc(self.h.data,dict(action='doctor',machine=dict(m,vlm_enabled=True,root=str(self.h.data/'unconfigured'))))
             self.assertTrue(missing['ok'])
             self.assertFalse(missing['vlm_ready'])
         with self.assertRaisesRegex(ValueError,'Optional VLM'):self.h.enhance(self.b['id'])
@@ -119,12 +120,26 @@ class EnhancementTests(unittest.TestCase):
     def test_coverage(self):
         tasks=catalog()['tasks']
         supported={k for k,v in tasks.items() if v.get('adapter')=='segments' or
-                   set(v.get('form',{}).get('fields',[])) & {'prompt','shots'}}
+                   set(v.get('form',{}).get('fields',[])) & {'prompt','shots','designer'}}
         self.assertEqual(supported,set(ROUTES))
         for k in supported:
             choices=tasks[k]['story_routes']
             self.assertGreaterEqual(len(choices),4)
-            self.assertTrue(all(c['label'].startswith('故事-') and c['label_en'] for c in choices))
+            self.assertTrue(all((c['id']=='magic' or c['label'].startswith('故事-')) and c['label_en'] for c in choices))
+            self.assertEqual(k in ('ideogram','ideogram_edit'),any(c['id']=='magic' for c in choices))
+
+    def test_designer_enhances_only_appearance_note(self):
+        b=self.h.plan(dict(kind='character_designer',machine='local',images=[self.f.image],image_count=1,prompt='Blue hat.'))
+        original=b['jobs'][0]['config']['prompt']
+        worker=self.h.enhance(b['id'])['jobs'][0]
+        cfg=worker['config']
+        self.h.claim('local')
+        with patch.object(w,'image_url',return_value='image'),patch.object(w,'ask',side_effect=['hat','plan','Blue felt hat.']):
+            proposal=w.enhance_one(None,cfg['items'][0],cfg,self.h.data,Mock())
+        self.h.update_job(worker['id'],'succeeded',dict(suggestions=[proposal]))
+        c=self.h.batch(b['id'])['jobs'][0]['config']
+        self.assertEqual(original.removesuffix('Blue hat.')+'Blue felt hat.',c['prompt'])
+        self.assertEqual('Blue felt hat.',c['sheet_note'])
 
     def test_pair_selection_and_snapshot(self):
         k=self.b['id']
@@ -236,6 +251,106 @@ class EnhancementTests(unittest.TestCase):
         after=self.propose(b,['first','second'])['jobs'][0]['config']['options']['shots']
         self.assertEqual([dict(s,prompt=p) for s,p in zip(before,['first','second'])],after)
 
+    def test_window_prompt_geometry_and_validation(self):
+        from tela_hub.continuity import window_lengths,scene_geometry
+        for count in range(1,20):
+            for seconds in (1,4,5,15,24):
+                frames,options=scene_geometry([dict(seconds=seconds)]*count)
+                lengths=window_lengths(frames,options)
+                self.assertEqual((count,frames),(len(lengths),sum(lengths)))
+        request=dict(machine='local',kind='native_long_video',seconds=20,options={'latent_chain':False})
+        with self.h.db(True) as db:
+            db.execute("UPDATE machines SET health=json_set(health,'$.gpu_total_mib',32768)")
+        script='Blue coat.\n'+'\n'.join(f'[Chunk {i}]\nBeat {i}' for i in range(1,6))
+        c=self.h.plan(dict(request,prompt=script))['jobs'][0]['config']
+        self.assertEqual([141,85,85,85,85],window_lengths(c['frames'],c['options']))
+        self.assertEqual(5,c['prompt'].count('Blue coat.'))
+        self.assertNotIn('[Chunk',c['prompt'])
+        for wrong in ('a ||   || b','a||b','[Chunk 1] inline',script.replace('Chunk 3','Chunk 1'),'<d>repeat</d>\n'+script,script+'\n[Chunk 6]'):
+            with self.assertRaises(ValueError):self.h.plan(dict(request,prompt=wrong))
+        with self.assertRaisesRegex(ValueError,'target_segments'):
+            self.h.plan(dict(request,target_segments=4,prompt='a || b'))
+
+    def test_single_story_enhances_to_native_windows_before_enqueue(self):
+        with self.h.db(True) as db:
+            db.execute("UPDATE machines SET health=json_set(health,'$.gpu_total_mib',32768)")
+        line='<d>[Chinese]鑰匙給你。</d>'
+        b=self.h.plan(dict(machine='local',kind='native_long_video',seconds=20,target_segments=5,options={'latent_chain':False},prompt='A complete plot.'))
+        self.assertTrue(b['jobs'][0]['window_plan']['shared'])
+        self.h.enhance(b['id'],brief='The entire brief. '+line,auto_enqueue=True)
+        worker=self.h.claim('local')
+        cfg=worker['config']
+        item=cfg['items'][0]
+        self.assertEqual([141,85,85,85,85],item['plan_frames'])
+        beats=['She approaches.','She sets the key down. '+line,'He looks at it.','He takes it.','She smiles.']
+        plan='setting: Blue coat.\noverall_soundscape: Wind.\nnon_diegetic_music: N/A\n'+'\n'.join(f'[Chunk {i}]\n{beat}' for i,beat in enumerate(beats,1))
+        answers=['integrated_multimodal_description: [Shot 1] Blue coat.\n'+beat+
+                 '\noverall_soundscape: Wind.\nnon_diegetic_music: N/A' for beat in beats]
+        with patch.object(w,'ask',return_value=plan.replace(line,'[[HUB_LINE_1]]')) as ask:
+            result=w.enhance_one(None,item,cfg,self.h.data,Mock())
+        self.assertEqual(1,ask.call_count)
+        self.assertIn('16.50–20.04s',ask.call_args.args[1])
+        self.h.update_job(worker['id'],'succeeded',dict(suggestions=[result]))
+        final=self.h.batch(b['id'])['jobs'][0]
+        self.assertEqual('queued',final['status'])
+        self.assertFalse(final['window_plan']['shared'])
+        self.assertEqual(5,final['window_plan']['prompts'])
+        self.assertEqual([answer.replace('\noverall','\n\noverall').replace('\nnon_diegetic','\n\nnon_diegetic')
+                          for answer in answers],final['config']['prompt'].split('\n||\n'))
+
+    def test_auto_story_locks_character_voices_after_object_reference(self):
+        item=dict(id='job',kind='native_long_video',output='mp4',controls={},audio='generate',has_audio=None,
+                  reference_numbers={'car':'<Picture 1>','driver':'<Picture 2>','guest':'<Picture 3>',
+                                     'driver~voice':'<Audio 1>','guest~voice':'<Audio 2>'},
+                  plan_frames=[141,102],prompt='Drive away.')
+        plan=('setting: <Picture 1> car, <Picture 2> driver, <Picture 3> guest.\n'
+              'overall_soundscape: Wind.\nnon_diegetic_music: N/A\n[Chunk 1]\nDriver sits.\n[Chunk 2]\n5.88–10.12s: Guest waves at 0.2s.')
+        with patch.object(w,'ask',side_effect=[plan.replace('driver','driver <Audio 2>'),plan]):
+            result=w.plan_windows(None,item,dict(brief='',route='auto'),[],dict(Picture=3,Video=0,Audio=2),Mock())
+        a,b=result['prompts'][0].split('\n||\n')
+        self.assertNotIn('sits',b)
+        self.assertNotIn('5.88',b)
+        self.assertIn('Guest waves at 0.2s',b)
+        self.assertNotIn('waves',a)
+        for prompt in (a,b):
+            self.assertIn('<Audio 1> reference voice for the character in <Picture 2>',prompt)
+            self.assertIn('<Audio 2> reference voice for the character in <Picture 3>',prompt)
+
+    def test_bad_window_plan_or_single_proposal_never_auto_queues(self):
+        b=self.h.plan(dict(machine='local',kind='native_long_video',seconds=10,prompt='Move to the door.'))
+        self.h.enhance(b['id'],auto_enqueue=True)
+        worker=self.h.claim('local')
+        cfg=worker['config']
+        item=cfg['items'][0]
+        with patch.object(w,'ask',return_value='[Chunk 1]\nReplay\n[Chunk 2]\nReplay'):
+            with self.assertRaisesRegex(ValueError,'distinct'):
+                w.enhance_one(None,item,cfg,self.h.data,Mock())
+        self.h.update_job(worker['id'],'succeeded',dict(suggestions=[dict(id=item['id'],prompts=['Replay'])]))
+        final=self.h.batch(b['id'])['jobs'][0]
+        self.assertEqual('draft',final['status'])
+        self.assertTrue(final['window_plan']['shared'])
+        self.assertIn('2',final['enhancement']['result']['error'])
+
+    def test_per_window_enhancement_hands_off_state_without_repeating_dialogue(self):
+        line='<d>[English] Take it.</d>'
+        b=self.h.plan(dict(machine='local',kind='native_long_video',frames=243,
+                          prompt='A brass key.\n[Chunk 1]\nSet it down. '+line+'\n[Chunk 2]\nLook at it.'))
+        cfg=self.h.enhance(b['id'])['jobs'][0]['config']
+        item=cfg['items'][0]
+        self.assertEqual([141,102],[x['frames'] for x in item['windows']])
+        def answer(text):
+            return 'integrated_multimodal_description: [Shot 1] '+text+'\noverall_soundscape: Wind.\nnon_diegetic_music: N/A'
+        with patch.object(w,'ask',side_effect=['plan',answer('Key rests on the desk. '+line),'plan',answer('Looks down.')]) as ask:
+            result=w.enhance_one(None,item,cfg,self.h.data,Mock())
+        final=ask.call_args.args[1]
+        self.assertIn('Key rests on the desk.',final)
+        self.assertNotIn('Take it.',final)
+        self.assertEqual(1,result['prompts'][0].count(line))
+        self.assertEqual(1,result['prompts'][0].count('||'))
+        with patch.object(w,'ask',side_effect=['plan',answer('Key rests on the desk. '+line),'plan',answer('Looks down. '+line)]):
+            with self.assertRaisesRegex(ValueError,'repeated dialogue'):
+                w.enhance_one(None,item,cfg,self.h.data,Mock())
+
     def test_text_and_frame_modes(self):
         for kind,opts,expected in [('image',{},'T2I'),('pi_video',{},'T2VA'),
             ('keyframe_video',dict(first_frame_id=self.f.image),'I2VA'),
@@ -283,44 +398,55 @@ class EnhancementTests(unittest.TestCase):
         self.assertIn('start=1',media[1][0])
         self.assertEqual(dict(Picture=1,Video=1,Audio=1),counts)
 
-    def test_motion_reuses_source_evidence_across_workers_and_keeps_final_frames(self):
+    def test_motion_reuses_source_evidence_without_rewatching_or_rewriting(self):
         cfg=self.h.enhance(self.b['id'])['jobs'][0]['config']
         for asset in cfg['asset_map'].values():
             (self.h.data/asset['blob']).write_bytes(asset['id'].encode())
-        settings_for_cache=settings(Path('missing'),'motion',False)
+        settings_for_cache=settings({},'motion',False)
         folder=self.h.data/'evidence'
-        raw=template_prompt('motion','A cat','the guide',True,'A quiet street')
         def answer(engine, instruction, media, budget):
-            if instruction==w.EVIDENCE:
-                return 'Independent evidence '+media[0][0]
-            if 'short production brief' in instruction:
-                return 'Pair-specific plan'
-            return raw
-        with patch.object(w,'inspect_clip',return_value=(10,True)) as inspect, \
+            if instruction==w.PICTURE_FACTS:
+                return '{"subject":"Cat","scene":"Park"}'
+            self.assertTrue(instruction.startswith(w.MOTION_FACTS))
+            return '{"visible":[true,true,true],"motion":"Raises hand."}'
+        with patch.object(w,'inspect_clip',return_value=(20,True)) as inspect, \
              patch.object(w,'frame',side_effect=lambda p,t:(t,'frame')) as frame, \
              patch.object(w,'pauses',return_value='start=1') as pauses, \
              patch.object(w,'image_url',side_effect=lambda p:p.name),patch.object(w,'ask',side_effect=answer) as ask:
             for item in cfg['items']:
-                w.enhance_one(None,item,cfg,self.h.data,Mock(),w.EvidenceCache(folder,settings_for_cache))
-            observations=[c for c in ask.call_args_list if c.args[1]==w.EVIDENCE]
-            self.assertEqual(3,len(observations))  # two pictures and one shared video
+                result=w.enhance_one(None,item,cfg,self.h.data,Mock(),w.EvidenceCache(folder,settings_for_cache))
+                self.assertIn('[Motion 2 @240-480]',result['prompts'][0])
+            self.assertEqual([1,3,3,1],[len(c.args[2]) for c in ask.call_args_list])
+            self.assertEqual(ask.call_args_list[1].args[2][-1],ask.call_args_list[2].args[2][0])
             self.assertEqual(1,inspect.call_count)
             self.assertEqual(5,frame.call_count)
-            self.assertEqual(1,pauses.call_count)
-            final=[c for c in ask.call_args_list if c.args[3]==2304]
-            self.assertEqual([6,6],[len(c.args[2]) for c in final])
-            self.assertNotIn('source_prompt',observations[0].args[1])
+            pauses.assert_not_called()
             ask.reset_mock()
-            changed=dict(settings_for_cache,image_max_tokens=512)
+            w.enhance_one(None,item,cfg,self.h.data,Mock(),w.EvidenceCache(folder,settings_for_cache))
+            ask.assert_not_called()
+            changed=dict(settings_for_cache,max_tokens=512)
             w.enhance_one(None,cfg['items'][0],cfg,self.h.data,Mock(),w.EvidenceCache(folder,changed))
-            self.assertEqual(2,sum(c.args[1]==w.EVIDENCE for c in ask.call_args_list))
+            self.assertEqual(3,ask.call_count)
             self.assertEqual(5,frame.call_count)
+
+    def test_motion_guards_and_options(self):
+        self.assertTrue(self.b['jobs'][0]['config']['motion_tail'])
+        self.assertFalse(self.f.plan(motion_tail=False)['jobs'][0]['config']['motion_tail'])
+        with self.assertRaisesRegex(ValueError,'motion_tail'):
+            self.f.plan(kind='swap',motion_tail=True)
+        cfg=self.h.enhance(self.b['id'],route='muse')['jobs'][0]['config']
+        self.assertTrue(cfg['items'][0]['motion_performer'])
+        for bad in ('{}','broken','{"visible":[false,false,false],"motion":"Jump"}',
+                    '{"visible":[true,false,false],"motion":"Run"}',
+                    '{"visible":[true,true,true],"motion":"[Motion 2] Run"}'):
+            with patch.object(w,'ask',return_value=bad):
+                self.assertEqual(w.FOLLOW_GUIDE,w.motion_facts(None,None,'task',[]))
 
     def test_evidence_cache_rejects_corruption_and_changed_media(self):
         path=self.h.data/'clip.mp4'
         path.write_bytes(b'first clip')
         folder=self.h.data/'evidence'
-        cfg=settings(Path('missing'),'motion',False)
+        cfg=settings({},'motion',False)
         produce=Mock(return_value='sample')
         cache=w.EvidenceCache(folder,cfg)
         cache.sample('frame',path,dict(when=0),produce)
@@ -452,47 +578,36 @@ class PromptTests(unittest.TestCase):
         with patch.object(w,'ask',side_effect=['plan',speaking,speaking]),self.assertRaisesRegex(ValueError,'dialogue'):
             w.enhance_one(None,item,config,Path('.'),Mock())
 
-    def test_multiple_reasoning_boundaries_never_return_intermediate_text(self):
-        model=Mock()
-        for text in ('hidden</think>more</think>result',
-                     '<think>hidden</think> <think>more</think> result',
-                     'hidden</think>\n</THINK>\nresult'):
-            self.assertEqual('result',visible_answer(model,dict(content=text),'stop'))
-        for text in ('hidden</think>more</think>', 'hidden</think> <think>open'):
+    def test_muse_only_publishes_completed_visible_text(self):
+        def visible(text, reason='stop'):
+            return answer(dict(message=dict(content=text,reasoning_content='private'),finish_reason=reason))
+        self.assertEqual('result',visible('hidden</think>more</THINK>result'))
+        self.assertEqual('final',visible('final'))
+        for text in ('hidden</think>','<think>open',None,''):
             with self.assertRaises(ValueError):
-                visible_answer(model,dict(content=text),'stop')
+                visible(text)
+        for reason in ('length','abort'):
+            with self.assertRaises(ValueError):
+                visible('partial', reason)
 
-    def test_token_fallback_and_separate_channel(self):
-        model=Mock()
-        model.answer_tokens=[2,3,4]
-        model.detokenize.return_value=b'extra</think>answer'
-        self.assertEqual('answer',visible_answer(model,dict(content='unverified'),'stop'))
-        self.assertEqual('final',visible_answer(model,dict(content='final',reasoning_content='separate'),'stop'))
-        model.detokenize.assert_called_once()
-
-    def test_retry_only_incomplete_stage_once_with_a_fresh_seed(self):
-        engine=LocalVLM.__new__(LocalVLM)
-        engine.config=settings(Path('missing'),'motion',False)
-        engine.model=Mock()
-        chat=engine.model.create_chat_completion
-        def answer(text,reason):
-            return {'choices':[dict(message=dict(content=text),finish_reason=reason)]}
-        chat.side_effect=[answer('hidden</think>cut','length'),answer('hidden</think>complete','stop')]
-        self.assertEqual(('complete','stop'),engine.complete('x',[],1024))
-        self.assertEqual([42,43],[call.kwargs['seed'] for call in chat.call_args_list])
-        self.assertEqual(2,engine.model.reset.call_count)
-        chat.reset_mock()
-        chat.side_effect=[answer('unverified','stop')]*2
-        engine.model.answer_tokens=[1,2]
-        with self.assertRaisesRegex(ValueError,'after one retry'):
-            engine.complete('x',[],1024)
-        self.assertEqual(2,chat.call_count)
-        engine.model.detokenize.assert_not_called()
-        chat.reset_mock()
-        chat.side_effect=[answer('','abort')]
-        with self.assertRaisesRegex(ValueError,'interrupted'):
-            engine.complete('x',[],1024)
-        self.assertEqual(1,chat.call_count)
+    def test_retry_only_truncated_stage_once_with_a_fresh_seed(self):
+        engine = Muse(settings({}, 'motion'))
+        engine.process = Mock()
+        engine.process.poll.return_value = None
+        engine.url,engine.token = 'http://127.0.0.1','fake'
+        from io import BytesIO
+        def result(reason):
+            return BytesIO(json.dumps(dict(choices=[dict(message=dict(content='complete'),
+                                                        finish_reason=reason)])).encode())
+        with patch.object(engine.http,'open',side_effect=[result('length'),result('stop')]) as request:
+            self.assertEqual('complete',engine.ask('system',[]))
+            first,retry=[json.loads(c.args[0].data) for c in request.call_args_list]
+            self.assertEqual((42,43),(first['seed'],retry['seed']))
+            self.assertIn('Length limit',retry['messages'][1]['content'][-1]['text'])
+        with patch.object(engine.http,'open',side_effect=[result('abort')]) as request:
+            with self.assertRaisesRegex(ValueError,'interrupted'):
+                engine.ask('system',[])
+            request.assert_called_once()
 
     def test_video_samples_do_not_add_extra_picture_labels(self):
         counts=dict(Picture=1,Video=1,Audio=0)
@@ -519,37 +634,28 @@ class PromptTests(unittest.TestCase):
         with self.assertRaises(ValueError):w.normalize(text,'Edit',counts,0,'')
         self.assertIn('<Subject 1>',w.normalize('The cat in <Picture 1> is <Subject 1>.','Edit',counts,0,''))
 
-    def test_force_delimiter_at_sampling_time_and_restore(self):
-        m=Mock()
-        m.tokenize.return_value=[20]
-        ctx=m._sampling_ctx
-        ctx.sample.side_effect=[1,2,3,4]
-        original=ctx.sample
-        tokens=(ctx.sample() for _ in range(5))
-        self.assertEqual([1,2,20,3,4],list(bounded_tokens(m,tokens,2)))
-        self.assertIs(original,ctx.sample)
-        self.assertEqual([3,4],m.answer_tokens)
-        self.assertEqual([1,20,2,3],list(bounded_tokens(m,iter([1,20,2,3]),5)))
-        self.assertEqual([2,3],m.answer_tokens)
-        repeated=[1,20,2,20,3,4]
-        self.assertEqual(repeated,list(bounded_tokens(m,iter(repeated),5)))
-        self.assertEqual([3,4],m.answer_tokens)
+    def test_muse_startup_retry_is_bounded(self):
+        engine = Muse(dict(n_ctx=65536, unified=True))
+        engine.process = Mock(returncode=-6)
+        with patch.object(engine,'_start_once',side_effect=RuntimeError('aborted')) as start, patch('time.sleep'):
+            with self.assertRaisesRegex(RuntimeError,'aborted'):
+                engine.start()
+            self.assertEqual([65536,32768],[c.args[0] for c in start.call_args_list])
 
-    def test_thinking_bounds_and_truncation(self):
-        engine=LocalVLM.__new__(LocalVLM)
-        engine.config=settings(Path('missing'),'motion',False)
-        self.assertEqual((65536,8192),(engine.config['n_ctx'],engine.config['max_tokens']))
-        engine.model=Mock()
-        chat=engine.model.create_chat_completion
-        for raw,reason in [('hidden</think>answer','stop'),('unfinished','stop'),('hidden</think>partial','length')]:
-            chat.return_value={'choices':[dict(message=dict(content=raw),finish_reason=reason)]}
-            if 'answer' in raw:
-                self.assertEqual(('answer','stop'),engine.complete('x',[],2304))
-            else:
-                with self.assertRaises(ValueError):engine.complete('x',[],2304)
-        first,retry=chat.call_args_list[-2:]
-        self.assertEqual(2304,first.kwargs['reasoning_budget'])
-        self.assertEqual(1024,retry.kwargs['reasoning_budget'])
-        self.assertGreater(retry.kwargs['repeat_penalty'],first.kwargs['repeat_penalty'])
-        self.assertIn('Length limit',retry.kwargs['messages'][1]['content'][-1]['text'])
-        self.assertTrue(chat.call_args.kwargs['reasoning_start_in_prompt'])
+    def test_muse_asset_and_worker_contexts(self):
+        models={k:dict(path=k) for k in ('server','template','model','projector')}
+        engine=LocalVLM(settings(models,'swap',True))
+        engine.token='fake'
+        cmd=engine.command(1234)
+        self.assertIn('--no-mmproj-offload',cmd)
+        self.assertIn('none',cmd)
+        self.assertIn('16384',cmd)
+        with patch.object(engine,'ask',return_value='facts') as ask:
+            self.assertEqual(('facts','stop'),engine.analyze('url'))
+            self.assertEqual('url',ask.call_args.args[1][-1]['image_url']['url'])
+        cfg=settings(models,'motion',long_context=True)
+        self.assertEqual((65536,8192),(cfg['n_ctx'],cfg['max_tokens']))
+        engine=Muse(cfg)
+        engine.token='fake'
+        self.assertNotIn('--no-mmproj-offload',engine.command(1234))
+        self.assertIsNone(engine.process)

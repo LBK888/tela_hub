@@ -2,6 +2,8 @@
 
 # 官方生成功能對照
 
+Tela 0.6.1 新增 Latent 長影片（可從故事庫匯入多則提示詞續接）、Latent Decode、片尾鎖定、銜接噪聲與第二階段 Spark 預熱。[操作說明](USER_GUIDE.zh-TW.md)
+
 請參閱 [CLI 指南](CLI.zh-TW.md)取得請求範例與自動化用法；
 安裝、更新與檔案儲存請見[維護說明](MAINTENANCE.zh-TW.md)。
 

@@ -2,6 +2,19 @@
 
 # Tela Hub user guide
 
+## Tela 0.6.1 continuity
+
+New Long Video tasks on Tela 0.6.1 or later default to **Latent chain** for sequential H3 renders and one continuous decode. Select **Native windows** under Long video method to switch back. Use numbered `[Chunk N]` headings or an approximate count, then review the actual timeline. Each segment increments the seed. Generated audio uses 39 overlap frames by default and silent video uses 22. Locked soundtracks are unavailable in this mode.
+
+In Stories, select prompts in order, choose a target workflow and click **Import to Create task**. Edit the imported positive prompts and select the shared assets in Create task. Three prompts with two characters in Multi-Reference make three independent jobs in one draft, each with both characters. Long Video can render each prompt separately or **Chain into one video** with individual segment durations. Native windows use the mean duration. Enable **Keep a reusable latent** to download or import the merged file from each result. Select a saved latent to continue a Long Video. The output includes the preceding 39 frames at native dimensions, which can include padding cropped from the MP4. Merge with overlap 39 to remove that duplicate interval.
+
+Checked and dropped assets appear together above the pickers. Use × to deselect a single item. Usage counts include each successful generation once per asset, even when the batch history or output is removed. Result links show only available media. Saving machine settings, installing models and installing or updating Tela automatically checks the engine and any enabled VLM.
+
+Extend defaults to the head of a video and the tail of a latent. Override the side if needed. Prefix noise ranges from 0 to 0.5 for locked anchors or pin/warmup windows. Latent Decode accepts ordered completed H3 files with matching size and audio presence. Select MP4, PNG for one still, or CPU stitching to safetensors. Specify exact overlaps if automatic detection fails. Separate segment files can be large and remain in the worker job directory for verified retries until history cleanup.
+
+For H3 image, image editing, multi-reference, reference or talking video, choose H3 Latent BF16 or FP16 under **Two-stage latent upscale**. Both use 2× scaling and 0.3 denoise. The MP limit applies to the finished output. With 1.2 MP, 9:16 and 2×, stage one renders 416×736, stage two targets 832×1440 and the final crop yields 810×1440. Videos also offer TaoMate-RefVSR with its companion LoRA. Use **Check and install models** on the worker to get the weights. Custom mode accepts a worker path with optional modifiers such as `model.safetensors:6+2:x2`. Explicit target dimensions must be multiples of 32 within the MP limit. Disable latent export and Spectral Tracing.
+
+
 On Windows, double-click `G:\tela\tela_hub\tela_hub.bat`, or run in PowerShell:
 
 ```powershell
@@ -510,9 +523,11 @@ Enhancement checks the wording and number of supplied `<d>` blocks. Write intent
 
 First, last and paired frame anchors use I2VA, L2VA and FL2VA. Ordinary references including I2V + Audio use Tela's `--ref` and the six Ref2VA sections. Unconditioned videos use T2VA. H3 Image separates generation and editing. Upscaling, baking, asset description and maintenance tasks have no render prompt to enhance.
 
-Video analysis samples five points along the video track, excluding any extra audio at the end. If a frame is unavailable, the worker tries earlier timestamps and logs the adjusted time. Add any important fast action to the brief. Audio analysis measures duration and quiet intervals in the first 180 seconds without transcription. Segmented tasks reuse one prompt. Qwen uses a 65,536-token context and up to 8,192 generated tokens per call including thinking. Reasoning budgets for observation, planning, writing and one optional repair are 1,024, 1,536, 2,304 and 1,536 respectively. VLM memory is separate from Tela's render budget.
+General video analysis outside Motion Control samples five points along the video track, excluding any extra audio at the end. If a frame is unavailable, the worker tries earlier timestamps and logs the adjusted time. Add any important fast action to the brief. Audio analysis measures duration and quiet intervals in the first 180 seconds without transcription. Swap and Lip reuse one prompt. Muse-Glimmer-1.5 30B uses a 16K context for asset descriptions and Motion Control and a 64K context for other enhancements. VLM memory is separate from Tela's render budget.
 
-Single-picture/single-video Motion control pairs share independent observations of each source. Sampled frames, clip metadata and silence measurements are also cached across workers and batches on the same VLM host. Changes to source content, models or analysis settings invalidate the relevant cache. Planning and final writing remain independent for each pair, and final writing still receives all five video samples. The cache lives in `.hub/enhance-cache` under the worker root; `Evidence cache hit` in the log identifies reuse.
+Motion Control describes identity and environment from the still alone. Each kept segment uses start, middle and end samples, sharing boundaries for five samples across two segments. If fewer than two poses are recognizable, the cue defers to the guide. Fast actions may be missed. The draft line [Motion 2 @72-144] applies to frames 72 through 143 at 24 fps. Only the matching cue reaches each render. Picture and gesture observations are cached separately in .hub/enhance-cache on the VLM host. Matching cache hits skip visual inference, story planning and final rewriting.
+
+Continue motion from the previous segment is on by default. The original picture controls appearance and setting. A sharp frame from the previous five kept frames supplies pose context. The requested overlap is split across the seam. With at least five available frames per side, the next lead-in locks the preceding generated frames, rounded to the nearest supported 5, 22, 39, … frames within the previous core. A 1.5 second overlap typically locks 22 frames and 3 seconds locks 39. Zero overlap uses the still tail alone. Each kept frame appears once and audio retains the original clock. Disable continuity for intentional cuts.
 
 Library prompt filling ignores extra JSON note fields while validating every required field. Invalid answers are retried once per picture; a failed picture does not stop the remaining pictures. Completed results are imported even if the batch fails, with existing text and revision protections preserved. The batch retains its failure status and error details. The next **Fill all missing prompts** selects only assets still missing content. Already dispatched workers retain their original code snapshots; create a new fill batch to use a fix.
 
@@ -523,7 +538,13 @@ Writing and inference references include [MiniMax H3](https://github.com/MiniMax
 
 Video thumbnails in task creation, Gallery and the asset library play with sound on mouse hover and pause on exit. Browser autoplay policy may require clicking a thumbnail first. Click library or Gallery thumbnails to inspect media at its aspect ratio, capped at 80% of viewport height. In the viewer, Left/Right switches items, Up/Down scrolls, Space toggles video playback, and Delete requests deletion with confirmation. Editing fields keep their normal keys. Gallery Regenerate creates an editable draft with a fresh seed before submission.
 
-Task creation remembers per-task parameters in this browser, including segment overlap and core length. Re-entering task creation clears media selections.
+Switching tasks keeps selected media and edited prompts. Gray items are incompatible or over the limit and are excluded from the draft. Switch back to use them again or click × to remove them. Other settings are saved separately for each task in this browser. Leaving and re-entering Create task clears media selections.
+
+In Gallery and its preview, **Regenerate** creates a draft with a new seed. **Next task** selects the finished output as a task-only input. Images and videos open in Upscale. Switch to Dub to create one job per selected video with the same audio prompt. **Reopen task** restores the original inputs and settings for that item. The queue version brings back all batch inputs by default.
+
+The face button cycles through 3, 4, 5, 1 and 2 stars. It shares the rating in **Tag**, where **None** clears it. Both rating sorts put unrated items last. **Select all** includes all pages matching the current filters.
+
+In Individual jobs, **Delete result** becomes available when a media job succeeds. After confirmation, the Hub moves the main output to the Windows Recycle Bin and keeps the comparison, sources and job record.
 
 - **H3 Image** generates from text with no reference, or creates a separate job per selected image, with at most one reference per job and the same prompt template.
 - **H3 Image (multi-image references)** combines one primary and up to fifteen secondary images in one edit. The primary is `<Picture 1>`; secondary references follow selection order. Click tags to insert them into the prompt. Templates cover person replacement, placing a person in a scene, object replacement, outfits, style transfer and combining people. Candidate count defaults to two with distinct seeds; there is no Cartesian reference batching.

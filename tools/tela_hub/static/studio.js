@@ -1,29 +1,100 @@
 'use strict';
 const tr=(zh,en)=>I18N.language==='en'?en:zh;
-const btn=(action,text,id='',cl='')=>`<button class="${cl}" ${['bulk-enhance','resolve-failed','retry-issue'].includes(action)&&!hasVlm()?'disabled':''} data-action="${action}" data-id="${esc(id)}">${esc(text)}</button>`;
+const btn=(action,text,id='',cl='')=>`<button class="${cl}" ${['bulk-enhance','resolve-failed','retry-issue'].includes(action)&&!canExpand(vm.batch?.kind)?'disabled':''} data-action="${action}" data-id="${esc(id)}">${esc(text)}</button>`;
 const opt=(key,label,chosen=false)=>`<option value="${esc(key)}" ${chosen?'selected':''}>${esc(label)}</option>`;
-const pickValues=id=>$$(id+' input:checked').map(o=>o.value);
 const defaultH3='Sulphur3_10ErosMax_SingularityV2_TriPRISM_TurboFusion_realism_int8_convrot.safetensors';
+const profileFields=[
+ ['image','H3 Image'],['image','H3 Image · LoRA','lora','image_lora'],
+ ['fl2va','FL2VA'],['fl2va','FL2VA · LoRA','lora','fl2va_lora'],
+ ['pi','π-H3'],['pi','π-H3 · DWD Adapter','dwd_adapter','dwd_adapter'],
+ ['anyflow','AnyFlow'],['anyflow','AnyFlow · LoRA','lora','anyflow_lora'],
+ ['viggle_swap','Viggle Swap'],['viggle_edit','Viggle Edit'],
+ ['ideogram','Ideogram 4.6'],['ideogram','Ideogram · LoRA','lora','ideogram_lora'],['ideogram','Ideogram · Qwen3-VL','text_encoder','ideogram_text'],['ideogram','Ideogram · VAE','vae','ideogram_vae']
+];
+const inheritedProfiles=['fl2va','pi','anyflow'];
+const fileLabel=path=>path.split(/[\\/]/).pop();
 function h3Field(x){
- const current=x.model_policy?.checkpoint||defaultH3;
- return `<section class="h3-choice"><label class="check"><input id="m-h3-policy" type="checkbox" ${!x.id||x.model_policy?'checked':''}>${tr('指定 H3 影片主模型（不套用於 H3 Image），Video VAE 編解碼使用 INT8','Override H3 video model (excludes H3 Image) and use INT8 Video VAE')}</label>
- <label for="m-installed">${tr('H3 主模型','H3 checkpoint')}</label><select id="m-installed">${opt(current,current)}</select>
- <small id="m-scan"></small><label>${tr('模型檔名（可手動輸入）','Checkpoint filename (editable)')}<input id="m-h3" value="${esc(current)}"></label>
- <small>${tr('適用新建的原生 H3 影片任務。Viggle 與 ComfyUI 另有設定。請依任務選用相容模型，π-H3 需支援 DWD 的基底。','Applies to new native H3 video jobs. Viggle and ComfyUI use separate settings. Choose a compatible base for each task, especially π-H3 DWD.')}</small></section>`;
+ const current=x.model_policy?.checkpoint||(!x.id?defaultH3:'');
+ return `<section class="h3-choice">
+ <label for="m-installed">${tr('指定 H3 影片主模型','H3 video checkpoint')}</label>
+ <select id="m-installed">${opt('',tr('沿用 Tela preset','Use Tela preset'),!current)}${current?opt(current,current,true):''}</select>
+ <small id="m-scan"></small><small>${tr('影片 VAE 固定使用 Tela INT8。H3 Image、Viggle 與 Ideogram 各自設定。','Video VAE uses Tela INT8. H3 Image, Viggle and Ideogram have separate settings.')}</small></section>`;
+}
+function profileFieldsHtml(){
+ return `<details id="m-profiles"><summary>${tr('專用模型設定','Task model settings')}</summary>
+ <p class="help">${tr('專用模型優先。自動選擇會沿用 H3 影片主模型或該任務預設值。','Task selections take priority. Auto uses the H3 video choice or task defaults.')}</p>
+ <div class="form-grid">${profileFields.map(([id,title,key='checkpoint',group=id])=>`<label class="field">${title}
+ <select disabled data-profile="${id}" data-field="${key}" data-group="${group}"></select></label>`).join('')}</div></details>`;
+}
+function fillProfiles(x,groups){
+ const policy=x.model_policy;
+ for(const el of $$('[data-profile]')){
+  const {profile,field,group}=el.dataset;
+  const original=x.model_profiles?.[profile]?.[field];
+  let value=original||'';
+  if(field==='lora')value=original?.find(v=>v!=='none'&&(profile!=='anyflow'||/anyflow/i.test(v)))?.replace(/:[\d.e+-]+:(branch|fold)$/i,'')||'';
+  if(field==='checkpoint'&&policy&&inheritedProfiles.includes(profile)&&!policy.profile_overrides?.includes(profile))value='';
+  if(profile==='image'&&field==='checkpoint'&&/(sulphur|ref2va|fl2va)/i.test(fileLabel(value)))value='';
+  const files=groups?.[group]||[];
+  const match=files.includes(value)?value:files.find(p=>fileLabel(p)===value);
+  const choices=files.map(p=>{
+   const source=/[\\/]ComfyUI[\\/]/i.test(p)?'ComfyUI':'Tela';
+   return opt(p,fileLabel(p)+' · '+source,p===match);
+  }).join('');
+  el.innerHTML=opt('',tr('自動選擇','Auto'),!value)+choices+(value&&!match?opt(value,fileLabel(value)+(groups?tr('（原設定，未偵測到）',' (previous, missing)'):''),true):'');
+  el.disabled=!groups;
+  el.dataset.original=el.value;
+ }
+}
+function readProfiles(c){
+ const profiles=structuredClone(c.model_profiles||{}),overrides=new Set(c.model_policy?.profile_overrides||[]);
+ const checkpoint=$('#m-installed').value;
+ for(const el of $$('[data-profile]')){
+  if(el.disabled)continue;
+  const {profile,field}=el.dataset,value=el.value;
+  const settings=profiles[profile]||{};
+  if(field==='lora'){
+   if(value===el.dataset.original)continue;
+   const old=settings.lora||[],spec=old.find(v=>v!=='none'&&(profile!=='anyflow'||/anyflow/i.test(v)));
+   const other=old.filter(v=>v!=='none'&&v!==spec);
+   if(value)other.push(value+(spec?.match(/:[\d.e+-]+:(branch|fold)$/i)?.[0]||(profile==='anyflow'?':1:branch':':1:fold')));
+   if(other.length)settings.lora=other;
+   else delete settings.lora;
+  }else{
+   if(field==='checkpoint'&&inheritedProfiles.includes(profile)){
+    if(value)overrides.add(profile);else overrides.delete(profile);
+   }
+   if(profile==='image'&&/(sulphur|ref2va|fl2va)/i.test(fileLabel(settings.checkpoint||''))){
+    for(const key of ['steps','cfg','shift','sampler'])delete settings[key];
+   }
+   if(value)settings[field]=value;
+   else delete settings[field];
+  }
+  if(Object.keys(settings).length)profiles[profile]=settings;
+  else delete profiles[profile];
+ }
+ for(const settings of Object.values(profiles)){
+  delete settings.video_vae;delete settings.video_vae_decode;
+ }
+ c.model_profiles=profiles;
+ c.fixed_video_vae=true;
+ if(checkpoint)c.model_policy={checkpoint,video_vae:'minimax_h3_video_vae_int8_convrot.safetensors',profile_overrides:[...overrides]};
+ else delete c.model_policy;
 }
 async function setupH3(x){
- const list=$('#m-installed'),input=$('#m-h3'),policy=$('#m-h3-policy'),status=$('#m-scan');
- policy.onchange=()=>list.disabled=input.disabled=!policy.checked;
- policy.onchange();
- list.onchange=()=>input.value=list.value;
- input.oninput=()=>list.value=input.value.trim();
- if(!x.id){list.hidden=true;status.textContent=tr('儲存機器後可掃描已安裝的模型。','Save the machine to scan its models.');return;}
+ const list=$('#m-installed'),status=$('#m-scan');
+ fillProfiles(x,null);
+ if(!x.id){status.textContent=tr('儲存機器後可掃描已安裝的模型。','Save the machine to scan its models.');return;}
  status.textContent=tr('掃描此機器的模型中…','Scanning installed models…');
  try{
-  const names=await api('machines.h3_models',{id:x.id});
-  list.innerHTML=opt('',tr('選擇已安裝的模型','Choose an installed checkpoint'))+names.map(n=>opt(n,n,n===input.value)).join('');
-  status.textContent=tr('偵測到 ','Found ')+names.length+tr(' 個模型',' models');
- }catch(err){status.textContent=tr('掃描失敗，可手動輸入。','Scan failed. Enter the filename manually. ')+err.message;}
+  const groups=await api('machines.profile_models',{id:x.id});
+  if(!list.isConnected)return;
+  const value=list.value,names=groups.video;
+  list.innerHTML=opt('',tr('沿用 Tela preset','Use Tela preset'),!value)+names.map(n=>opt(n,n,n===value)).join('');
+  if(value&&!names.includes(value))list.add(new Option(value+tr('（原設定，未偵測到）',' (previous, missing)'),value,true,true));
+  fillProfiles(x,groups);
+  status.textContent=tr('偵測到 ','Found ')+names.length+tr(' 個影片模型',' video checkpoints');
+ }catch(err){status.textContent=tr('掃描失敗，保留原設定。','Scan failed. Keeping existing settings. ')+err.message;}
 }
 const picked=(set,id,on)=>on?set.add(id):set.delete(id);
 const selectedJobs=new Set(), selectedMedia=new Set();
@@ -122,12 +193,45 @@ function extraJobButtons(j){
   return `<button data-action="align-pose" data-id="${j.id}" ${pending?'disabled':''}>${pending?tr('起始姿勢校正中…','Aligning starting pose…'):tr('起始姿勢一致','Align starting pose')}</button>`+(canComparePose(j)?btn('pose-open',tr('前後比較','Compare poses'),j.id):'')+(p?`<small>${esc(status)} · ${esc(p.method||"H3")} · frame ${p.frame}</small><a href="#batch/${p.batch}">${tr('查看校正工作','View alignment')}</a>`:'');
  }
 
- if(j.status==='succeeded'&&'seed' in j.config&&!['upscale','refmod_build'].includes(j.config.kind))return btn('regenerate',tr('重新生成','Regenerate'),j.id);
+ if(j.status==='succeeded'&&'seed' in j.config&&!['upscale','refmod_build','latent_decode'].includes(j.config.kind))return btn('regenerate',tr('重新生成','Regenerate'),j.id);
  if(j.status==='failed'&&[...vm.state.issues||[],...vm.state.dismissed_issues||[]].find(x=>x.id===j.id)?.repair)return btn('repair-compare',tr('只補比較影片','Repair comparison'),j.id);
  return '';
 }
+function sharedPromptWarning(){
+ return tr('長影片將共用同一份提示詞，動作和台詞可能每隔幾秒重播。可取消並回到草稿使用提示詞強化或手動分段。',
+  'A long video will reuse one prompt across windows. Actions and dialogue may replay. Cancel to enhance or split the draft.');
+}
+function windowPreview(j){
+ const plan=j.window_plan;
+ if(!plan)return '';
+ const text=j.config.prompt,beats=text.split(/(?<=\s)\|\|(?=\s)/);
+ if(beats.length===1&&!text.includes('\n'))beats.splice(0,1,...text.split(' | '));
+ let end=0;
+ const ranges=plan.frames.map((frames,i)=>{
+  const start=end;end+=frames;
+  const label='#'+(i+1)+' · '+(start/24).toFixed(2)+'–'+(end/24).toFixed(2)+' s';
+  if(plan.shared)return label;
+  return `<details><summary>${label}</summary><div class="proposal-text">${esc(beats[i]?.trim())}</div></details>`;
+ });
+ const mode=plan.memory_source?(plan.target_segments?tr('約 ','Target ')+Number(plan.target_segments)+tr(' 段',''):tr('自動分段','Automatic')):tr('手動視窗','Manual windows');
+ const memory=plan.budget_gb?' · '+tr('規劃顯存 ','Planning budget ')+Number(plan.budget_gb).toFixed(1)+' GiB':'';
+ return `<section class="window-plan"><h3>${tr('分段提示詞','Window prompts')} · ${plan.prompts} / ${ranges.length}</h3>
+ <div>${plan.latent_chain?'Latent · ':''}${mode} → ${ranges.length}${tr(' 段',' windows')}${memory}</div>
+ <small>${tr('視窗','Window')} ${Number(plan.window_frames)} · ${tr('設定重疊','Configured overlap')} ${Number(plan.window_overlap)} ${tr('幀','frames')}</small>
+ ${plan.adjusted?`<p class="notice">${tr('依顯存預算、幀數與尾段長度調整了段數，提示詞強化將採用實際段數。','Count adjusted for VRAM, frame grid and final interval. Enhancement uses the actual count.')}</p>`:''}
+ ${plan.memory_source==='fallback'?`<p class="help">${tr('未取得顯存容量，使用指定預算或預估值。可在機器設定重新檢查。','GPU capacity unavailable. Using the configured cap or an estimate. Recheck the machine to refresh.')}</p>`:''}
+ ${plan.shared?`<p class="notice">${tr('每段共用下方全文。','All windows share the full text. ')}${j.status==='draft'?tr('請用「提示詞強化」自動分段，或編輯提示詞，以 [Chunk 1]、[Chunk 2] 等獨立標題安排動作和台詞。','Enhance to split the story or edit using [Chunk 1], [Chunk 2], etc. on separate lines.'):''}</p>`:''}
+ <small>${tr('新增畫面時間（不含重疊）','New footage excluding overlap')}</small>
+ <div class="help">${ranges.join(plan.shared?'　':'')}</div></section>`;
+}
 function previewDraft(j){
  const c=j.config,e=j.enhancement;
+ if(c.kind==='latent_decode'){
+  $('#job-preview').innerHTML=`<h2>Latent Decode · ${esc(c.output_ext.toUpperCase())}</h2>
+   <p>${esc(c.size)} · ${c.frames?c.frames+tr(' 幀',' frames'):tr('解碼時確認長度','Duration determined at decode')}</p>
+   <ol>${c.refs.map((x,i)=>`<li>${esc(x.name)} ${i?' · '+tr('重疊 ','Overlap ')+esc(c.options.decode_overlaps?.[i-1]??c.options.decode_overlap):''}</li>`).join('')}</ol>`;
+  return;
+ }
  const text=c.kind==='storyboard'?JSON.stringify(c.options.shots,null,2):c.prompt;
  const lines=text.match(/<d>[\s\S]*?<\/d>/g)||[];
  const warnings=[];
@@ -135,10 +239,12 @@ function previewDraft(j){
  if(lines.length!==new Set(lines).size)warnings.push(tr('有重複台詞，請確認','Check repeated lines'));
  $('#job-preview').innerHTML=`<div class="section-head"><h2>#${j.position+1} · ${tr('最終提示詞','Final prompt')}</h2>${btn('job-edit',tr('編輯','Edit'),j.id)}</div>
  ${posePanel(j)}
+ ${c.options?.initial_latent_id?'<p>Latent · '+esc(c.asset_map[c.options.initial_latent_id].name)+' · '+tr('片尾 39 幀','39 tail frames')+'</p>':''}
  <div class="draft-media">${[...(canComparePose(j)?[]:jobImages(c)),...c.source&&c.kind!=='lip'?[c.source]:[]].slice(0,4).map(a=>`<button data-action="asset-preview" data-id="${a.id}">${thumb(a)}</button>`).join('')}</div>
- <small>Seed ${c.seed} · ${esc(c.final_size)} · ${esc(c.has_audio===true?tr('原音','Original'):c.has_audio===false?'Silent':c.options?.audio||'')}</small>
+ <small>Seed ${c.seed} · ${c.latent_target_size?esc(c.size)+' → ':''}${esc(c.final_size)} · ${esc(c.has_audio===true?tr('原音','Original'):c.has_audio===false?'Silent':c.options?.audio||'')}</small>
  ${e?.result?.error?`<p class="error-text">${esc(e.result.error)}</p>`:''}
  ${warnings.map(w=>`<p class="notice">${w}</p>`).join('')}
+ ${windowPreview(j)}
  ${lines.length?`<details open><summary>${tr('台詞','Lines')} · ${lines.length}</summary>${lines.map(x=>`<p>${esc(x.slice(3,-4))}</p>`).join('')}</details>`:''}
  <div class="proposal-text final-copy">${esc(text)}</div>`;
 }
@@ -202,11 +308,28 @@ function mediaActions(a,scope){
  return `<div class="media-tags">${btn('star',a.notes?.favorite?tr('已收藏','Saved'):tr('收藏','Save'),a.id,a.notes?.favorite?'star':'')}${btn('tag-one',tr('標記','Tag'),a.id)}${scope==='asset'?`<button data-action="usage" data-id="${a.id}" ${a.usage_count?'':'disabled'}>${tr('紀錄','Usage')}(${a.usage_count||0})</button>`:''}
  <small>${esc([a.notes?.collection,a.notes?.tags,a.notes?.rating?a.notes.rating+'/5':''].filter(Boolean).join(' · '))}</small></div>`;
 }
+const libraryOrders=new Map();
+function librarySort(category){
+ if(!libraryOrders.has(category)){
+  let mode='name';
+  try{mode=localStorage.getItem('telaHub.library.sort.'+category)||mode;}catch{}
+  libraryOrders.set(category,mode);
+ }
+ return libraryOrders.get(category);
+}
+function librarySortField(){
+ const modes=[['name','名稱 · 升冪','Name A–Z'],['desc','名稱 · 降冪','Name Z–A'],
+  ['new','入庫時間 · 新到舊','Newest first'],['old','入庫時間 · 舊到新','Oldest first'],
+  ['favorite','收藏優先','Favorites first'],['rating','評分 · 高到低','Highest rated'],
+  ['most','使用紀錄 · 多到少','Most used'],['usage','使用紀錄 · 少到多','Least used']];
+ if(['ref_vids','ref_voice'].includes(vm.category))modes.push(['short','時長 · 短到長','Shortest first'],['long','時長 · 長到短','Longest first']);
+ return `<label>${tr('排序','Sort')} <select id="asset-sort">${modes.map(([key,zh,en])=>opt(key,tr(zh,en),librarySort(vm.category)===key)).join('')}</select></label>`;
+}
 function assetTools(){
  return `<select id="media-filter">${opt('',tr('全部','All'))}${opt('*',tr('收藏','Favorites'),filter.asset==='*')}${[...new Set(vm.assets.map(a=>a.notes?.collection).filter(Boolean))].map(x=>opt(x,x,filter.asset===x)).join('')}</select>
  ${btn('tag-many',tr('批次標記','Tag selected'))}${btn('asset-all',tr('全選可見','Select visible'))}
  ${btn('asset-clear',tr('清空選取','Deselect'))}${btn('asset-hide',tr('移除所選','Remove selection'))}
- <select id="tile-size">${opt('medium',tr('一般縮圖','Medium'),filter.tileSize==='medium')}${opt('small',tr('小縮圖','Small'),filter.tileSize==='small')}${opt('large',tr('大縮圖','Large'),filter.tileSize==='large')}</select>`;
+ ${librarySortField()}<select id="tile-size">${opt('medium',tr('一般縮圖','Medium'),filter.tileSize==='medium')}${opt('small',tr('小縮圖','Small'),filter.tileSize==='small')}${opt('large',tr('大縮圖','Large'),filter.tileSize==='large')}</select>`;
 }
 function assetThumb(a){
  if(a.category==='ref_voice')return btn('waveform',tr('查看波形','Waveform'),a.id);
@@ -239,6 +362,48 @@ function tagDialog(ids){
  ${btn('tag-save',tr('儲存','Save'),'','primary')}`);
 }
 
+function gallerySortOptions(){
+ const choices=[
+  ['newest','最新優先','Newest first'],['oldest','最舊優先','Oldest first'],
+  ['name','名稱 A → Z','Name A → Z'],['name-desc','名稱 Z → A','Name Z → A'],
+  ['favorite','收藏優先','Favorites first'],['rating-desc','評分高到低','Highest rated'],['rating-asc','評分低到高','Lowest rated']
+ ];
+ return choices.map(([key,zh,en])=>opt(key,tr(zh,en),key===vm.galleryOrder)).join('');
+}
+function galleryComparator(mode){
+ const names=new Intl.Collator(I18N.locale(),{numeric:true,sensitivity:'base'});
+ return (a,b)=>{
+  const latest=b.updated-a.updated;
+  if(mode==='oldest')return -latest;
+  if(mode==='name'||mode==='name-desc')return (mode==='name'?1:-1)*names.compare(a.name,b.name)||latest;
+  if(mode==='favorite')return Number(!!b.notes.favorite)-Number(!!a.notes.favorite)||latest;
+  if(mode==='rating-desc'||mode==='rating-asc'){
+   const left=a.notes.rating||0,right=b.notes.rating||0;
+   if(!left||!right)return right-left||latest;
+   return (mode==='rating-desc'?right-left:left-right)||latest;
+  }
+  return latest;
+ };
+}
+function nextRating(value){return value?value%5+1:3;}
+function ratingButton(x){
+ const n=x.notes.rating||0,face=['😐','😭','🙁','😐','🙂','😄'][n];
+ const label=(n?n+'/5':tr('尚未評分','Unrated'))+' · '+tr('按一下改為 ','Click for ')+nextRating(n)+'/5';
+ return `<button class="quick-rating" data-action="rate-result" data-id="${esc(x.id)}" data-rating="${n}" title="${label}" aria-label="${label}"><span aria-hidden="true">${face}</span> ${n||'–'}</button>`;
+}
+function galleryControls(x){
+ const tags=[x.notes.collection,x.notes.tags].filter(Boolean).join(' · ');
+ return `${tags?`<small class="gallery-tags">${esc(tags)}</small>`:''}
+ <div class="gallery-controls">
+  <div class="gallery-tools">
+   <a class="button" download="${esc(x.id)}.${x.ext}" href="${mediaURL(x)}">${tr('下載','Download')}</a>
+   ${btn('star',x.notes.favorite?tr('已收藏','Saved'):tr('收藏','Save'),x.id,x.notes.favorite?'star':'')}
+   ${btn('tag-one',tr('標記','Tag'),x.id)}${btn('recycle',tr('刪除','Delete'),x.id,'danger')}
+  </div>
+  ${resultTaskButtons(x.id,x.status)}
+  <div class="gallery-more">${btn('result-import',tr('加入素材庫','Add to library'),x.id)}${btn('inspect-media',tr('放大預覽','Preview'),x.id)}${ratingButton(x)}</div>
+ </div>`;
+}
 async function openGallery(){
  const list=await api('gallery.list');if(vm.page!=='gallery')return;
  vm.gallery=list;
@@ -246,8 +411,9 @@ async function openGallery(){
  const select=(key,label)=>`<select id="gallery-${key}">${opt('',label)}${[...new Set(list.map(x=>x[key]).filter(Boolean))].map(v=>opt(v,v)).join('')}</select>`;
  $('#main').innerHTML=title(tr('生成畫廊','Gallery'),tr('成品與參數 · 可選取 2 至 4 支影片同步比較','Results and settings · Select 2–4 clips for playback'))+
  `<div class="toolbar gallery-filter"><input type="search" id="gallery-query" placeholder="${tr('搜尋名稱、標籤、Seed','Search, tags, seed')}">${select('machine',tr('機器','Machine'))}${select('kind',tr('類型','Task'))}${select('model',tr('模型 / 工作流','Model / Workflow'))}${select('ext',tr('格式','Format'))}
- <input type="date" id="gallery-day"><label class="check"><input type="checkbox" id="fav-only">${tr('收藏','Favorites')}</label></div>
- <div class="batch-tools"><strong id="gallery-total"></strong>${btn('ab',tr('同步比較','Compare'),'','primary')}${btn('tag-many',tr('批次標記','Tag selection'))}${btn('downloads',tr('下載所選','Download selection'))}${btn('clear-media',tr('取消選取','Deselect'))}${btn('recycle-many',tr('刪除選取項目','Delete selected'),'','danger')}</div>
+ <input type="date" id="gallery-day"><label class="check"><input type="checkbox" id="fav-only">${tr('收藏','Favorites')}</label>
+ <label>${tr('顯示排序','Sort by')} <select id="gallery-sort">${gallerySortOptions()}</select></label></div>
+ <div class="batch-tools"><strong id="gallery-total"></strong>${btn('ab',tr('同步比較','Compare'),'','primary')}${btn('tag-many',tr('批次標記','Tag selection'))}${btn('downloads',tr('下載所選','Download selection'))}<button data-action="select-all-media" title="${tr('選取所有頁面符合篩選的成品','Select all matching results across pages')}">${tr('全部選取','Select all')}</button>${btn('clear-media',tr('取消選取','Deselect'))}${btn('recycle-many',tr('刪除選取項目','Delete selected'),'','danger')}</div>
  <div id="gallery-grid"></div><div id="gallery-page" class="toolbar"></div>`;
  vm.gp=0;renderGallery();
 }
@@ -257,23 +423,27 @@ function renderGallery(){
  const list=vm.gallery.filter(x=>['machine','kind','model','ext'].every(k=>!$('#gallery-'+k).value||$('#gallery-'+k).value===x[k])&&
   (!$('#fav-only').checked||x.notes.favorite)&&(!date||new Date(x.updated*1000).toLocaleDateString('sv-SE')===date)&&
   [x.name,x.id,x.seed,x.notes.tags,x.notes.collection].join(' ').toLowerCase().includes(q));
- vm.galleryView=list;const pages=Math.max(1,Math.ceil(list.length/24));vm.gp=Math.min(vm.gp,pages-1);
+ vm.galleryOrder=$('#gallery-sort').value;
+ vm.galleryView=list.sort(galleryComparator(vm.galleryOrder));
+ const pages=Math.max(1,Math.ceil(list.length/24));vm.gp=Math.min(vm.gp,pages-1);
  $('#gallery-total').textContent=list.length+tr(' 件成品 · 已選 ',' results · selected ')+selectedMedia.size;
  $('#gallery-grid').innerHTML=list.slice(vm.gp*24,vm.gp*24+24).map(x=>`<article class="gallery-item">
  <div class="gallery-media" data-view-id="${x.id}">${x.ext==='mp4'?`<video class="rollover" loop playsinline preload="metadata" src="${mediaURL(x)}#t=0.15"></video>`:x.ext==='png'?`<img loading="lazy" src="${mediaURL(x)}" alt="">`:`<audio controls src="${mediaURL(x)}"></audio>`}
  <input type="checkbox" aria-label="${tr('選取','Select')}" data-media="${x.id}" ${selectedMedia.has(x.id)?'checked':''}></div>
  <a href="#batch/${x.batch}" data-focus="${x.id}">${esc(x.name)}</a>
  <small>${esc(x.machine)} · ${esc(x.kind)} · ${esc(x.size)}<br>${new Date(x.updated*1000).toLocaleString()} · Seed ${x.seed}</small>
- ${mediaActions(x,'result')}<div class="actions">${btn('inspect-media',tr('預覽與設定','Preview'),x.id)}${btn('recycle',tr('刪除','Delete'),x.id,'danger')}
- ${x.status==='succeeded'&&x.kind!=='upscale'?btn('regenerate',tr('重新生成','Regenerate'),x.id):''}
- ${btn('gallery-compose',tr('建立任務','Create task'),x.id)}</div></article>`).join('')||`<p>${tr('找不到成品','No results')}</p>`;
+ ${galleryControls(x)}</article>`).join('')||`<p>${tr('找不到成品','No results')}</p>`;
  $('#gallery-page').innerHTML=(vm.gp?btn('gallery-prev','←'):'')+' '+(vm.gp+1)+' / '+pages+' '+(vm.gp+1<pages?btn('gallery-next','→'):'');
 }
 function confirmRecycle(ids){
  if(!ids.length)throw Error(tr('請先選取成品','Select results first'));
+ const items=ids.map(id=>{
+  const job=vm.batch?.jobs.find(j=>j.id===id);
+  return job?{id,name:vm.batch.name,ext:job.config.output_ext||'mp4'}:mediaItem(id);
+ });
  vm.toRecycle=ids;
  showDialog(tr('刪除成品','Delete results')+' · '+ids.length,`<p>${tr('將下列主成品移至 Hub 主機的 Windows 資源回收桶。原素材、比較影片和任務紀錄會保留。','Move these main outputs to the Windows Recycle Bin on the Hub host. Keep sources, comparisons and job records.')}</p>
- <ol class="delete-list">${ids.map(id=>`<li>${esc(mediaItem(id).name)} · ${id}.${mediaItem(id).ext}</li>`).join('')}</ol>
+ <ol class="delete-list">${items.map(x=>`<li>${esc(x.name)} · ${esc(x.id)}.${esc(x.ext)}</li>`).join('')}</ol>
  <div class="actions">${btn('close-dialog',tr('取消','Cancel'))}${btn('confirm-recycle',tr('移至資源回收桶','Move to Recycle Bin'),'','danger')}</div>`);
 }
 function compareMedia(){
@@ -302,7 +472,8 @@ Object.assign(actions,{
  },
  'usage':async b=>{
   const jobs=await api('assets.usage',{id:b.dataset.id});
-  showDialog(tr('使用紀錄','Usage')+' · '+jobs.length,jobs.map(x=>`<p><a data-focus="${x.id}" href="#batch/${x.batch}">${esc(x.name)} · #${x.position+1}</a> ${badge(x.status)}</p>`).join('')||'—');
+  const total=assetById(b.dataset.id)?.usage_count||0;
+  showDialog(tr('累計使用','Total uses')+' · '+total,`<p class="help">${tr('每筆成功生成計一次，包含已清除的歷史。可開啟的成品','One use per successful job, including cleared history. Available results')} · ${jobs.length}</p>`+jobs.map(x=>`<p><a data-focus="${x.id}" href="#batch/${x.batch}">${esc(x.name)} · #${x.position+1}</a> ${badge(x.status)}</p>`).join(''));
  },
  'waveform':async b=>{
   const url='/media/asset/'+b.dataset.id;
@@ -322,7 +493,7 @@ Object.assign(actions,{
   }finally{await ac.close();}
  },
  'check-comfy':async()=>{
-  const option=workflowValue(),machine=($('#sequence-machine')||$('#task-machine')).value;
+  const option=workflowValue(),machine=$('#task-machine').value;
   const r=await api('comfy.check',{machine,...option});
   $('#check-result').textContent=machine+' · '+r.nodes+tr(' 個節點及模型選項通過',' nodes and model choices OK');
  },
@@ -358,9 +529,19 @@ Object.assign(actions,{
   return submitBulk('edit',data,vm.bulkTarget);
  },
  'bulk-copy':()=>submitBulk('copy'),
- 'bulk-send':()=>{if(confirm(tr('只排程已選取的任務？','Queue selected tasks only?')+' '+selectedJobs.size))return submitBulk('enqueue');},
+ 'bulk-send':()=>{
+  const shared=vm.batch.jobs.some(j=>selectedJobs.has(j.id)&&j.window_plan?.shared);
+  if(confirm((shared?sharedPromptWarning()+'\n\n':'')+tr('只排程已選取的任務？','Queue selected tasks only?')+' '+selectedJobs.size))return submitBulk('enqueue');
+ },
  'bulk-enhance':()=>{selection();return openEnhance(null,selectedJobs);},
  'gallery-compose':async b=>{
+  const id=b.dataset.id;
+  const asset=await api('jobs.import_result',{id,name:id,task_only:true});
+  vm.pendingOutput=asset;
+  $('#dialog').close();
+  location.hash='compose';
+ },
+ 'gallery-settings':async b=>{
   const id=b.dataset.id,job=await api('jobs.get',{id});
   const item=vm.gallery?.find(x=>x.id===id)||vm.state.batches.find(x=>x.id===job.batch);
   // Never import sibling jobs, even when the gallery has a multi-selection.
@@ -373,7 +554,18 @@ Object.assign(actions,{
   const result=await api('jobs.regenerate',{id:b.dataset.id});
   $('#dialog').close();await refresh();location.hash='batch/'+result.id;
  },
- 'reuse':async b=>{const x=await api('jobs.regenerate',{id:b.dataset.id,same_seed:true});$('#dialog').close();await refresh();location.hash='batch/'+x.id;},
+ 'rate-result':async b=>{
+  const item=mediaItem(b.dataset.id),rating=nextRating(item.notes.rating);
+  await api('media.notes',{scope:'result',ids:[item.id],rating});
+  item.notes.rating=rating;
+  if(!b.isConnected)return;
+  if(vm.galleryOrder.startsWith('rating-'))renderGallery();
+  else{
+   const focused=document.activeElement===b,container=b.parentElement;
+   b.outerHTML=ratingButton(item);
+   if(focused)$('.quick-rating',container).focus({preventScroll:true});
+  }
+ },
  'star':b=>updateMedia([b.dataset.id],{favorite:!mediaItem(b.dataset.id).notes?.favorite}),
  'tag-many':()=>tagDialog([...mediaSet()]),
  'tag-one':b=>tagDialog([b.dataset.id]),
@@ -386,13 +578,6 @@ Object.assign(actions,{
   return updateMedia(vm.tagTargets,changes);
  },
  'asset-all':()=>{$$('.asset-tile:not([hidden]) [data-asset-pick]').forEach(x=>{x.checked=true;vm.assetSet.add(x.dataset.assetPick);});$('#asset-selection').textContent=tr('已選 ','Selected ')+vm.assetSet.size;},
- 'inspect-media':async b=>{
-  const x=mediaItem(b.dataset.id),job=await api('jobs.get',{id:x.id}),c=job.config;
-  const media=x.ext==='png'?`<img class="result-image" src="${mediaURL(x)}">`:x.ext==='mp4'?`<video class="result-image" controls src="${mediaURL(x)}"></video>`:`<audio controls src="${mediaURL(x)}"></audio>`;
-  showDialog(x.name,media+`<div class="toolbar"><a class="button" download href="${mediaURL(x)}">${tr('下載','Download')}</a>
-   ${x.status==='succeeded'?btn('result-import',tr('加入素材庫','Add to library'),x.id)+(x.kind==='upscale'?'':btn('reuse',tr('沿用設定建草稿','Reuse settings'),x.id)):''}</div>
-   <details open><summary>Prompt</summary><p class="proposal-text">${esc(c.prompt)}</p></details><details><summary>${tr('參數','Settings')}</summary><pre class="proposal-text">${esc(JSON.stringify({seed:c.seed,size:c.final_size,frames:c.frames,model:x.model,options:c.options,inputs:c.images.map(a=>a.name),source:c.source?.name,vrAM:c.vram_gb},null,2))}</pre></details>`);
- },
  'ab':compareMedia,
  'ab-play':async()=>{const v=$$('.ab-grid video');if(v[0].paused)await Promise.all(v.map(x=>x.play()));else v.forEach(x=>x.pause());},
  'ab-reset':()=>$$('.ab-grid video').forEach(x=>x.currentTime=0),
@@ -401,7 +586,10 @@ Object.assign(actions,{
  'recycle':b=>confirmRecycle([b.dataset.id]),
  'recycle-many':()=>confirmRecycle([...selectedMedia]),
  'confirm-recycle':async()=>{
-  const ids=vm.toRecycle;
+  const ids=vm.toRecycle,batchId=vm.batch?.id;
+  if(ids.includes(vm.job?.id))for(const el of $$('#job-preview video,#job-preview audio')){
+   el.pause();el.removeAttribute('src');el.load();
+  }
   for(const card of $$('.gallery-item')){
    if(!ids.includes($('[data-media]',card).dataset.media))continue;
    for(const el of $$('video,audio',card)){el.pause();el.removeAttribute('src');el.load();}
@@ -409,11 +597,18 @@ Object.assign(actions,{
   try{
    const r=await api('gallery.recycle',{ids});
    for(const id of r.recycled)selectedMedia.delete(id);
-   vm.gallery=vm.gallery.filter(x=>!r.recycled.includes(x.id));
+   if(vm.gallery)vm.gallery=vm.gallery.filter(x=>!r.recycled.includes(x.id));
    $('#dialog').close();
    if(r.errors.length)throw Error(r.errors.map(x=>x.id.slice(0,8)+' · '+x.error).join('\n'));
-  }finally{if($('#gallery-grid'))renderGallery();}
+  }finally{
+   if($('#gallery-grid'))renderGallery();
+   if(batchId&&vm.batch?.id===batchId){
+    const batch=await api('batches.get',{id:batchId});
+    if(vm.batch?.id===batchId){vm.batch=batch;renderBatch();}
+   }
+  }
  },
+ 'select-all-media':()=>{selectedMedia.clear();for(const x of vm.galleryView)selectedMedia.add(x.id);renderGallery();},
  'clear-media':()=>{selectedMedia.clear();renderGallery();},
  'downloads':async()=>{for(const id of selectedMedia){const a=document.createElement('a');a.href=mediaURL(mediaItem(id));a.download=id+'.'+mediaItem(id).ext;a.click();await new Promise(r=>setTimeout(r,250));}}
 });
@@ -426,10 +621,16 @@ document.addEventListener('change',e=>{
  if(t.dataset.media){picked(selectedMedia,t.dataset.media,t.checked);$('#gallery-total').textContent=tr('已選 ','Selected ')+selectedMedia.size;}
  if(t.id==='draft-filter'){filter.draft=t.value;filterDraft();}
  if(t.id==='queue-machine')actions['queue-filter']();
+ if(t.id==='asset-sort'){
+  libraryOrders.set(vm.category,t.value);
+  try{localStorage.setItem('telaHub.library.sort.'+vm.category,t.value);}catch{}
+  const grid=$('#asset-grid'),tiles=new Map($$('.asset-tile',grid).map(el=>[el.dataset.key,el]));
+  for(const asset of vm.assets.filter(a=>tiles.has(a.id)).sort(assetComparator(t.value)))grid.append(tiles.get(asset.id));
+ }
  if(t.id==='tile-size')$('#asset-grid').dataset.size=filter.tileSize=t.value;
  if(t.id==='media-filter'){filter.asset=t.value;filterAssets();}
  if(t.id==='workflow')workflowHint();
- if(['sequence-machine','task-machine','gb-mode','comfy-port'].includes(t.id)&&$('#check-result'))$('#check-result').textContent='';
+ if(['task-machine','gb-mode','comfy-port'].includes(t.id)&&$('#check-result'))$('#check-result').textContent='';
 });
 
 function loraPanel(kind){
@@ -453,12 +654,16 @@ function loraRows(){
  }
  return specs;
 }
+function loraOptions(models){
+ return opt('',tr('不套用','None'))+models.map(x=>opt(x.path,
+  [x.name,x.family,x.format==='LoKr'?'LoKr':'',x.source].filter(Boolean).join(' · '))).join('');
+}
 function addLoraRow(){
  const panel=$('#lora-panel');
  const models=panel.available||[];
  if(!models.length)return;
  $('#lora-rows').insertAdjacentHTML('beforeend',`<div class="lora-row">
- <label>LoRA<select>${opt('',tr('不套用','None'))}${models.map(x=>opt(x.path,x.name+(x.family?' · '+x.family:''))).join('')}</select></label>
+ <label>LoRA<select>${loraOptions(models)}</select></label>
  <label>${tr('強度','Strength')}<input type="number" step="0.05" value="0.7"></label>
  <label>${tr('載入方式','Mode')}<select class="lora-mode"><option value="fold">Fold</option>${vm.kind.startsWith('ideogram')?'':'<option value="branch">Branch</option>'}</select></label>
  ${btn('lora-remove',tr('移除','Remove'))}</div>`);
@@ -469,6 +674,15 @@ Object.assign(actions,{
   const models=await api('machines.loras',{id:machine});
   if(!panel.isConnected||machine!==$('#task-machine').value)return;
   panel.available=models;
+  const choices=loraOptions(models);
+  for(const select of $$('.lora-row select:not(.lora-mode)',panel)){
+   const current=select.value;
+   select.innerHTML=choices;
+   if(current&&!models.some(x=>x.path===current)){
+    select.add(new Option(current+tr('（未掃描到）',' (not found in scan)'),current));
+   }
+   select.value=current;
+  }
   $('#lora-info').textContent=tr('偵測到 ','Found ')+models.length+tr(' 個 LoRA',' LoRAs');
   $('[data-action=lora-add]').hidden=!models.length;
   if(!$('.lora-row',panel))addLoraRow();

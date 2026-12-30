@@ -189,3 +189,34 @@ _register('starter_text',*_h3,'text_encoders/qwen3vl_32b_minimax_h3_int8_convrot
           27141342152,'bc2ced0fbea64757fa9acddccfc0b3f4819d1dcf1da6c124d690d368be283923')
 _register('starter_pika',*_h3,'loras/pika_h3_flex_ref2va_v1_bf16.safetensors',
           1956172304,'de3745ceb7d8d5c20898dd8fa3a05f1c0b00089ccd55297b2a8bab95c766b0e0')
+
+# Native Tela expects 3D convolution weights, including for a single still.
+for precision,size,digest in (
+    ('bf16',690592992,'4f57821f5837f32f7142b67d815606dbd7550f194e5c769f7d6c3f83b146a5e6'),
+    ('fp16',690592672,'043e5a48e161610ef6c3ea974645220354d06fa618abca15f76d084812eb55c2'),
+):
+    name=f'minimax_h3_latent_upscaler_3d_conv_v1_{precision}.safetensors'
+    MODELS['latent_h3_'+precision]=dict(
+        name=name,category='latent_upscale_models',repo='LBH-123-AI/Minimax_h3_latent_Upscaler',
+        revision='ac1ced10fad08fc720546129b2470cbc1d9979dc',bytes=size,sha256=digest,
+        file='minimax_h3_latent_upscaler_3d_conv_v1/'+name,label='H3 3D Conv v1 · '+precision.upper())
+# Comfy-Org mirrors the identical BF16 file under this shorter name.
+MODELS['latent_h3_bf16']['aliases']=['minimax_h3_latent_upscaler_3d_v1_bf16.safetensors']
+for component,category,size,digest in (
+    ('upsampler','latent_upscale_models',1382224896,'f7f439ad819d257f2c1615fd7bf2b82872f15ad27d1dfc7d831c711c33660d64'),
+    ('adapter','loras',2480974048,'c23399f5b9d848308f9620cbb2f62b711f797b379d649d5b00df3c4061b71f86'),
+):
+    MODELS['refvsr_'+component]=dict(
+        name='taomate_refvsr_'+component+'.safetensors',category=category,
+        repo='TaoLiveAIGC/TaoMate-RefVSR',revision='af5609462769ef88096229319e75963ed65e4c79',
+        file=component+'.safetensors',bytes=size,sha256=digest,
+        label='TaoMate-RefVSR · '+('LoRA' if component=='adapter' else '2K'))
+MODELS['refvsr_upsampler']['requires']=['refvsr_adapter']
+
+
+def latent_choices(kind):
+    keys=['latent_h3_bf16','latent_h3_fp16']
+    if kind in ('multi_reference','reference_video','talking_video'):
+        keys.append('refvsr_upsampler')
+    return [dict(id=k,label=MODELS[k]['label'],spec=MODELS[k]['name']+
+                 (':x2' if k=='refvsr_upsampler' else ':denoise=0.3:x2')) for k in keys]
